@@ -1,0 +1,21 @@
+# Run output: contains local network details, transcripts and proofs
+runs/
+*.log
+
+# Secrets and local settings (setup/versions.env is not secret and is tracked)
+.env
+.env.*
+*.key
+*.pem
+secrets/
+
+# Undisclosed vulnerabilities must never enter the git history
+findings/
+leads.md
+report.md
+f_[0-9]*/
+
+# Python
+__pycache__/
+*.pyc
+.venv/

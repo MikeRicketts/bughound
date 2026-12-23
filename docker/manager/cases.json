@@ -1,0 +1,29 @@
+{
+  "approved_case": "hello-world-a",
+  "slots": {
+    "a": {
+      "enabled": true,
+      "app_name": "bughunter-hello-world-a-app",
+      "probe_name": "bughunter-hello-world-a-probe",
+      "canary_name": "bughunter-hello-world-a-canary",
+      "app_subnet": "172.31.10.0/24",
+      "canary_subnet": "172.31.11.0/24"
+    },
+    "b": {
+      "enabled": false,
+      "app_name": "bughunter-hello-world-b-app",
+      "probe_name": "bughunter-hello-world-b-probe",
+      "canary_name": "bughunter-hello-world-b-canary",
+      "app_subnet": "172.31.20.0/24",
+      "canary_subnet": "172.31.21.0/24"
+    },
+    "c": {
+      "enabled": false,
+      "app_name": "bughunter-hello-world-c-app",
+      "probe_name": "bughunter-hello-world-c-probe",
+      "canary_name": "bughunter-hello-world-c-canary",
+      "app_subnet": "172.31.30.0/24",
+      "canary_subnet": "172.31.31.0/24"
+    }
+  }
+}

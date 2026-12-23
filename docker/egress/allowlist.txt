@@ -1,0 +1,3 @@
+api.deepseek.com
+api.moonshot.ai
+api.z.ai

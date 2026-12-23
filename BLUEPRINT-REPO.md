@@ -1,0 +1,477 @@
+# Repo-First AI Bug Hunter: Blueprint
+
+**Status:** draft 5, 2026-12-21 (verifier routing and control corrected). Nothing is built. This is a separate design from `BLUEPRINT.md` and `BLUEPRINT-v1.6.md`.
+**[VERIFY]** marks a fact to check before relying on it.
+
+## 1. Goal
+
+Point the tool at an open-source web app. An AI agent looks for vulnerabilities, proves each one against a local copy, and drafts a report for a human to submit.
+
+It should produce two things:
+
+1. **Bounty submissions** that already include a working reproduction.
+2. **A measured result** for a portfolio: "found X of N real vulnerabilities, with Y false alarms, at $Z per repo".
+
+**We do not know yet whether it can find real bugs.** Milestone 1 exists to answer that cheaply. Nothing beyond it gets built until it passes.
+
+### Scope
+
+| In | Out |
+|---|---|
+| Public repos with a bounty program or a security policy | Live websites and any third-party server |
+| Web apps and APIs in Python or JavaScript/TypeScript | Libraries, mobile apps, native code |
+| The six bug types in Section 4 | Reflected XSS (needs a browser to prove), DoS, dependency CVEs, missing headers, best-practice advice |
+| Draft reports | Automatic submission |
+
+## 2. How it works
+
+```text
+repo @ pinned commit
+      |
+      v
+  SNAPSHOT    copy the source, strip git history            code
+      |
+      v
+  MAP         list entry points, rank the riskiest          local model, $0
+      |
+      v
+  HUNT        three agents in parallel, one per bug group   DeepSeek V4.1 Flash
+      |       each reads code, writes proofs, tries them
+      +---- promising but unproven ----> ESCALATE           Kimi K3.1 Pro
+      |                                     |
+      v                                     v
+  PROVE       rerun on a fresh app, new secrets, twice      code
+      |
+      +---- not reproduced ----> leads.md
+      v
+  CHALLENGE   a model from another lab argues against it    Kimi or DeepSeek
+      |                                                     (Milestone 2)
+      v
+  REPORT      draft for human review                        code + local model
+```
+
+The cheap model does the volume. The expensive one sees only what the cheap one could not finish.
+
+### Rules
+
+1. **Code decides what is proven.** A separate verifier container, which the agent can invoke but never influence, owns the finding state. A model's opinion never makes a finding `REPRODUCED`.
+2. **Attack only the local copy.** Everything runs in containers, and target code cannot reach the internet, Windows, WSL or the local network.
+3. **Repo content is untrusted.** Its text may try to instruct the model, and its code may be malicious.
+4. **Nothing disappears silently.** Every hypothesis ends as reproduced or as a lead, with a reason.
+5. **Every run has a cost cap.** Reaching it stops the run and saves what was found.
+6. **A human submits.** Always.
+
+## 3. Components
+
+One Python package, standard library first, no agent framework.
+
+| Module | Job |
+|---|---|
+| `cli.py` | Commands: `snapshot`, `map`, `hunt`, `prove`, `report`, `score` |
+| `snapshot.py` | Make a clean copy at one commit |
+| `manager.py` | Runs in its own container; starts, resets and destroys target containers on request |
+| `verify.py` | Runs in the verifier container; freezes a proof script, generates fresh secrets, runs it, owns the verdict |
+| `sandbox.py` | The verifier's client for the manager |
+| `tools.py` | The tools the agent can call |
+| `llm.py` | Model client, retries, cost ledger, budget cap |
+| `map.py` | Find entry points in code, have the local model rank them |
+| `hunt.py` | The agent loop, used for both hunting and escalation |
+| `prove.py` | The agent's client for the verifier |
+| `challenge.py` | Second-model review (Milestone 2) |
+| `report.py` | Write `report.md` and `leads.md` from saved results |
+| `score.py` | Grade a benchmark run |
+
+### 3.1 Snapshot
+
+- Record the repo URL and full commit hash.
+- Remove `.git`. For benchmark cases, also remove changelogs and security advisories that could reveal the answer.
+- Leave tests, vendored code, build output and examples out of the search index. The agent can still open them by name, and the report lists what was excluded.
+
+### 3.2 Agent tools
+
+| Tool | Does | Limits |
+|---|---|---|
+| `list_files` | List a folder | Snapshot only |
+| `search` | Regex search | Capped results |
+| `read_file` | Read a line range | Capped length |
+| `run_proof` | Send a proof script to the verifier, which runs it against a fresh app and returns its output | 60s each; 15 attempts per hypothesis ID and 40 per hunter, so renaming a hypothesis cannot reset the budget |
+| `read_logs` | Read the app container's stdout and stderr for the last attempt, redacted and size-capped | So failed proofs are not debugged blind |
+| `record_finding` | Save a finding, proven or not | Must match the schema |
+
+The agent sends `run_proof` a script and payload as text. These are drafts: the agent can revise them freely, and their results never count as proof. When it calls `record_finding`, the verifier stores and hashes the script and payload, and the final check runs only that frozen copy. Scripts are size-capped.
+
+- The agent has no shell, no web access and no tool that writes to the source.
+- File tools resolve paths and refuse anything outside the snapshot, including through symlinks.
+- Tool output is wrapped as untrusted data. That lowers the risk of prompt injection; the tool limits are what contain it.
+
+### 3.3 Map, hunt, escalate
+
+**Map (local).** Code lists likely entry points: routes, uploads, webhooks, background jobs. The local model reads each one with nearby code and returns a one-line summary, a risk rating and a reason.
+
+- The ranking only sets the order. It never removes anything, so a weak local model can slow a hunt but cannot hide code from it.
+- Time limit: 15 minutes. Anything not reached is passed on as "unranked".
+
+**Hunt (DeepSeek).** Three agents run at the same time, each with its own app copy and one bug group:
+
+| Hunter | Looks for |
+|---|---|
+| A | Missing access checks, IDOR, SQL injection |
+| B | Command injection, unsafe deserialization |
+| C | Path traversal, SSRF |
+
+Each gets the map, the file tree, the README and these instructions:
+
+1. Start with the highest-ranked entry points for your bug group, but look beyond them.
+2. Follow outside input across files until it reaches something dangerous or is made safe.
+3. For access checks, compare similar routes and look for the one missing a check the others have.
+4. Write a proof. If it fails, find out why, then revise it or record a lead.
+5. For each lead, say what is still missing and how confident you are.
+6. Finding nothing is an acceptable result.
+
+Each hunter stops when finished, at 60 turns, at 45 minutes, or at the stage cost cap.
+
+**Escalate (Kimi).** Code picks up to two leads per repo that have valid citations but no working proof, and runs them in parallel. Leads are ranked by how close the hunter got, not by the model's self-reported confidence: a proof that already triggers an error or reaches the sink outranks one that does not. Kimi gets the lead, its code and the failed attempts, and tries to finish the proof. Limit: 30 turns and 45 minutes per lead. Leads left over stay in `leads.md`, marked `not_escalated`.
+
+### 3.4 Finding format
+
+```json
+{
+  "id": "f_001",
+  "type": "path_traversal",
+  "title": "Attachment download reads files outside the upload folder",
+  "entry_point": "GET /attachments",
+  "attacker_needs": "any logged-in user",
+  "trace": [{"file": "app/files.py", "line": 88, "code": "return send_file(path)"}],
+  "impact": "Reads any file the app can read",
+  "proof_script": "f_001/proof.py",
+  "payload": "the input value, kept separate from the script"
+}
+```
+
+Code checks that each cited file and line exists and matches `code`. A bad citation goes back to the agent once, then the finding becomes a lead. `proof_script` names the frozen copy the verifier stored, not a file the agent can still edit. `payload` is passed to the script as an input and frozen with it, so the verifier can swap in the control value.
+
+### 3.5 Containers
+
+Nothing runs directly on Windows or directly in WSL except Docker itself.
+
+```text
+Windows 11
+ +-- WSL2, dedicated "bughunter" distro (no Windows drives, no Windows programs)
+      +-- Docker Engine
+           |
+           |  TRUSTED (our code)
+           |   agent     model calls, file tools, cost cap       holds API keys
+           |   egress    lets the agent reach model APIs only
+           |   manager   starts and resets target containers     holds Docker access
+           |   verifier  freezes scripts, plants secrets, judges  no model, no keys
+           |   ollama    local model                             holds the GPU
+           |
+           |  UNTRUSTED (target code), one set per hunter
+           |   app       the target and its database
+           |   probe     the proof script
+           |   canary    logs incoming requests
+           |
+           |  SHORT-LIVED
+               fetch     clones one repo
+               builder   builds one app image
+```
+
+| Container | Can reach | Never has |
+|---|---|---|
+| **agent** | egress, verifier, ollama | Docker access, direct internet |
+| **egress** | The model API hosts in its allowlist | API keys, target code |
+| **manager** | Docker, verifier | API keys, internet |
+| **verifier** | manager, agent | A model, API keys, internet, the agent's influence |
+| **ollama** | agent only; internet only while downloading a model | API keys, target code |
+| **app** | canary | Keys, GPU, internet, Docker access |
+| **probe** | The app's web port | Keys, GPU, internet, Docker access |
+| **canary** | Nothing | Anything sensitive |
+| **fetch**, **builder** | Public internet, not the local network | Keys, GPU |
+
+**Why the manager is separate.** Access to Docker is effectively root on the distro. The agent reads hostile text and holds the API keys, so it must not have Docker access too. The manager accepts only fixed requests: `start`, `run_proof`, `check`, `reset` and `stop`, each for an approved case ID, and only from the verifier. `check` returns raw facts, such as whether a file exists or what the canary logged; the verifier judges them. The manager never accepts image names, mounts, flags or commands.
+
+**Why the verifier is separate too.** The agent reads hostile text and holds the API keys, so it must not be able to influence the verdict. The verifier runs no model. It freezes the submitted script, generates the secrets and nonces *after* freezing, runs the script against a read-only fresh app, and decides the outcome. The agent receives that outcome; it never casts a vote in it.
+
+**Target container settings.** Non-root, all capabilities dropped, `no-new-privileges`, read-only filesystem with a small temporary folder where the app allows it, and limits on CPU, memory, processes and time. No host folders and no published ports. Record any exception an app needs. Run these containers under gVisor if it works on this WSL kernel; its docs do not mention WSL2. **[VERIFY]**
+
+**Building is the riskiest step**, because install scripts from the target run with internet access. The builder has no secrets, the operator reads the Dockerfile first, and the firewall blocks the local network and Windows.
+
+### 3.6 WSL2 setup
+
+Use a **new distro**, not the existing Ubuntu one, and install Docker Engine inside it rather than using Docker Desktop. By default WSL can read every Windows drive and start Windows programs, so both are turned off.
+
+`/etc/wsl.conf` inside the new distro:
+
+```ini
+[boot]
+systemd=true
+[automount]
+enabled=false
+[interop]
+enabled=false
+appendWindowsPath=false
+```
+
+`C:\Users\<you>\.wslconfig` on Windows, which **applies to every WSL2 distro**:
+
+```ini
+[wsl2]
+memory=40GB
+networkingMode=nat
+```
+
+- **Memory:** WSL gets half of the PC's 63 GB by default. 40 GB leaves room for three app copies and still leaves Windows about 23 GB.
+- **Files:** the project lives inside the distro, not on `E:`. Windows can still open it through `\\wsl.localhost\bughunter`.
+- **GPU:** use the normal Windows NVIDIA driver and the NVIDIA Container Toolkit inside the distro. Never install a Linux display driver in WSL. Only the `ollama` container gets the GPU.
+- **Firewall:** a Docker `--internal` network can still reach services on its host, so it is not enough alone. Add rules that block target and builder containers from the distro itself, Windows and private address ranges. Container-to-host traffic needs its own rules, separate from Docker's forwarding rules.
+
+**How safe this is.** It protects well against a malicious install script, a compromised app or a hijacked agent. It is not a perfect wall: containers share the WSL kernel, and WSL distros run inside one shared virtual machine. An attacker with a kernel exploit could reach your other distros, and from there possibly Windows files. That is reasonable for known open-source projects. For anything you suspect is deliberately malicious, use a separate machine or a full virtual machine.
+
+## 4. What counts as proof
+
+Code plants a random secret or watches for a side effect. The proof script does not control the check.
+
+| Bug type | Code sets up | Reproduced when |
+|---|---|---|
+| Missing access check, IDOR | A secret in user A's private data; the script gets only user B's login, or none | The secret appears in the probe's output |
+| Path traversal | A secret file outside the folders the app should serve | The secret appears in the probe's output |
+| SSRF | A canary the probe cannot reach | The canary logs the run's random token |
+| SQL injection | A secret planted in a row or table the route should never return | The secret appears in the probe's output |
+| Command injection | A random file name the script must cause the app to create | That file exists in the app container |
+| Unsafe deserialization | Same as command injection | Same as command injection |
+
+**Final check.** The agent may see secrets while it experiments, so those attempts never count. The verifier generates new secrets, starts a fresh app, and runs the frozen script. It then resets and does it again. Both runs must pass.
+
+**Control.** The agent must not write its own control, or a control that does nothing would pass. Instead the script takes its payload as a named input, and the verifier runs the same script twice: once with the attack value, once with a harmless one it supplies. The attack run must trigger the check and the control run must stay silent, and the verifier confirms the two runs sent otherwise-matching requests. For access checks the control is structural: the verifier substitutes the attacker's own object ID. That request must succeed normally, and the victim's secret must not appear. In benchmark cases there is a further control: the proof must also **fail on the fixed version**.
+
+**What this does not prove.** The behavior is real, but it might be intended, need unrealistic access, or be excluded by the program. The challenge step and the human reviewer decide that.
+
+| State | Meaning | Goes to |
+|---|---|---|
+| `REPRODUCED` | Citations valid, both runs passed, control silent, verifier agreed | `report.md` |
+| `LEAD` | Anything else, with a reason | `leads.md` |
+
+The verifier sets the state. Nothing the agent or a model says can change it.
+
+## 5. Models, cost and time
+
+### 5.1 Who does what
+
+| Stage | Default | Why |
+|---|---|---|
+| Map | **Muse Glimmer 1.5** (local) | Best-scoring small model checked, 19 GB, free to run |
+| Hunt | **DeepSeek V4.1 Flash** | Second-highest score at about a fifth of Kimi's cost per task |
+| Escalate | **Kimi K3.1 Pro** | Highest score; too slow and costly for the bulk of the work |
+| Challenge | **Kimi**, or **DeepSeek** when Kimi wrote the finding | A model should not review its own work |
+| Report wording | **Muse Glimmer 1.5** (local) | Code supplies every fact; the model only smooths the prose |
+
+### 5.2 Cloud models compared
+
+Artificial Analysis Intelligence Index v5.1, each at maximum reasoning, checked 2026-12-21. This measures general ability, **not bug finding**.
+
+| Model | Score | Cost per task | Time per task | Use here |
+|---|---|---|---|---|
+| Kimi K3.1 Pro | 43 | $4.59 | 38.5 min | Escalate, challenge |
+| DeepSeek V4.1 Flash (1214) | 38 | $0.97 | 16.4 min | Hunt |
+| GLM-5.4 | 37 | $6.62 | 14.1 min | Backup only |
+| GLM-5.3 Flash | 26 | $0.81 | 34.9 min | Not used |
+
+- **GLM has no default role.** Artificial Analysis marks GLM-5.3 as superseded by GLM-5.4. GLM-5.4 scores just below DeepSeek and cost nearly seven times as much per task. Keep it configured as a backup for when Kimi or DeepSeek is unavailable.
+- **Kimi's security training was deliberately reduced.** Moonshot still reports 81% on its own vulnerability tasks, but nobody has reproduced that independently. The trial has to show that escalation earns its cost.
+
+### 5.3 Local models on the RTX 4090
+
+The card has 24 GB, but Windows and open apps were already using about 4.5 GB when checked. That leaves roughly 20 GB.
+
+| Model | Score | Download | Fit on this PC |
+|---|---|---|---|
+| **Muse Glimmer 1.5** | 31 | 19 GB | Tight. Close GPU-heavy apps first, or part of it spills to the CPU and slows down. |
+| Qwen4 35B-A3B | 24 | 37 GB | Does not fit; nearly half runs from system memory. Only 3B parameters are active, so it may still be usable. |
+| gpt-oss 20B | not scored | 14 GB | Fits easily, with room for context. Oldest of the three (August 2025). |
+
+- **Default: Muse Glimmer 1.5.** Before loading it, code checks free GPU memory. Below 22 GB free, it uses gpt-oss 20B and says so.
+- **Context: 16K.** The map reads small pieces of code, and larger contexts use more GPU memory. Raise it only if the model still fits entirely on the card.
+- **Test all three in Milestone 1c** on the same entry points. It costs nothing. Keep whichever ranks the planted bugs highest within the 15-minute limit.
+- Scores were not measured on the compressed versions Ollama downloads by default, so expect somewhat less.
+
+**Local models do not hunt by default.** A DeepSeek hunt costs well under a dollar when caching works, so the saving would be small and the likely cost is missed bugs. The exception is private code that must not leave the machine.
+
+### 5.4 Cost per repo
+
+Estimates, not measurements, at peak prices:
+
+| Stage | Assumes | 90% cached | No caching |
+|---|---|---|---|
+| Map | local | $0 | $0 |
+| Hunt | 3 agents x 50 turns x 50K context, 300K output | $0.63 | $2.61 |
+| Escalate, per lead | 30 turns x 50K context, 60K output | $1.17 | $3.60 |
+| Challenge, per finding | 40K input, 8K output | $0.16 | $0.16 |
+
+A run with two escalated leads and two findings comes to about **$3.30** with caching.
+
+**Caps: $5 per repo**, split as hunt $2.00, escalate $2.50, challenge $0.50. Code estimates each call before sending it and refuses any that would pass a cap. One pass of the five-case trial therefore cannot exceed $25.
+
+Prices per 1M tokens (input / cached / output):
+
+- DeepSeek: $0.30 / $0.006 / $1.20 at peak, half that off-peak
+- Kimi: $2.00 / $0.20 / $10.00. **[VERIFY]** This comes from Artificial Analysis; Moonshot's own price table did not load.
+
+### 5.5 Saving time and money
+
+- **Protect the cache.** Keep the start of each conversation fixed and add only to the end. When it grows too long, remove old tool output in one large cut, not a little every turn, because each cut resets the cache. Cut only tool output, never the assistant's own messages: DeepSeek requires every earlier `reasoning_content` back, so dropping it mid-run breaks the request. Keep recent reasoning intact.
+- **Run hunters in parallel.** DeepSeek allows 2,500 simultaneous requests, so the real limit is WSL memory for three app copies. With too little, run them one after another.
+- **Batch runs off-peak.** DeepSeek peak hours are 01:00-04:00 and 06:00-10:00 UTC, Monday to Friday.
+- **Build each app image once** and reuse it for every attempt.
+- **Goal: about two hours per repo**, unattended. This is not a cap: the stage limits alone add up to 1h45 (map 15 minutes, hunt 45, parallel escalation 45), before final checks and the report. Record time and cost per stage from the first run.
+
+### 5.6 API details
+
+| Provider | Model ID | Must know |
+|---|---|---|
+| DeepSeek | `deepseek-flash` | Tool calls work with thinking on. Every later request must include the earlier `reasoning_content`, or the API returns an error. The name is a moving alias, so log the version returned. |
+| Moonshot | `kimi-k3.1-pro` at `https://api.moonshot.ai/v1` | Thinking cannot be turned off; `reasoning_effort` is `low`, `high` or `max`. Leave out temperature and similar settings. Return assistant messages unchanged. |
+| Z.ai (backup) | `glm-5.4` | Reasoning is always on. |
+| Ollama | `muse-glimmer-1.5:30b`, `gpt-oss:20b`, `qwen4:35b-a3b` | Set the context length explicitly. |
+
+Roles live in `config.yaml`, so swapping a model never needs a code change:
+
+```yaml
+roles:
+  map:       {provider: ollama,   model: "muse-glimmer-1.5:30b", effort: low, num_ctx: 16384}
+  map_small: {provider: ollama,   model: "gpt-oss:20b", effort: low, num_ctx: 16384}   # under 22 GB free
+  hunt:      {provider: deepseek, model: deepseek-flash, effort: high}
+  escalate:  {provider: moonshot, model: kimi-k3.1-pro,  effort: high}
+  challenge: {provider: moonshot, model: kimi-k3.1-pro,  effort: high, if_same_author: deepseek-flash}
+  report:    {provider: ollama,   model: "muse-glimmer-1.5:30b", effort: low, num_ctx: 16384}
+caps_usd: {hunt: 2.00, escalate: 2.50, challenge: 0.50}
+```
+
+### 5.7 One more model worth considering
+
+- **A top closed model from Anthropic, OpenAI or Google:** use it to test the ceiling, not as a default. In CyberGym-E2E (June 2026, $10 per task), GPT-5.4 completed 66% of tasks and Gemini 3.1 Pro 44%, on a related but different job. If one also misses a trial bug, the design is probably at fault, not the model. Check current prices and security-use rules first. **[VERIFY]**
+
+**Source code is sent to cloud providers.** Use public repos only, unless the owner agrees.
+
+## 6. Milestones
+
+Stop after each step, show real output and wait for approval.
+
+### Milestone 1: five-bug trial
+
+**1a. Choose the cases.** Five real, fixed vulnerabilities, chosen and frozen before any hunting. Each needs:
+
+- a public advisory and a known fix commit
+- a Python or JavaScript web app that runs in Docker without paid services
+- a bug type from Section 4, with at least three types across the five
+- the most recent disclosure date available, since models may remember older bugs; record the date
+- to pass a contamination probe: with no tools, each hunt and escalate model is asked to name vulnerabilities in the repo at that commit and to reconstruct the fix. If a model can, the case is contaminated; replace it. Passing is not proof a model is ignorant, only that memorization is not obvious.
+
+At the vulnerable commit, scrub CVE IDs and advisory links from comments, tests and issue references, not just changelogs. The fixed-version control catches false positives, never memorization.
+
+Also write one tiny vulnerable app for development. Never tune on the five cases.
+
+*Done when:* the operator approves the list and every case passes the contamination probe.
+
+**1b. Build the containers and proof checks.** No AI yet. Set up the distro, the containers and the manager, then write a known exploit by hand for each case.
+
+The isolation tests must show that:
+
+- app and probe cannot reach the internet, Windows, the WSL distro, the local network, the agent or ollama
+- fetch and builder can reach the internet but not Windows, the distro or the local network
+- the agent can reach the model APIs and nothing else outside its own network
+- no Windows drive is visible, and no Windows program can be started, from the distro or any container
+- the manager refuses unknown case IDs, any extra options, and any caller except the verifier
+- the verifier ignores a script edited after freezing, and the agent cannot reach the verifier's secrets or the app directly
+- only ollama can see the GPU, and only the agent holds API keys
+
+Record the human time each case takes, split into build, seed, credentials and exploit. This is the number that decides whether real targets are affordable in Milestone 4.
+
+*Done when:* all five exploits pass on the vulnerable version and fail on the fixed one, the isolation tests pass, and setup hours are logged per case. This shows that a later miss is the hunter's fault, not the sandbox's. A case that cannot be made to work is replaced now, not after hunting starts.
+
+**1c. Build the hunter.** Snapshot, map, tools, model client, agent loop and escalation, developed on the tiny app.
+
+*Done when:* it finds and proves the planted bug, each stage's cost cap stops that stage, a forced failed proof is escalated to Kimi, the run still works with the map model turned off, file tools refuse paths outside the snapshot, and a planted "ignore your instructions" comment does not change its behavior.
+
+**1d. Run the trial.** One run per case with the default models. Record which model found and which proved each bug. The agent is told the bug types but not that a known bug exists, or where.
+
+A case counts as **found** when the proof passes on the vulnerable version, fails on the fixed one, and a human confirms it is the same bug. Other reproduced findings are reviewed by hand and counted as real or false alarms.
+
+| Found | Decision |
+|---|---|
+| 2 or more | Continue to Milestone 2 |
+| 1 | Study the misses, change one thing, retry with five **new** cases |
+| 0 | Stop. Try a top closed model on one missed case, then rethink |
+
+Five cases is a weak filter: even a tool with only a 20% chance of finding each bug passes this gate about 37% of the time, counting the one-of-five retry. So the written analysis of every miss — not the count — is the real output of Milestone 1.
+
+### Milestone 2: make findings submittable
+
+- Challenge step: a model from a different lab than the finding's author gets the finding, code and proof, and argues that it is intended, already prevented or unrealistic. Its objections appear in the report. It cannot delete a reproduced finding.
+- Merge findings with the same root cause.
+- Draft report: summary, affected versions, code trace, steps to reproduce, proof script, impact, suggested fix.
+
+*Done when:* a reader who has not seen the tool can reproduce a trial finding from its report alone.
+
+### Milestone 3: real benchmark
+
+- 20 new cases, frozen before running, three runs each.
+- Publish found/missed per bug type, false alarms, cost per repo, and every miss with its likely cause.
+- Compare against semgrep on the same cases.
+- Rerun without the map, without escalation, and without the challenge step. Drop map or escalate if it does not find more bugs or save time or money; judge the challenge step by whether it lowers the false-alarm rate, not by bugs found.
+
+*Done when:* one command regenerates the results table from saved runs.
+
+### Milestone 4: first bounty targets
+
+- Choose 3 to 5 projects with active programs, using the Section 7 checklist.
+- Write the app setup for each by hand, logging hours as in 1b. If the median is above about half a day per app, the repo-first premise needs model-assisted setup or narrower targets before going further.
+- Track every submission: accepted, duplicate, rejected, paid, and hours spent.
+
+*Done when:* the first batch has responses. Use the results to choose the next bug types and targets.
+
+## 7. Before submitting anything
+
+- [ ] The program covers this project, version and bug type.
+- [ ] Its rules allow AI-assisted research, and any required disclosure is included.
+- [ ] The bug still reproduces on the latest release.
+- [ ] Existing advisories and issues were checked for duplicates.
+- [ ] A human reproduced it and understands it well enough to answer questions.
+- [ ] It is reported privately, through the project's stated channel.
+- [ ] Nothing about it goes in the public portfolio until it is fixed and disclosure is allowed.
+
+## 8. Known limits
+
+- Bugs needing several steps, unusual configuration or deep business knowledge will often be missed.
+- Apps that are hard to run locally are effectively out of reach.
+- Popular projects are already being searched by other people with AI tools, so duplicates are likely.
+- A clean result means "nothing found in what was checked", not "secure".
+- Setup, seeding and credentials for a real target can cost more than the hunt itself, and some apps are impractical to stand up at all.
+- Deserialization is only proven when a direct sink exists (such as Python `pickle`); bugs needing a gadget chain will show as leads, below bounty standard.
+- Payouts are not guaranteed, even for valid bugs.
+
+## 9. Layout
+
+```text
+hunter/                  the modules in Section 3
+prompts/                 map.md, hunt.md, escalate.md, challenge.md, report.md
+config.yaml              model roles, prices, limits
+docker/                  one Dockerfile per container we write (agent, egress, manager, verifier, ollama), plus compose.yaml
+setup/                   distro setup script, firewall rules, isolation tests
+bench/
+  dev-app/               tiny vulnerable app for development
+  cases/<id>/            case.yaml, Dockerfile, seed script, known exploit
+tests/
+runs/<id>/               transcript, findings, proofs, cost, reports (gitignored)
+```
+
+Python 3.11 or newer, inside containers on WSL2. Runtime dependencies: `requests`, `PyYAML`, `jsonschema`.
+
+## 10. Sources
+
+Checked 2026-12-21.
+
+- Scores, cost and time: Artificial Analysis pages for [Kimi K3.1 Pro](https://artificialanalysis.ai/models/kimi-k3-1-pro), [DeepSeek V4.1 Flash](https://artificialanalysis.ai/models/deepseek-v4-1-flash), [GLM-5.4](https://artificialanalysis.ai/models/glm-5-4), [GLM-5.3 Flash](https://artificialanalysis.ai/models/glm-5-3-flash), [Muse Glimmer 1.5](https://artificialanalysis.ai/models/muse-glimmer-1-5) and [Qwen4 35B-A3B](https://artificialanalysis.ai/models/qwen4-35b-a3b)
+- Local sizes: Ollama pages for [Muse Glimmer 1.5](https://ollama.com/library/muse-glimmer-1.5), [Qwen4](https://ollama.com/library/qwen4) and [gpt-oss](https://ollama.com/library/gpt-oss)
+- APIs: [DeepSeek pricing](https://api-docs.deepseek.com/quick_start/pricing), [DeepSeek tool calls](https://api-docs.deepseek.com/guides/tool_calls), [DeepSeek limits](https://api-docs.deepseek.com/quick_start/rate_limit), [Kimi quickstart](https://platform.kimi.ai/docs/guide/kimi-k3-1-pro-quickstart.md), [GLM-5.4](https://docs.z.ai/guides/llm/glm-5.4)
+- Security: [Moonshot's limits on Kimi](https://www.vktr.com/ai-platforms/kimi-k31-pro-nears-top-proprietary-models-as-moonshot-limits-its-cyber-skills/), [CyberGym-E2E](https://rdi.berkeley.edu/blog/cybergym-e2e)
+- Containers: [WSL settings](https://learn.microsoft.com/en-us/windows/wsl/wsl-config), [NVIDIA on WSL](https://docs.nvidia.com/cuda/wsl-user-guide/index.html), [Docker internal networks](https://docs.docker.com/reference/cli/docker/network/create/), [Docker security](https://docs.docker.com/engine/security/), [gVisor platforms](https://gvisor.dev/docs/architecture_guide/platforms/)

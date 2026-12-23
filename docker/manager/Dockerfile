@@ -1,0 +1,8 @@
+FROM python:3.11.18-slim-trixie@sha256:460ebf263e489b10d56154d7e3f4380623a3dbbb28c1c71d49a0a9766864801d
+ENV PYTHONDONTWRITEBYTECODE=1
+RUN install -d -m 0755 /var/lib/bughunter/frozen /opt/bughunter/hunter
+COPY --chmod=0555 docker/common/diagnostics.py /opt/bughunter/diagnostics.py
+COPY --chmod=0555 hunter/manager.py /opt/bughunter/hunter/manager.py
+COPY --chmod=0444 docker/manager/cases.json /opt/bughunter/cases.json
+USER 0:0
+CMD ["python3", "/opt/bughunter/hunter/manager.py"]

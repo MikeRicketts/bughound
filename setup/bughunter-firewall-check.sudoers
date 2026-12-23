@@ -1,0 +1,2 @@
+# Proposal only. The empty "" argument list forbids all command arguments.
+mr ALL=(root) NOPASSWD: /usr/local/sbin/bughunter-firewall-verify ""

@@ -1,0 +1,13 @@
+[Unit]
+Description=Bughunter container isolation firewall
+Requires=docker.service
+After=docker.service
+PartOf=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/bughunter-firewall-rules
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

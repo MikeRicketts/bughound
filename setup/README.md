@@ -1,0 +1,388 @@
+# Container-foundation setup
+
+## Scope and current state
+
+This is only the narrowed Milestone 1b container foundation for our harmless
+`hello-world` app. It does not include a hunter, model calls, real target apps,
+vulnerability checks, fixed-version exploits, or later-milestone modules.
+
+Installed and tested on this machine: Docker Engine `29.10.2`, Compose `5.8.1`,
+NVIDIA Container Toolkit `1.20.3`, the root-owned firewall/helper, and gVisor
+`runsc=20261223.0`. App, probe, and canary run under `runsc`; Ollama alone sees
+the RTX 4090 and publishes no host port. No model is downloaded. The existing
+distro Ollama/OpenCode installations are not project dependencies.
+
+Latest full result: **13 test files passed, 0 failed, 0 not run**, with no `FAIL`
+or `NOT PROVEN`. The log is `runs/isolation/20261223T235552Z.log` (logs stay out
+of git). The same run followed a no-cache rebuild and clean Stage 7 cycle;
+`manager_auth`/`proof_store` were recreated, the random token changed, and a
+marker in `ollama_models` survived. `.wslconfig` remains deliberately unapplied.
+
+## WSL settings
+
+The existing `/etc/wsl.conf` must contain these lines. They are already meant to
+be configured; no installer for them is provided. If a test finds a problem,
+edit the corresponding existing section without removing unrelated settings:
+
+```ini
+[boot]
+systemd=true
+
+[automount]
+enabled=false
+
+[interop]
+enabled=false
+appendWindowsPath=false
+```
+
+**All WSL2 distros on this PC share one network.** Firewall changes here can
+therefore affect networking or listeners associated with the other distros.
+Docker Desktop and every other WSL2 distro must stay closed during firewall and
+isolation tests. Preflight reports TCP/UDP listeners whose owning process cannot
+be confirmed in this distro (including possible other-distro/root listeners).
+The firewall's host-INPUT rules reject every project-container subnet from all
+local addresses, so those listeners cannot be reached by project containers.
+Only unrelated traffic is returned to the normal firewall chains.
+
+`.wslconfig` is deliberately **not applied in this milestone**. Nothing from
+this distro is supplied as a Windows script. When the operator later chooses to
+apply it, edit `%UserProfile%\.wslconfig` by hand on Windows, preserve existing
+settings, and add or update:
+
+```ini
+[wsl2]
+memory=40GB
+networkingMode=nat
+```
+
+This file affects every WSL2 distro. Applying it requires a full WSL shutdown,
+which stops all running WSL sessions. Until then, this is an open exception.
+
+## Exact Docker pins
+
+Verified on 2026-12-23 for the detected Ubuntu 24.04 Noble amd64 system. The
+installer refuses any other distro release or architecture.
+
+| Package/source | Exact version or digest |
+|---|---|
+| `docker-ce`, `docker-ce-cli` | `5:29.10.2-1~ubuntu.24.04~noble` |
+| `containerd.io` | `2.4.3-1~ubuntu.24.04~noble` |
+| `docker-buildx-plugin` | `0.39.1-1~ubuntu.24.04~noble` |
+| `docker-compose-plugin` | `5.8.1-1~ubuntu.24.04~noble` |
+| Ubuntu `ca-certificates` | `20261130ubuntu0.24.04.1` |
+| Ubuntu `curl` | `8.5.0-2ubuntu10.17` |
+| Docker APT key | SHA-256 `1500c1f56fa9e26b9b8f42452a553675796ade0807cdce11975eb98170b3a570` |
+
+Docker versions were compared with `dpkg --compare-versions` against every
+version in the official Noble stable amd64 package index. The key digest was
+computed from the official key URL. A key rotation or removed package version
+will make installation fail rather than silently select another version.
+
+Official sources:
+
+- Docker Ubuntu installation: <https://docs.docker.com/engine/install/ubuntu/>
+- Docker package index: <https://download.docker.com/linux/ubuntu/dists/noble/stable/binary-amd64/Packages>
+- Docker signing key: <https://download.docker.com/linux/ubuntu/gpg>
+- Docker non-root warning: <https://docs.docker.com/engine/install/linux-postinstall/>
+- Docker firewall chains: <https://docs.docker.com/engine/network/firewall-iptables/>
+- WSL configuration: <https://learn.microsoft.com/en-us/windows/wsl/wsl-config>
+
+## Docker installation (installed and verified)
+
+The complete `setup/install-docker.sh` was reviewed before use. The reviewed
+operator command was:
+
+```bash
+cd /home/mr/bughunter
+sudo ./setup/install-docker.sh
+```
+
+Its commands have these effects:
+
+1. The root/OS/architecture checks change nothing and stop on an unsupported
+   system.
+2. `dpkg-query` checks Docker's documented conflicting packages. If installed,
+   `apt-get remove` removes them without purging `/var/lib/docker`. None were
+   installed when this file was written.
+3. The first `apt-get update` refreshes existing Ubuntu package indexes.
+4. `apt-get install` installs or upgrades the exact pinned `ca-certificates`
+   and `curl` packages; APT may also adjust their dependencies.
+5. `install -d` creates `/etc/apt/keyrings` if needed.
+6. `curl` downloads only Docker's signing key to a temporary root-owned file.
+   `sha256sum -c` must match the pin. `install` then replaces only
+   `/etc/apt/keyrings/docker.asc`; the temporary file is removed.
+7. The here-document creates or replaces
+   `/etc/apt/sources.list.d/docker.sources` with Docker's official Noble amd64
+   stable repository and the pinned key path.
+8. The second `apt-get update` adds Docker repository metadata.
+9. The final `apt-get install` installs exactly the five pinned Docker packages
+   and their required dependencies.
+10. `systemctl enable --now` starts containerd/Docker and enables them at boot.
+11. `docker version` and `docker compose version` print verification output;
+    they do not download an image. No unpinned `hello-world` image is used.
+
+For this harmless foundation, the operator also ran:
+
+```bash
+sudo usermod -aG docker mr
+```
+
+This grants `mr` root-equivalent Docker daemon access. It is an operator
+exception, not a second container with Docker access. A new distro login is
+required. Do not use `chmod 666` on the Docker socket.
+
+Before **any real third-party target app** is built or run, remove this operator
+exception and start a new distro login:
+
+```bash
+sudo gpasswd --delete mr docker
+```
+
+Confirm that `id -nG` no longer lists `docker`. The harmless hello-world work in
+this milestone is the only exception. Later real-target operations must use a
+separately reviewed privilege path; only the manager container may hold the
+Docker socket.
+
+## Firewall root helper (installed and verified)
+
+The reviewed installer used the source files `setup/firewall-verify.sh` and
+`setup/bughunter-firewall-check.sudoers` to:
+
+- copy the helper to `/usr/local/sbin/bughunter-firewall-verify`, owned by root
+  with mode `0755`, so `mr` cannot modify it;
+- validate and install the sudoers fragment as
+  `/etc/sudoers.d/bughunter-firewall-check`, mode `0440`;
+- use `visudo` validation before enabling the fragment.
+
+The sudoers `""` syntax permits no helper arguments. The helper accepts no
+arguments, requires root, sets a fixed PATH, and reads only filter-table rules
+using `iptables-save -c` and `ip6tables-save -c`. `-c` includes current packet
+counters. It does not write firewall rules or settings.
+
+The current `start.sh`, run by `mr`, freshly calls exactly:
+
+```bash
+sudo -n /usr/local/sbin/bughunter-firewall-verify
+```
+
+It must refuse to invoke Docker unless that call succeeds and both IPv4 and IPv6
+output contain our `DOCKER-USER` forwarding jump and host `INPUT` jump. Missing,
+partial, or unreadable rules are failures. No container has an automatic restart
+policy. Counter-based tests use the same helper. The operator will run any test
+path that requires this real helper; the coding agent will not invoke sudo.
+
+Upstream syntax references:
+
+- Sudoers no-argument `""` rule: <https://www.sudo.ws/docs/man/sudoers.man/>
+- Upstream `iptables-save` manual rendering: <https://man7.org/linux/man-pages/man8/iptables-save.8.html>
+
+## Network-denial evidence
+
+Every denied endpoint first uses the same diagnostic against an allowed control
+client and the same address/port. If that control is impossible, a denial can
+still be proven only by either:
+
+1. our own destination-matching firewall rule's packet counter increasing
+   between two root-helper snapshots around the attempt; or
+2. diagnostics returning `errno 101` and `/proc/net/route` confirming that the
+   container has no matching route.
+
+A timeout, connection refusal, crash, missing command, unknown subcommand, or
+empty address without that evidence is not a pass. Blocked diagnostics return
+70, usage errors 64, unexpected/TLS errors 71, and probe timeouts 75. An
+inconclusive result is printed as `NOT PROVEN` and fails the suite. No Windows
+listener is required.
+
+## Windows-process manual check
+
+`WSLInterop` presence and `cmd.exe: command not found` are not accepted as
+proof. The operator must test the same real Windows executable in `bughunter`
+(where it must be blocked) and in a reference distro (where it must execute).
+The test suite does not start a Windows program. Record the actual manual result
+in `runs/isolation/windows-interop-manual.txt` using:
+
+```text
+PROGRAM=<same executable used in both distros>
+BUGHUNTER_RESULT=blocked
+CONTROL_DISTRO=<reference distro name>
+CONTROL_RESULT=executed
+```
+
+Without complete evidence the suite reports `NOT PROVEN`. Automated mount tests
+separately recognize both `drvfs` and real `9p` entries containing
+`aname=drvfs`; a sample mount entry is covered by Docker-independent self-tests.
+
+## Three target slots
+
+Only slot `a` is built and enabled. The naming/configuration contract reserves:
+
+| Slot | App/probe network | App/canary network |
+|---|---|---|
+| a | `bughunter_target_a_app`, `172.31.10.0/24` | `bughunter_target_a_canary`, `172.31.11.0/24` |
+| b | `bughunter_target_b_app`, `172.31.20.0/24` | `bughunter_target_b_canary`, `172.31.21.0/24` |
+| c | `bughunter_target_c_app`, `172.31.30.0/24` | `bughunter_target_c_canary`, `172.31.31.0/24` |
+
+Container names include the case and slot, for example
+`bughunter-hello-world-a-app`. Each future set gets distinct container names,
+volumes, networks, static addresses, manager case ID, and firewall rules. No
+app/probe/canary network is shared between slots. Preflight must reject a subnet
+that overlaps an existing route before any containers start.
+
+## Stage 3 image and NVIDIA pins
+
+All application images use immutable bases; none uses `latest`:
+
+- `python:3.11.18-slim-trixie@sha256:460ebf263e489b10d56154d7e3f4380623a3dbbb28c1c71d49a0a9766864801d`
+- `ollama/ollama:0.40.25@sha256:d77166071334b4e4f1047054cbf9492e444b2d34dcd4b4dea571ef3aeeed896d`
+- Project image tag: `1.0.0`
+
+Build them without starting containers:
+
+```bash
+bash setup/build.sh
+```
+
+The NVIDIA Container Toolkit installer is pinned as follows:
+
+- `nvidia-container-toolkit`, `nvidia-container-toolkit-base`,
+  `libnvidia-container-tools`, and `libnvidia-container1`: `1.20.3-1`
+- Ubuntu `gnupg2`: `2.4.4-2ubuntu17.7`
+- `ca-certificates` and `curl`: the same exact versions as the Docker installer
+- NVIDIA ASCII signing key SHA-256:
+  `c880576d6cf75a48e5027a871bac70fd0421ab07d2b55f30877b21f1c87959c9`
+
+After reviewing the complete `setup/install-nvidia.sh`, the required operator
+command is:
+
+```bash
+sudo ./setup/install-nvidia.sh
+```
+
+It refreshes APT indexes; installs the pinned prerequisites; verifies and
+installs NVIDIA's signing key; creates only
+`/etc/apt/sources.list.d/nvidia-container-toolkit.list`; installs the four
+pinned toolkit packages; backs up `/etc/docker/daemon.json` to
+`/etc/docker/daemon.json.before-bughunter-nvidia`; runs the official
+`nvidia-ctk runtime configure --runtime=docker`; restarts Docker; and prints the
+registered/default runtimes. It does not install a Linux display driver, CUDA
+toolkit, model, or target app.
+
+Official sources:
+
+- NVIDIA toolkit installation: <https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html>
+- NVIDIA package index: <https://nvidia.github.io/libnvidia-container/stable/deb/amd64/Packages>
+- NVIDIA key/repository: <https://nvidia.github.io/libnvidia-container/>
+- NVIDIA on WSL (Windows driver only): <https://docs.nvidia.com/cuda/wsl-user-guide/index.html>
+- Docker Hub official image metadata: <https://hub.docker.com/_/python> and <https://hub.docker.com/r/ollama/ollama>
+
+## Stage 4 firewall installation and verification
+
+Run preflight before firewall installation with the actual router/local-network
+address, for example `LAN_IP=10.0.0.1 ./setup/preflight.sh`. `LAN_IP` is required
+and must differ from `WINDOWS_IP`. Preflight writes only
+`runs/isolation/environment.env` and `runs/isolation/listeners.txt`, reports
+unconfirmed-owner listeners, and checks WSL/Docker/NVIDIA configuration and all
+reserved subnets. Keep other distros and Docker Desktop closed.
+
+The reviewed firewall-install command was:
+
+```bash
+sudo ./setup/install-firewall.sh
+```
+
+The installer validates the sudoers fragment, then installs root-owned copies of
+the helper, rules, and systemd unit. The service executes the root-owned rules
+after Docker and uses `PartOf=docker.service` for restart handling. The Docker
+restart performed during gVisor installation left the rules active for the
+passing suite. The service never executes the project copy as root after
+installation.
+
+`firewall-rules.sh` flushes only `BUGHUNTER-FORWARD` and `BUGHUNTER-INPUT`. It
+allows only the specified peer flows, test-only control addresses
+`172.31.10.250`/`172.31.11.250`, public fetch/builder access, and public 443/DNS
+from egress. Target and trusted public/private traffic is otherwise REJECTed.
+Host INPUT covers every detected local address and every project gateway, which
+blocks listeners owned by other distros as well as this one. Unrelated traffic
+returns to its normal chains. Every project Compose network has IPv6 disabled;
+IPv6 startup-gate chains are still required.
+
+App, probe, and canary use upstream DNS `127.0.0.1` plus the fixed internal host
+entries documented below. Tests prove that outside lookups are not forwarded;
+direct external UDP/TCP DNS is separately blocked and tested.
+
+After installation, `start.sh` is run as `mr`; it freshly calls the restricted
+root helper and invokes no Docker command when any IPv4 or IPv6 INPUT/FORWARD or
+required final-subnet-REJECT check fails. Only that reviewed read-only helper is
+used through `sudo -n`; installation and firewall changes remain operator-run.
+
+## gVisor installation (installed and tested)
+
+`setup/install-gvisor.sh` is pinned to `runsc=20261223.0` from the official
+release repository. It also pins `apt-transport-https=2.8.4ubuntu0.1`, the same
+Ubuntu CA/curl versions, and `gnupg=2.4.4-2ubuntu17.7`. The official key's
+SHA-256 is `757d2ebdf00cdc5661f88443e2bea848d3e2ded0780cbcd2d811be05e0c1d5dd`.
+After review, the operator ran `sudo ./setup/install-gvisor.sh`. It adds only
+the gVisor key/repository/package, backs up Docker's daemon configuration, runs
+the official `runsc install`, restarts Docker, and prints runtimes. `runsc`
+worked for all three target containers; no `runc` exception was used.
+Source: <https://gvisor.dev/docs/user_guide/install/>.
+
+## Later stage notes
+
+- gVisor was tested in Stage 4 and works here. No `runc` exception or
+  `runs/isolation/gvisor-exception.txt` was needed.
+- Only the manager container receives the Docker socket. Only Ollama receives
+  GPU device requests. Only agent receives the three documented fake API keys.
+- Stage 2 initially wrote only files; the current installed/tested state and
+  latest passing log are recorded at the top of this document.
+
+## runsc, random manager authentication, and repeatability
+
+App, probe, and canary use `runtime: runsc`, and manager sets
+`TARGET_RUNTIME=runsc` for its fixed target creates. gVisor's Docker DNS did not
+resolve target names here. Fixed host entries provide only
+`app=172.31.10.2` for probe and `canary=172.31.11.3` for app. Probe has no canary
+host entry, and outside DNS remains blocked.
+
+The manager credential is not present in Compose or any project file. Manager
+uses Python `secrets.token_hex(32)` at each startup and atomically replaces the
+token in the `bughunter_manager_auth` named Docker volume. Manager mounts that
+volume read-write and verifier mounts it read-only; no other service receives
+it. Verifier reads the token per request, and tests compare only SHA-256 hashes
+without printing the token.
+
+Startup first verifies the firewall, then removes only this project's
+containers and networks before recreating them. It explicitly recreates only
+`bughunter_manager_auth` and `bughunter_proof_store`; `ollama_models` is kept so
+downloaded models survive restarts. `stop.sh` has the same limited deletion
+scope. This avoids stale Compose ownership and guarantees a fresh auth volume.
+
+For the clean repeatability check, run with the actual router address:
+
+```bash
+LAN_IP=10.0.0.1 ./setup/repeat.sh
+```
+
+The script stops and verifies removal of project containers, networks, and the
+auth/proof volumes while retaining `ollama_models`; runs preflight; rebuilds
+images with `--no-cache`; starts the stack; verifies the auth mounts, changed
+token hashes, and survival of a harmless model-volume marker; and runs the full
+isolation suite. It does not delete images, host files, models, or unrelated
+resources.
+
+## Open item: model-download network
+
+The current firewall intentionally rejects everything from
+`bughunter_model_download` (`172.31.7.0/24`), so future model downloads cannot
+work yet. Do not attach it or attempt a model pull. A later reviewed change must
+add a time-limited public-model-registry rule and prove that normal Ollama
+operation remains disconnected. This is not being changed in Stage 4.
+
+## Open question: builder design
+
+The blueprint says builder builds an app image, but the project rule permits
+only manager to access Docker. This milestone uses a builder placeholder and an
+operator-built harmless image. Before real targets, choose and review either a
+daemonless isolated builder or a fixed manager-mediated build design that does
+not accept caller-controlled images, mounts, flags, or commands.

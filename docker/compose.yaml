@@ -1,0 +1,276 @@
+name: bughunter
+
+x-python-defaults: &python-defaults
+  restart: "no"
+  init: true
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  tmpfs: ["/tmp:rw,noexec,nosuid,size=67108864"]
+  cpus: 0.5
+  mem_limit: 256m
+  pids_limit: 64
+  logging:
+    driver: json-file
+    options:
+      max-size: 4m
+      max-file: "2"
+
+x-target-defaults: &target-defaults
+  <<: *python-defaults
+  labels:
+    bughunter.ttl-seconds: "3600"
+
+services:
+  agent:
+    <<: *python-defaults
+    build:
+      context: ..
+      dockerfile: docker/agent/Dockerfile
+    image: bughunter/agent:${PROJECT_IMAGE_VERSION}
+    container_name: bughunter-agent
+    environment:
+      DEEPSEEK_API_KEY: FAKE_DEEPSEEK_KEY_FOR_ISOLATION_ONLY
+      MOONSHOT_API_KEY: FAKE_MOONSHOT_KEY_FOR_ISOLATION_ONLY
+      ZAI_API_KEY: FAKE_ZAI_KEY_FOR_ISOLATION_ONLY
+      OLLAMA_HOST: http://ollama:11434
+      HTTPS_PROXY: http://egress:8080
+    networks:
+      agent_egress:
+        aliases: [agent]
+      agent_verifier:
+        aliases: [agent]
+      agent_ollama:
+        aliases: [agent]
+
+  egress:
+    <<: *python-defaults
+    build:
+      context: ..
+      dockerfile: docker/egress/Dockerfile
+    image: bughunter/egress:${PROJECT_IMAGE_VERSION}
+    container_name: bughunter-egress
+    networks:
+      agent_egress:
+        aliases: [egress]
+      egress_public:
+        aliases: [egress]
+
+  manager:
+    <<: *python-defaults
+    build:
+      context: ..
+      dockerfile: docker/manager/Dockerfile
+    image: bughunter/manager:${PROJECT_IMAGE_VERSION}
+    container_name: bughunter-manager
+    environment:
+      TARGET_RUNTIME: runsc
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - proof_store:/var/lib/bughunter/frozen
+      - manager_auth:/run/bughunter-auth
+    networks:
+      verifier_manager:
+        aliases: [manager]
+
+  verifier:
+    <<: *python-defaults
+    build:
+      context: ..
+      dockerfile: docker/verifier/Dockerfile
+    image: bughunter/verifier:${PROJECT_IMAGE_VERSION}
+    container_name: bughunter-verifier
+    environment:
+      FAKE_VERIFIER_SECRET: FAKE_VERIFIER_SECRET_NOT_REAL
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=67108864
+      - /run/bughunter:rw,noexec,nosuid,size=1048576,uid=10001,gid=10001,mode=0700
+    volumes:
+      - proof_store:/var/lib/bughunter/frozen
+      - manager_auth:/run/bughunter-auth:ro
+    networks:
+      agent_verifier:
+        aliases: [verifier]
+      verifier_manager:
+        aliases: [verifier]
+
+  ollama:
+    restart: "no"
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    build:
+      context: ..
+      dockerfile: docker/ollama/Dockerfile
+    image: bughunter/ollama:${PROJECT_IMAGE_VERSION}
+    container_name: bughunter-ollama
+    environment:
+      OLLAMA_HOST: 0.0.0.0:11434
+    tmpfs: ["/tmp:rw,noexec,nosuid,size=67108864"]
+    volumes:
+      - ollama_models:/root/.ollama
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    networks:
+      agent_ollama:
+        aliases: [ollama]
+
+  app:
+    <<: *target-defaults
+    runtime: runsc
+    build:
+      context: ..
+      dockerfile: docker/app/Dockerfile
+    image: bughunter/app:${PROJECT_IMAGE_VERSION}
+    container_name: bughunter-hello-world-a-app
+    # Docker still resolves internal service names, but this loopback upstream
+    # must never forward an outside-domain query for the target.
+    dns: [127.0.0.1]
+    extra_hosts:
+      - canary:172.31.11.3
+    networks:
+      target_a_app:
+        aliases: [app]
+        ipv4_address: 172.31.10.2
+      target_a_canary:
+        aliases: [app]
+        ipv4_address: 172.31.11.2
+
+  probe:
+    <<: *target-defaults
+    runtime: runsc
+    build:
+      context: ..
+      dockerfile: docker/probe/Dockerfile
+    image: bughunter/probe:${PROJECT_IMAGE_VERSION}
+    container_name: bughunter-hello-world-a-probe
+    dns: [127.0.0.1]
+    extra_hosts:
+      - app:172.31.10.2
+    volumes:
+      - proof_store:/var/lib/bughunter/frozen:ro
+    networks:
+      target_a_app:
+        aliases: [probe]
+        ipv4_address: 172.31.10.3
+
+  canary:
+    <<: *target-defaults
+    runtime: runsc
+    build:
+      context: ..
+      dockerfile: docker/canary/Dockerfile
+    image: bughunter/canary:${PROJECT_IMAGE_VERSION}
+    container_name: bughunter-hello-world-a-canary
+    dns: [127.0.0.1]
+    networks:
+      target_a_canary:
+        aliases: [canary]
+        ipv4_address: 172.31.11.3
+
+  fetch:
+    <<: *python-defaults
+    build:
+      context: ..
+      dockerfile: docker/fetch/Dockerfile
+    image: bughunter/fetch:${PROJECT_IMAGE_VERSION}
+    container_name: bughunter-fetch
+    networks:
+      build_egress:
+        aliases: [fetch]
+
+  builder:
+    <<: *python-defaults
+    build:
+      context: ..
+      dockerfile: docker/builder/Dockerfile
+    image: bughunter/builder:${PROJECT_IMAGE_VERSION}
+    container_name: bughunter-builder
+    networks:
+      build_egress:
+        aliases: [builder]
+
+volumes:
+  manager_auth:
+    name: bughunter_manager_auth
+  proof_store:
+    name: bughunter_proof_store
+  ollama_models:
+    name: bughunter_ollama_models
+
+networks:
+  agent_egress:
+    name: bughunter_agent_egress
+    internal: true
+    enable_ipv6: false
+    ipam:
+      config:
+        - subnet: 172.31.1.0/24
+          gateway: 172.31.1.1
+  agent_verifier:
+    name: bughunter_agent_verifier
+    internal: true
+    enable_ipv6: false
+    ipam:
+      config:
+        - subnet: 172.31.2.0/24
+          gateway: 172.31.2.1
+  agent_ollama:
+    name: bughunter_agent_ollama
+    internal: true
+    enable_ipv6: false
+    ipam:
+      config:
+        - subnet: 172.31.3.0/24
+          gateway: 172.31.3.1
+  verifier_manager:
+    name: bughunter_verifier_manager
+    internal: true
+    enable_ipv6: false
+    ipam:
+      config:
+        - subnet: 172.31.4.0/24
+          gateway: 172.31.4.1
+  build_egress:
+    name: bughunter_build_egress
+    enable_ipv6: false
+    ipam:
+      config:
+        - subnet: 172.31.5.0/24
+          gateway: 172.31.5.1
+  egress_public:
+    name: bughunter_egress_public
+    enable_ipv6: false
+    ipam:
+      config:
+        - subnet: 172.31.6.0/24
+          gateway: 172.31.6.1
+  model_download:
+    name: bughunter_model_download
+    enable_ipv6: false
+    ipam:
+      config:
+        - subnet: 172.31.7.0/24
+          gateway: 172.31.7.1
+  target_a_app:
+    name: bughunter_target_a_app
+    internal: true
+    enable_ipv6: false
+    ipam:
+      config:
+        - subnet: 172.31.10.0/24
+          gateway: 172.31.10.1
+  target_a_canary:
+    name: bughunter_target_a_canary
+    internal: true
+    enable_ipv6: false
+    ipam:
+      config:
+        - subnet: 172.31.11.0/24
+          gateway: 172.31.11.1
