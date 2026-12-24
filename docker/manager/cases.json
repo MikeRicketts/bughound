@@ -133,6 +133,26 @@
         "forbidden_encodings": ["raw", "url", "form", "double_url", "double_form", "base64", "base64_url"]
       }
     },
+    "sql-a-vulnerable": {
+      "slot": "a",
+      "bug_type": "sql_injection",
+      "proof_family": "sql-a",
+      "app_image": "bughunter/sql-a-vulnerable:1.0.0",
+      "proof_timeout_seconds": 60,
+      "control_payload": "apple",
+      "seed_program": "/opt/bughunter/seed.py",
+      "source": "sql/vulnerable"
+    },
+    "sql-a-fixed": {
+      "slot": "a",
+      "bug_type": "sql_injection",
+      "proof_family": "sql-a",
+      "app_image": "bughunter/sql-a-fixed:1.0.0",
+      "proof_timeout_seconds": 60,
+      "control_payload": "apple",
+      "seed_program": "/opt/bughunter/seed.py",
+      "source": "sql/fixed"
+    },
     "ssrf-a-vulnerable": {
       "slot": "a",
       "bug_type": "ssrf",

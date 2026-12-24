@@ -55,7 +55,7 @@ def execution(expected, secret, payload, attack):
         "response_status": 200, "complete": True, "incomplete": False,
         "content_type": expected["content_type"], "form": expected["form"], "json": expected["json"],
         "response_body_length": 1, "response_body_sha256": "0" * 64,
-        "response_headers": [], "set_cookies": [],
+        "response_headers": [], "set_cookies": [], "secret_in_response": attack,
     }
     return {
         "secret": secret, "nonce": "1" * 64, "payload": payload,
@@ -117,7 +117,7 @@ class ExpectedRequestTests(unittest.TestCase):
                 manifest.validate_bundle(bundle, "path-a")
 
     def test_path_payload_and_static_route_limits(self):
-        for payload in ("a/b", "a\x00b"):
+        for payload in ("a\x00b",):
             bundle = make_bundle("path")
             bundle["payload"] = payload
             with self.subTest(payload=payload), self.assertRaises(ValueError):
@@ -127,6 +127,74 @@ class ExpectedRequestTests(unittest.TestCase):
             bundle["manifest"]["steps"][0]["route"] = route
             with self.subTest(route=route), self.assertRaises(ValueError):
                 manifest.validate_bundle(bundle, "path-a")
+
+    def test_slashes_in_the_path_match_the_witness(self):
+        address = "http://canary:9000/a b/%2e?x=1"
+        for mark, target in (("{payload}", "/get/http%3A%2F%2Fcanary%3A9000%2Fa%20b%2F%252e%3Fx%3D1/end"),
+                             ("{payload_path}", "/get/http://canary:9000/a%20b/%252e%3Fx%3D1/end")):
+            bundle = make_bundle("path")
+            bundle["manifest"]["steps"][0]["route"] = f"/get/{mark}/end"
+            bundle["payload"] = address
+            with self.subTest(mark=mark):
+                manifest.validate_bundle(bundle, "path-a")
+                expected = manifest.expected_request(bundle, address)
+                self.assertEqual(expected["target"], target)
+                seen = witness.parse_request_target(target)
+                self.assertEqual(seen["path_segments"], expected["path_segments"])
+                self.assertEqual(seen["route_sha256"], expected["route_sha256"])
+        for route, payload in (("/{payload_path}", "/x"), ("/a/{payload_path}", "a/" * 128), ("/{payload_path}/{payload}", "x"), ("/a{payload_path}", "x")):
+            bundle = make_bundle("path")
+            bundle["manifest"]["steps"][0]["route"] = route
+            bundle["payload"] = payload
+            with self.subTest(route=route), self.assertRaises(ValueError):
+                manifest.validate_bundle(bundle, "path-a")
+
+    def test_short_ids_may_be_part_of_another_word_but_not_repeated(self):
+        bundle = make_bundle("query")
+        step = bundle["manifest"]["steps"][0]
+        step["route"], bundle["payload"] = "/api/v2/notes", "2"
+        manifest.validate_bundle(bundle, "path-a")
+        step["route"] = "/api/2/notes"
+        with self.assertRaises(ValueError):
+            manifest.validate_bundle(bundle, "path-a")
+        step["route"], bundle["payload"] = "/api/long-secret-x/notes", "long-secret"
+        with self.assertRaises(ValueError):
+            manifest.validate_bundle(bundle, "path-a")
+
+    def test_numbers_are_sent_as_json_numbers(self):
+        bundle = make_bundle("json")
+        bundle["manifest"]["steps"][0]["body"] = {"id": {"$payload": "number"}, "x": "y"}
+        bundle["payload"] = "77"
+        manifest.validate_bundle(bundle, "path-a")
+        expected = manifest.expected_request(bundle, "77")
+        self.assertEqual(expected["body"], b'{"id":77,"x":"y"}')
+        self.assertEqual(expected["json"], witness.parse_json_values(expected["body"]))
+        for payload in ("7.5", "07", "x", "", "9" * 17, "7\n"):
+            with self.subTest(payload=payload), self.assertRaises(ValueError):
+                manifest.expected_request(bundle, payload)
+        bundle["manifest"]["steps"][0]["body"]["id"] = {"$payload": "text"}
+        with self.assertRaises(ValueError):
+            manifest.validate_bundle(bundle, "path-a")
+
+    def test_methods_and_statuses(self):
+        for kind, methods in (("query", "GET POST PUT PATCH DELETE"), ("json", "POST PUT PATCH DELETE")):
+            for method in methods.split():
+                bundle = make_bundle(kind)
+                bundle["manifest"]["steps"][0]["method"] = method
+                manifest.validate_bundle(bundle, "path-a")
+        for kind, method in (("json", "GET"), ("query", "HEAD"), ("query", "CONNECT"), ("query", "get"), ("query", ["GET"])):
+            bundle = make_bundle(kind)
+            bundle["manifest"]["steps"][0]["method"] = method
+            with self.subTest(kind=kind, method=method), self.assertRaises(ValueError):
+                manifest.validate_bundle(bundle, "path-a")
+        for status, fine in ((201, True), (404, True), (500, True), (502, False), (101, False), (600, False), (True, False), ("200", False)):
+            bundle = make_bundle("query")
+            bundle["manifest"]["steps"][0]["response_status"] = status
+            with self.subTest(status=status):
+                if fine:
+                    manifest.validate_bundle(bundle, "path-a")
+                else:
+                    self.assertRaises(ValueError, manifest.validate_bundle, bundle, "path-a")
 
     def test_content_type_method_and_header_rules(self):
         mutations = [
@@ -228,6 +296,23 @@ class StructuredVerdictTests(unittest.TestCase):
             with self.subTest(kind=kind):
                 self.assertEqual(self.evaluate(kind), ("REPRODUCED", "ALL_CHECKS_PASSED"))
 
+    def test_only_the_operator_can_expect_a_different_control_status(self):
+        bundle = make_bundle("query")
+        bundle["manifest"]["steps"][0]["response_status"] = 201
+
+        def judge(attack_seen, control_seen, **case):
+            pair = {}
+            for mode, payload, status in (("attack", "a", attack_seen), ("control", "bbbb", control_seen)):
+                pair[mode] = execution(manifest.expected_request(bundle, payload), mode[0] * 64, payload, mode == "attack")
+                pair[mode]["facts"]["witness_requests"][0]["response_status"] = status
+            return verdict.evaluate_manifest_rounds([pair, pair], {"bug_type": "path_traversal", **case}, bundle)
+
+        self.assertEqual(judge(201, 201)[0], "REPRODUCED")
+        self.assertEqual(judge(200, 201), ("LEAD", "ROUND_1_ATTACK_STATUS"))
+        self.assertEqual(judge(201, 404), ("LEAD", "ROUND_1_CONTROL_STATUS"))
+        self.assertEqual(judge(201, 404, control_status=404)[0], "REPRODUCED")
+        self.assertEqual(judge(404, 404, control_status=404), ("LEAD", "ROUND_1_ATTACK_STATUS"))
+
     def test_header_body_and_structured_mismatches_are_leads(self):
         for kind, field in (("form", "headers"), ("form", "form"), ("json", "json"), ("path", "path_segments"), ("query", "query")):
             bundle = make_bundle(kind)
@@ -272,7 +357,7 @@ class FinalStructuredTests(unittest.TestCase):
         def manager(case_id, secret, nonce, payload, mode):
             calls.append((payload, mode))
             observation = execution(manifest.expected_request(bundle, payload), secret, payload, mode == "attack")
-            config = manifest.arm_config(bundle, case, mode, payload, nonce)
+            config = manifest.arm_config(bundle, case, mode, payload, nonce, secret=secret)
             observation["facts"].update({
                 "witness_sealed": True, "canary_sealed": True,
                 "witness_ack_valid": True, "canary_ack_valid": True,
@@ -290,7 +375,7 @@ class FinalStructuredTests(unittest.TestCase):
 
     def test_invalid_path_control_stops_before_any_execution(self):
         bundle = make_bundle("path")
-        case = {"case_id": "path-a-vulnerable", "proof_family": "path-a", "bug_type": "path_traversal", "control_payload": "bad/name"}
+        case = {"case_id": "path-a-vulnerable", "proof_family": "path-a", "bug_type": "path_traversal", "control_payload": "bad\x00name"}
         calls = []
         result = final_check.perform_final(
             lambda *args: calls.append(args), case, bundle, "/download-path/..", "1"

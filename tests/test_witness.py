@@ -87,6 +87,63 @@ class FakeHandler(witness.Handler):
         pass
 
 
+class SecretReportTests(unittest.TestCase):
+    def test_real_witness_reports_a_leak_the_client_never_prints(self):
+        import http.client
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        import evidence
+        secret = "ab" * 32
+
+        class App(BaseHTTPRequestHandler):
+            def do_GET(self):
+                body = (json.dumps({"note": secret}) if "leak" in self.path else "{}").encode()
+                self.send_response(200)
+                for number in range(20):
+                    self.send_header(f"X-Extra-{number}", "1")
+                self.send_header("Vary", "Origin")
+                self.send_header("Vary", "Cookie")
+                self.send_header("Set-Cookie", "a=1; Priority=High; Partitioned")
+                self.send_header("Set-Cookie", "b=2; Path=/")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        app = ThreadingHTTPServer(("127.0.0.1", 0), App)
+        output = io.StringIO()
+        log = evidence.EvidenceLog("witness", require_arm=True, output=output)
+        log.arm({
+            "schema": 1, "proof_family": "path-a", "executor": "python-single-request-v2", "mode": "control",
+            "payload_sha256": "1" * 64, "nonce_sha256": None, "planted_sha256": hashlib.sha256(secret.encode()).hexdigest(),
+        })
+        saved = witness.EVIDENCE, witness.UPSTREAM_ADDRESS, witness.UPSTREAM_PORT
+        witness.EVIDENCE, witness.UPSTREAM_ADDRESS, witness.UPSTREAM_PORT = log, "127.0.0.1", app.server_port
+        proxy = witness.Server(("127.0.0.1", 0), witness.Handler)
+        try:
+            for server in (app, proxy):
+                threading.Thread(target=server.serve_forever, daemon=True).start()
+            for path in ("/leak", "/clean", "/get/http%3A%2F%2Fx/http://x"):
+                connection = http.client.HTTPConnection("127.0.0.1", proxy.server_port, timeout=5)
+                connection.request("GET", path)
+                connection.getresponse().read()
+                connection.close()
+                with log.condition:
+                    log.condition.wait_for(lambda: not log.pending, timeout=5)
+            log.seal()
+        finally:
+            witness.EVIDENCE, witness.UPSTREAM_ADDRESS, witness.UPSTREAM_PORT = saved
+            for server in (app, proxy):
+                server.shutdown()
+                server.server_close()
+        details = witness_log.parse_witness_log_details(output.getvalue())
+        self.assertFalse(details["error"])
+        self.assertEqual([item["secret_in_response"] for item in details["requests"]], [True, False, False])
+        self.assertIn("b", [cookie["name"] for cookie in details["requests"][0]["set_cookies"]])
+        self.assertNotIn(secret, output.getvalue())
+
+
 class WitnessTests(unittest.TestCase):
     def setUp(self):
         self.records = []

@@ -128,6 +128,7 @@ def execution(frozen, case_value, secret, payload, mode, sid, csrf, password, vi
             "response_headers": [{"name": "content-type", "value_sha256": hashlib.sha256(b"text/plain").hexdigest()}],
             "set_cookies": set_cookies, "response_body_length": 1, "response_body_sha256": "0" * 64,
             "response_lines": line_hashes, "binding_facts": binding_facts,
+            "secret_in_response": any(isinstance(line, dict) and "secret" in line for line in lines),
             "occurrences": [{"id": "payload", "encoding": "raw", "location": "form:object_id", "count": 1}] if index == 2 else [],
         })
     return {
@@ -153,7 +154,7 @@ class AuthPolicyTests(unittest.TestCase):
     def test_valid_policy_and_arm_identity(self):
         frozen = bundle()
         manifest.validate_bundle(frozen, "workflow-a", case=case())
-        config = manifest.arm_config(frozen, case(), "attack", "victim", None, attacker())
+        config = manifest.arm_config(frozen, case(), "attack", "victim", None, attacker(), secret="a" * 64)
         self.assertEqual(config["evidence_schema"], 4)
         self.assertNotIn("v" * 32, json.dumps(config))
         self.assertIn("attacker_sha256", config)
@@ -310,6 +311,13 @@ class AuthVerdictTests(unittest.TestCase):
             with self.subTest(mutation=mutation), self.assertRaises(ValueError):
                 manifest.validate_bundle(frozen, "workflow-a", case=case())
 
+    def test_login_proofs_keep_the_stricter_request_rules(self):
+        for change in ({"response_status": 302}, {"query": [{"name": "x", "value": "the-victim-page"}]}):
+            frozen = bundle()
+            frozen["manifest"]["steps"][0].update(change)
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                manifest.validate_bundle(frozen, "workflow-a", case=case())
+
     def test_auth_aggregate_header_bounds(self):
         frozen = bundle()
         for step in frozen["manifest"]["steps"]:
@@ -371,7 +379,7 @@ class AuthVerdictTests(unittest.TestCase):
             item["attacker"] = round_auth["attacker"]
             item["victim"] = round_auth["victim"]
             item["nonce"] = nonce
-            config = manifest.arm_config(frozen, case_value, mode, payload, nonce, round_auth["attacker"])
+            config = manifest.arm_config(frozen, case_value, mode, payload, nonce, round_auth["attacker"], secret=secret)
             item["facts"].update({
                 "witness_sealed": True, "canary_sealed": True, "witness_ack_valid": True, "canary_ack_valid": True,
                 "witness_armed": True, "witness_config_sha256": hashlib.sha256(manifest.canonical(config)).hexdigest(),

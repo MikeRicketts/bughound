@@ -42,6 +42,7 @@ def execution(secret, payload, *, output=None, attack=True, raw_parts=None, erro
         "response_status": 200,
         "complete": True,
         "incomplete": False,
+        "secret_in_response": attack,
     }
     return {
         "secret": secret,
@@ -110,6 +111,28 @@ def command_pair(secret_a="A" * 64, secret_c="C" * 64, nonce_a="1" * 64, nonce_c
 
 
 class VerdictTests(unittest.TestCase):
+    def test_script_cannot_hide_a_secret_the_control_received(self):
+        rounds = [pair(), pair("B" * 64, "D" * 64)]
+        rounds[0]["control"]["facts"]["witness_requests"][0]["secret_in_response"] = True
+        self.assertEqual(rounds[0]["control"]["output"], "")
+        for bug_type in ("path_traversal", "idor"):
+            self.assertEqual(
+                verdict.evaluate_rounds(rounds, "/download", "file", bug_type), ("LEAD", "ROUND_1_CONTROL_NOT_SILENT")
+            )
+
+    def test_printed_secret_must_have_come_from_the_app(self):
+        for value in (False, None, "true"):
+            rounds = [pair(), pair("B" * 64, "D" * 64)]
+            rounds[0]["attack"]["facts"]["witness_requests"][0]["secret_in_response"] = value
+            self.assertEqual(
+                verdict.evaluate_rounds(rounds, "/download", "file"), ("LEAD", "ROUND_1_ATTACK_SECRET_NOT_IN_RESPONSE")
+            )
+
+    def test_missing_witness_answer_fails_closed_for_control(self):
+        rounds = [pair(), pair("B" * 64, "D" * 64)]
+        del rounds[0]["control"]["facts"]["witness_requests"][0]["secret_in_response"]
+        self.assertEqual(verdict.evaluate_rounds(rounds, "/download", "file")[0], "LEAD")
+
     def test_two_valid_rounds_reproduce(self):
         result, reason = verdict.evaluate_rounds([pair(), pair("B" * 64, "D" * 64)], "/download", "file")
         self.assertEqual((result, reason), ("REPRODUCED", "ALL_CHECKS_PASSED"))

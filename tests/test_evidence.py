@@ -34,6 +34,7 @@ CONFIG = {
     "mode": "attack",
     "payload_sha256": "1" * 64,
     "nonce_sha256": "2" * 64,
+    "planted_sha256": hashlib.sha256(b"5" * 64).hexdigest(),
 }
 
 
@@ -48,7 +49,7 @@ def completed_log(output=None, config=None):
         "completed", request=request, response_status=200, body_length=0,
         body_sha256=hashlib.sha256(b"").hexdigest(), response_body_length=2,
         response_body_sha256=hashlib.sha256(b"ok").hexdigest(), response_headers=[], set_cookies=[],
-        content_type="", form=[], json=[],
+        content_type="", form=[], json=[], secret_in_response=False,
     )
     log.exit()
     ack = log.seal()
@@ -56,6 +57,38 @@ def completed_log(output=None, config=None):
 
 
 class EvidenceStateTests(unittest.TestCase):
+    def test_secret_is_found_anywhere_in_a_response_and_never_logged(self):
+        output = io.StringIO()
+        log = evidence.EvidenceLog("witness", require_arm=True, output=output)
+        self.assertFalse(log.secret_in_response(b"5" * 64, []))
+        log.arm(CONFIG)
+        secret = "5" * 64
+        self.assertTrue(log.secret_in_response(b'{"notes":[{"text":"' + secret.encode() + b'"}]}', []))
+        self.assertTrue(log.secret_in_response(b"", [("Location", "/x?" + secret)]))
+        self.assertTrue(log.secret_in_response(b"abc" + secret.encode() + b"0f", []))
+        self.assertFalse(log.secret_in_response(b"5" * 63, [("X-Other", "5")]))
+        started = time.monotonic()
+        self.assertFalse(log.secret_in_response(b"a1" * (512 * 1024), []))
+        self.assertLess(time.monotonic() - started, 4)
+        self.assertFalse(log.error_state)
+        log.secret_in_response(b"packed", [("Content-Encoding", "gzip")])
+        self.assertTrue(log.error_state)
+        self.assertNotIn(secret, output.getvalue())
+
+    def test_bad_or_missing_secret_is_refused(self):
+        for value in (None, "", "5" * 63, 5):
+            with self.assertRaises(ValueError):
+                evidence.validate_config({**CONFIG, "planted_sha256": value})
+        with self.assertRaises(ValueError):
+            evidence.validate_config({key: value for key, value in CONFIG.items() if key != "planted_sha256"})
+
+    def test_long_pages_are_an_error_only_for_login_proofs(self):
+        for schema, expected in ((3, False), (4, True)):
+            log = evidence.EvidenceLog("witness", output=io.StringIO())
+            log.schema = schema
+            log.response_lines(1, b"line\n" * 500)
+            self.assertEqual(log.error_state, expected)
+
     def test_arm_begin_seal_ack_and_complete_parser(self):
         output, log, ack = completed_log()
         details = witness_log.parse_witness_log_details(output.getvalue())
@@ -168,7 +201,7 @@ class StructuredValueTests(unittest.TestCase):
         self.assertEqual(parsed["route_sha256"], hashlib.sha256(b"/a/%2E%2E/").hexdigest())
         self.assertEqual(len(parsed["path_segments"]), 4)
         self.assertNotIn("/a/%2E%2E/", json.dumps(parsed))
-        for target in ["/a/%2F", "/a/%ZZ", "/a/%FF"]:
+        for target in ["/a/%00", "/a/%ZZ", "/a/%FF"]:
             with self.subTest(target=target), self.assertRaises(ValueError):
                 witness.parse_request_target(target)
 
@@ -241,7 +274,7 @@ class ArmVerdictTests(unittest.TestCase):
     def test_verifier_recomputes_arm_hash_and_rejects_tamper(self):
         bundle = {"script": "print(1)", "payload": "x-{nonce}", "route": "/x", "payload_field": "x"}
         case = {"proof_family": "path-a", "bug_type": "path_traversal"}
-        config = proof_manifest.arm_config(bundle, case, "attack", "x-" + "a" * 64, "a" * 64)
+        config = proof_manifest.arm_config(bundle, case, "attack", "x-" + "a" * 64, "a" * 64, secret="a" * 64)
         self.assertNotIn("secret", json.dumps(config))
         facts = {
             "witness_sealed": True,
@@ -253,7 +286,7 @@ class ArmVerdictTests(unittest.TestCase):
             "app_stopped": True,
             "finalization_error": None,
         }
-        execution = {"payload": "x-" + "a" * 64, "nonce": "a" * 64, "facts": facts}
+        execution = {"payload": "x-" + "a" * 64, "nonce": "a" * 64, "secret": "a" * 64, "facts": facts}
         self.assertIsNone(final_check.finalization_problem(execution, bundle, case, "attack"))
         facts["witness_config_sha256"] = "0" * 64
         self.assertEqual(final_check.finalization_problem(execution, bundle, case, "attack"), "ARM_CONFIG_MISMATCH")
@@ -264,7 +297,7 @@ class ArmVerdictTests(unittest.TestCase):
     def test_any_log_error_fails_every_final_type(self):
         bundle = {"script": "print(1)", "payload": "x", "route": "/x", "payload_field": "x"}
         case = {"proof_family": "path-a", "bug_type": "path_traversal"}
-        config = proof_manifest.arm_config(bundle, case, "attack", "x", None)
+        config = proof_manifest.arm_config(bundle, case, "attack", "x", None, secret="a" * 64)
         for field in ("witness_log_error", "canary_log_error"):
             facts = {
                 "witness_sealed": True, "canary_sealed": True,

@@ -217,7 +217,7 @@ def _validate_auth_bundle(bundle, case):
             "manifest": {"payload_selector": {"step": 0, "kind": kind}, "steps": [step]},
         }
         from proof_manifest import _validate_single_request_v2
-        _validate_single_request_v2(single, require_marker=index == 2)
+        _validate_single_request_v2(single, require_marker=index == 2, login=True)
     expected = expected_auth_sequence(bundle, case, dummy)
     total_bodies = sum(len(item["body"]) for item in expected)
     total_targets = sum(len(item["target"]) for item in expected)

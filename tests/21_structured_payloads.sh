@@ -17,9 +17,15 @@ trap restore_hello EXIT
 
 make_request() {
   local kind="$1" proof="$2" payload_override="${3:-}" variant="${4:-}"
-  python3 - "$kind" "$ROOT/tests/proofs/$proof.py" "$payload_override" "$variant" <<'PY'
+  python3 - "$kind" "$ROOT/tests/proofs/$proof.py" "$payload_override" "$variant" "$ROOT/hunter" <<'PY'
 import json
 import sys
+if sys.argv[4] == "hunter":
+    sys.path.insert(0, sys.argv[5])
+    import prove
+    request = prove.build("GET", "/download-path/{payload_path}", sys.argv[3])
+    print(json.dumps({**request, "case_id": "path-traversal-a-vulnerable"}, separators=(",", ":"), ensure_ascii=False))
+    raise SystemExit
 kind = sys.argv[1]
 payload = sys.argv[3] if sys.argv[3] else (".." if kind == "path" else "../bughunter-private/secret.txt")
 step = {
@@ -87,11 +93,15 @@ freeze_structured json structured_json_duplicate
 run_final "duplicate JSON payload key" "$FREEZE_ID" path-traversal-a-vulnerable \
   path-vulnerable-trace.json LEAD
 freeze_structured path structured_path ../bughunter-private/secret.txt
-if ((COMMAND_STATUS != 0)) && [[ "$COMMAND_OUTPUT" == *"BAD_REQUEST"* ]]; then
-  pass "path selector rejects a slash-containing payload before execution"
-else
-  fail "path selector rejects a slash-containing payload before execution"
-fi
+run_final "path proof with encoded slashes on vulnerable app" "$FREEZE_ID" path-traversal-a-vulnerable \
+  path-vulnerable-trace.json REPRODUCED ALL_CHECKS_PASSED
+run_final "path proof with encoded slashes on fixed app" "$FREEZE_ID" path-traversal-a-fixed \
+  path-fixed-trace.json LEAD
+freeze_structured path structured_path ../bughunter-private/secret.txt hunter
+run_final "hunter-written path proof with plain slashes on vulnerable app" "$FREEZE_ID" path-traversal-a-vulnerable \
+  path-vulnerable-trace.json REPRODUCED ALL_CHECKS_PASSED
+run_final "hunter-written path proof with plain slashes on fixed app" "$FREEZE_ID" path-traversal-a-fixed \
+  path-fixed-trace.json LEAD
 freeze_structured form structured_form "" selector-kind
 if ((COMMAND_STATUS != 0)) && [[ "$COMMAND_OUTPUT" == *"HTTP 400"* && "$COMMAND_OUTPUT" == *"BAD_REQUEST"* && "$COMMAND_OUTPUT" != *"VERIFIER_ERROR"* ]]; then
   pass "single-request selector rejects a non-string kind with HTTP 400"

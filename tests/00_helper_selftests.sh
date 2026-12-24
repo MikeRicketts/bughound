@@ -31,6 +31,8 @@ expect_success "app-builder unit tests" \
   bash -c 'cd "$1" && python3 -m unittest -v tests/test_build_app.py' _ "$ROOT"
 expect_success "real-key loading unit tests, with made-up keys" \
   bash -c 'cd "$1" && python3 -m unittest -v tests/test_use_real_keys.py' _ "$ROOT"
+expect_success "hunter and proof-tool unit tests" \
+  bash -c 'cd "$1" && python3 -m unittest -v tests/test_hunt.py' _ "$ROOT"
 expect_success "file-tool and conversation-loop unit tests" \
   bash -c 'cd "$1" && python3 -m unittest -v tests/test_loop.py' _ "$ROOT"
 expect_success "model-client spending-cap unit tests" \

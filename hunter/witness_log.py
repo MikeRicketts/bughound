@@ -99,6 +99,7 @@ WITNESS_RECEIVED = {"schema", "event", "seq", "request", "method", "route_sha256
 WITNESS_COMPLETED = {
     "schema", "event", "seq", "request", "response_status", "body_length", "body_sha256",
     "response_body_length", "response_body_sha256", "response_headers", "set_cookies", "content_type", "form", "json",
+    "secret_in_response",
 }
 CANARY_RECEIVED = {"schema", "event", "seq", "request", "method", "path_sha256", "target_sha256"}
 CANARY_COMPLETED = {"schema", "event", "seq", "request", "response_status"}
@@ -150,9 +151,9 @@ def valid_schema2_completed(record, kind):
             return False
     if not hash2(record.get("body_sha256")) or not hash2(record.get("response_body_sha256")):
         return False
-    if not isinstance(record.get("content_type"), str):
+    if not isinstance(record.get("content_type"), str) or type(record.get("secret_in_response")) is not bool:
         return False
-    if not hashed_items(record.get("response_headers"), {"name", "value_sha256"}, 16):
+    if not hashed_items(record.get("response_headers"), {"name", "value_sha256"}, 64):
         return False
     cookies = record.get("set_cookies")
     if not isinstance(cookies, list) or len(cookies) > 4:

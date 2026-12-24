@@ -220,6 +220,20 @@ services:
       dockerfile: docker/cases/idor/fixed/Dockerfile
     image: bughunter/idor-a-fixed:1.0.0
 
+  sql-a-vulnerable-app:
+    profiles: [proof-cases]
+    build:
+      context: ..
+      dockerfile: docker/cases/sql/vulnerable/Dockerfile
+    image: bughunter/sql-a-vulnerable:1.0.0
+
+  sql-a-fixed-app:
+    profiles: [proof-cases]
+    build:
+      context: ..
+      dockerfile: docker/cases/sql/fixed/Dockerfile
+    image: bughunter/sql-a-fixed:1.0.0
+
   ssrf-a-vulnerable-app:
     profiles: [proof-cases]
     build:

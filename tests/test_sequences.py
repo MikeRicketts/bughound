@@ -83,7 +83,8 @@ def sequence_execution(bundle, secret, payload, mode, bug_type="path_traversal")
             "content_type": item["content_type"], "form": item["form"], "json": item["json"],
             "response_headers": [], "set_cookies": [], "response_body_length": 1, "response_body_sha256": "0" * 64,
             "occurrences": occurrence(kind, selected_expected["field"], payload) if index == selector["step"] else [],
-            "response_lines": [hashlib.sha256(secret.encode()).hexdigest()] if index == selector["step"] and mode == "attack" and bug_type in {"path_traversal", "idor"} else [],
+            "response_lines": [],
+            "secret_in_response": index == selector["step"] and mode == "attack" and bug_type in {"path_traversal", "idor"},
         })
     nonce = "1" * 64
     facts = {"witness_requests": records, "witness_log_error": False}
@@ -105,13 +106,30 @@ class SequenceValidationTests(unittest.TestCase):
         self.assertEqual(expected[0]["route"], "/health")
         self.assertEqual(expected[1]["form"][0]["name"], "file")
         case = {"proof_family": "path-a", "control_payload": "hello"}
-        config = manifest.arm_config(bundle, case, "attack", "a-" + "1" * 64, "1" * 64)
+        config = manifest.arm_config(bundle, case, "attack", "a-" + "1" * 64, "1" * 64, secret="a" * 64)
         self.assertEqual(config["evidence_schema"], 3)
         self.assertEqual(config["forbidden"][0]["value"], "a-" + "1" * 64)
         self.assertLess(len(manifest.canonical(config)), 65536)
-        legacy = manifest.arm_config({"payload": "x"}, case, "attack", "x", None)
+        legacy = manifest.arm_config({"payload": "x"}, case, "attack", "x", None, secret="a" * 64)
         self.assertNotIn("forbidden", legacy)
         self.assertNotIn("evidence_schema", legacy)
+
+    def test_sequences_keep_the_stricter_payload_rules(self):
+        for change in ("slashes", "short_id"):
+            bundle = make_bundle("path")
+            if change == "slashes":
+                bundle["manifest"]["steps"][1]["route"] = "/get/{payload_path}"
+            else:
+                bundle["payload"] = "2"
+                bundle["manifest"]["steps"][0]["route"] = "/api/v2"
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                manifest.validate_bundle(bundle, "path-a")
+
+    def test_setup_steps_may_redirect_or_use_other_methods(self):
+        bundle = make_bundle()
+        bundle["manifest"]["steps"][0].update(method="DELETE", response_status=302)
+        manifest.validate_bundle(bundle, "path-a")
+        self.assertEqual(manifest.expected_sequence(bundle, "a-x")[0]["response_status"], 302)
 
     def test_malformed_step_and_selector_shapes_are_bad_requests(self):
         for mutation in ("missing_method", "selector_kind", "header_name"):
@@ -195,7 +213,7 @@ class SequenceValidationTests(unittest.TestCase):
         bundle = make_bundle()
         bundle["payload"] = "a b"
         case = {"proof_family": "path-a", "control_payload": "hello"}
-        log.arm(manifest.arm_config(bundle, case, "attack", "a b", None))
+        log.arm(manifest.arm_config(bundle, case, "attack", "a b", None, secret="a" * 64))
         patterns = log.occurrence_patterns()
         values = {(identifier, encoding): value for identifier, encoding, value in patterns}
         self.assertEqual(values[("payload", "double_url")], b"a%2520b")
@@ -206,11 +224,11 @@ class SequenceValidationTests(unittest.TestCase):
         case = {"proof_family": "path-a", "control_payload": "hello"}
         output = io.StringIO()
         log = evidence.EvidenceLog("witness", require_arm=True, output=output)
-        log.arm(manifest.arm_config(bundle, case, "attack", "a-" + "1" * 64, "1" * 64))
+        log.arm(manifest.arm_config(bundle, case, "attack", "a-" + "1" * 64, "1" * 64, secret="a" * 64))
         log.enter()
         request = log.next_request()
         log.emit("received", request=request, method="POST", route_sha256="3" * 64, path_segments=[], query=[], headers=[], cookies=[])
-        log.emit("completed", request=request, response_status=200, body_length=0, body_sha256="0" * 64, response_body_length=0, response_body_sha256="0" * 64, response_headers=[], set_cookies=[], content_type="", form=[], json=[])
+        log.emit("completed", request=request, response_status=200, body_length=0, body_sha256="0" * 64, response_body_length=0, response_body_sha256="0" * 64, response_headers=[], set_cookies=[], content_type="", form=[], json=[], secret_in_response=False)
         log.exit()
         details = witness_log.parse_witness_log_details(output.getvalue())
         self.assertTrue(details["error"])
@@ -220,14 +238,14 @@ class SequenceValidationTests(unittest.TestCase):
         case = {"proof_family": "path-a", "control_payload": "hello"}
         output = io.StringIO()
         log = evidence.EvidenceLog("witness", require_arm=True, output=output)
-        log.arm(manifest.arm_config(bundle, case, "attack", "a-" + "1" * 64, "1" * 64))
+        log.arm(manifest.arm_config(bundle, case, "attack", "a-" + "1" * 64, "1" * 64, secret="a" * 64))
         log.seal()
         self.assertTrue(witness_log.parse_witness_log_details(output.getvalue())["error"])
 
     def test_v3_occurrences_and_response_lines_have_schema_three_parser(self):
         bundle = make_bundle()
         case = {"proof_family": "path-a", "control_payload": "hello"}
-        config = manifest.arm_config(bundle, case, "attack", "a-" + "1" * 64, "1" * 64)
+        config = manifest.arm_config(bundle, case, "attack", "a-" + "1" * 64, "1" * 64, secret="a" * 64)
         output = io.StringIO()
         log = evidence.EvidenceLog("witness", require_arm=True, output=output)
         log.arm(config)
@@ -238,7 +256,7 @@ class SequenceValidationTests(unittest.TestCase):
         log.emit(
             "completed", request=request, response_status=200, body_length=0, body_sha256="0" * 64,
             response_body_length=3, response_body_sha256="1" * 64, response_headers=[], set_cookies=[],
-            content_type="", form=[], json=[],
+            content_type="", form=[], json=[], secret_in_response=False,
         )
         log.occurrences(request, [], [])
         log.response_lines(request, b"first\r\nsecond\n")
@@ -253,6 +271,16 @@ class SequenceValidationTests(unittest.TestCase):
 
 
 class SequenceVerdictTests(unittest.TestCase):
+    def test_script_cannot_hide_a_secret_returned_to_the_control(self):
+        bundle = make_bundle()
+        for step in range(len(bundle["manifest"]["steps"])):
+            attack = sequence_execution(bundle, "A" * 64, "a-" + "1" * 64, "attack")
+            control = sequence_execution(bundle, "C" * 64, "a-" + "1" * 64, "control")
+            control["facts"]["witness_requests"][step]["secret_in_response"] = True
+            self.assertNotIn("C" * 64, control["output"] or "")
+            state, reason = verdict.evaluate_sequence_rounds([{"attack": attack, "control": control}], {"bug_type": "path_traversal"}, bundle)
+            self.assertEqual((state, reason), ("LEAD", "ROUND_1_CONTROL_NOT_SILENT"))
+
     def evaluate(self, bundle, bug_type="path_traversal"):
         payload = "a-" + "1" * 64
         pairs = [{
@@ -290,7 +318,7 @@ class SequenceVerdictTests(unittest.TestCase):
             bundle = make_bundle("query")
             attack = sequence_execution(bundle, "A" * 64, "a-" + "1" * 64, "attack", bug_type)
             control = sequence_execution(bundle, "C" * 64, "a-" + "1" * 64, "control", bug_type)
-            control["facts"]["witness_requests"][0]["response_lines"] = [hashlib.sha256(b"C" * 64).hexdigest()]
+            control["facts"]["witness_requests"][0]["secret_in_response"] = True
             with self.subTest(bug_type=bug_type):
                 state, _ = verdict.evaluate_sequence_rounds([{"attack": attack, "control": control}], {"bug_type": bug_type}, bundle)
                 self.assertEqual(state, "LEAD")
@@ -299,10 +327,10 @@ class SequenceVerdictTests(unittest.TestCase):
         bundle = make_bundle()
         attack = sequence_execution(bundle, "A" * 64, "a-" + "1" * 64, "attack")
         control = sequence_execution(bundle, "C" * 64, "a-" + "1" * 64, "control")
-        attack["facts"]["witness_requests"][0]["response_lines"] = [hashlib.sha256(b"A" * 64).hexdigest()]
+        attack["facts"]["witness_requests"][0]["secret_in_response"] = True
         state, _ = verdict.evaluate_sequence_rounds([{"attack": attack, "control": control}], {"bug_type": "path_traversal"}, bundle)
         self.assertEqual(state, "LEAD")
-        attack["facts"]["witness_requests"][0]["response_lines"] = []
+        attack["facts"]["witness_requests"][0]["secret_in_response"] = False
         attack["facts"]["witness_requests"][1]["occurrences"] = []
         state, _ = verdict.evaluate_sequence_rounds([{"attack": attack, "control": control}], {"bug_type": "path_traversal"}, bundle)
         self.assertEqual(state, "LEAD")

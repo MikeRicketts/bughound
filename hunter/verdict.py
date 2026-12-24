@@ -3,6 +3,9 @@ import hashlib
 from urllib.parse import quote_plus
 
 
+OUTPUT_TYPES = {"path_traversal", "idor", "sql_injection"}  # The planted secret must come back.
+
+
 def payload_parts(record, field):
     return [index for index, part in enumerate(record["query"]) if part["name"] == field]
 
@@ -60,7 +63,7 @@ def command_problem(execution, mode, prefix):
     return None
 
 
-def execution_problem(execution, mode, round_number, all_secrets, route, field, bug_type="path_traversal", query_payload=True, check_route=True):
+def execution_problem(execution, mode, round_number, all_secrets, route, field, bug_type="path_traversal", query_payload=True, check_route=True, status=200):
     prefix = f"ROUND_{round_number}_{mode.upper()}"
     error = execution.get("error")
     if error:
@@ -74,13 +77,18 @@ def execution_problem(execution, mode, round_number, all_secrets, route, field, 
     record = records[0]
     if not record.get("complete") or record.get("incomplete"):
         return f"{prefix}_INCOMPLETE_REQUEST"
-    if record.get("response_status") != 200:
+    if record.get("response_status") != status:
         return f"{prefix}_STATUS"
     output = execution.get("output") or ""
     secret = execution["secret"]
-    if bug_type in {"path_traversal", "idor"}:
+    if bug_type in OUTPUT_TYPES:
         if mode == "attack" and secret not in output:
             return f"{prefix}_SECRET_MISSING"
+        # The script is the agent's, so its silence proves nothing. Trust the witness.
+        if mode == "attack" and record.get("secret_in_response") is not True:
+            return f"{prefix}_SECRET_NOT_IN_RESPONSE"
+        if mode == "control" and record.get("secret_in_response") is not False:
+            return f"{prefix}_NOT_SILENT"
     elif bug_type == "ssrf":
         problem = ssrf_problem(execution, mode, prefix)
         if problem:
@@ -186,6 +194,13 @@ def v2_request_problem(execution, expected, prefix, record_index=0):
     return None
 
 
+def apply_control_status(expected, case, mode):
+    """The operator, never the agent, may say the harmless request gets a different status."""
+    if mode == "control" and "control_status" in case:
+        return {**expected, "response_status": case["control_status"]}
+    return expected
+
+
 def evaluate_v2_rounds(rounds, case, frozen):
     from proof_manifest import expected_request
     all_secrets = [execution["secret"] for pair in rounds for execution in (pair["attack"], pair["control"])]
@@ -194,12 +209,12 @@ def evaluate_v2_rounds(rounds, case, frozen):
             execution = pair[mode]
             prefix = f"ROUND_{round_number}_{mode.upper()}"
             try:
-                expected = expected_request(frozen, execution["payload"])
+                expected = apply_control_status(expected_request(frozen, execution["payload"]), case, mode)
             except (TypeError, ValueError, UnicodeError):
                 return "LEAD", f"{prefix}_INVALID_REQUEST"
             problem = execution_problem(
                 execution, mode, round_number, all_secrets, expected["route"], expected["field"],
-                case.get("bug_type", "path_traversal"), query_payload=False, check_route=False,
+                case.get("bug_type", "path_traversal"), query_payload=False, check_route=False, status=expected["response_status"],
             )
             if problem:
                 return "LEAD", problem
@@ -248,16 +263,14 @@ def sequence_secret_problem(execution, mode, selector, all_secrets, prefix):
     secret_hashes = {hashlib.sha256(secret.encode("utf-8")).hexdigest() for secret in all_secrets}
     if mode == "control":
         for record in records:
-            if secret_hashes.intersection(record.get("response_lines", [])):
+            if record.get("secret_in_response") is not False or secret_hashes.intersection(record.get("response_lines", [])):
                 return f"{prefix}_NOT_SILENT"
         return None
-    current = hashlib.sha256(execution["secret"].encode("utf-8")).hexdigest()
     for index, record in enumerate(records):
-        lines = set(record.get("response_lines", []))
         if index == selector["step"]:
-            if current not in lines:
+            if record.get("secret_in_response") is not True:
                 return f"{prefix}_SELECTOR_SECRET_MISSING"
-        elif current in lines:
+        elif record.get("secret_in_response") is not False:
             return f"{prefix}_SECRET_OUTSIDE_SELECTOR"
     return None
 
@@ -297,7 +310,7 @@ def evaluate_sequence_rounds(rounds, case, frozen):
                 if problem:
                     return "LEAD", problem
             output = execution.get("output") or ""
-            if bug_type in {"path_traversal", "idor"}:
+            if bug_type in OUTPUT_TYPES:
                 if mode == "attack":
                     if execution["secret"] not in output:
                         return "LEAD", f"{prefix}_SECRET_MISSING"

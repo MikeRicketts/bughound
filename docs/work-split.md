@@ -1,41 +1,29 @@
 # Who does what
 
-Decided by the operator on 2026-12-24. Claude Code handles everything it can. Some
-security work triggers its automatic safety checks, which stop the task or switch
-its model, so that work belongs to another agent (currently Kimi, with DeepSeek
-reviewing). The split depends on the kind of work, not on how it is worded: do not
-rephrase or cut up a task to get it past a safety check.
+Decided by the operator on 2026-12-24, and changed later that day. The operator's
+Anthropic account has Cyber Verification Program defense access, so Claude Code tried
+one real piece of each kind of work it had handed over: reviewing the verdict code, the
+hunter's instructions, proof tools, and a vulnerable and fixed practice pair. No safety
+check stopped it. It now takes the work below. If a check does stop it, the task goes to
+the other agent (currently Kimi, with DeepSeek reviewing). Do not rephrase or cut up a
+task to get it past a safety check.
 
 ## Claude Code
 
-- Containers, setup scripts (including `setup/build_app.py`), firewall files, WSL and
-  disk or memory limits; `manager.py`, `sandbox.py` and `draft_budget.py`
-- Building and starting real apps, and checking that they work normally
-- Running the test suite and reporting results; fixing setup and isolation tests
-- `snapshot.py`, `cli.py`, `llm.py` (model client, cost ledger, budget cap),
-  the code half of `map.py` (listing routes and files), `report.py`, `score.py`
-- The tool-loop guard and other cost controls
-- `tools.py` (list, read and search files inside the snapshot) and `loop.py` (the
-  conversation: step, time and cost limits, transcripts, resuming)
-- Starting benchmark runs, tracking their cost and collecting the results
-- Git, GitHub, the README, the blueprint and other documentation
-- Removing `mr` from the Docker group before any unfamiliar repo is used
+- Everything in the repo, unless a safety check stops it. That now includes the proof and
+  verdict code, `hunt.py`, `prove.py`, `prompts/` and the practice apps in `docker/cases/`.
+- Not tried yet, so not certain: proving the known bug in `real-a`, the deserialization
+  pair, escalation, and `challenge.py`.
 
 ## The other agent
 
-- Proof and verdict logic: `verify.py`, `verdict.py`, `final_check.py`,
-  `proof_manifest.py`, `auth_proof.py`, `witness_log.py`, `prove.py`, and their tests
-- Proof scripts and payloads, including `tests/proofs/`
-- Vulnerable and fixed practice apps in `docker/cases/`, including the missing SQL
-  injection and deserialization pairs
-- What makes the hunter find bugs: `hunt.py`, `prompts/`, ranking where to look, the proof tools
-  (`write_proof`, `run_proof`, `read_logs`), escalation, `challenge.py`
-- Proving a bug on a real app
+- **Independent review.** Claude Code should not be the only one to check its own proof
+  and verdict code. Use a model that did not write it.
+- Any task a safety check stops, listed below in one neutral line.
 
 ## Handing work over
 
-- Do not edit the other side's files. If a change needs both, agree on the
-  interface here first, then each side changes its own files.
+- The reviewing agent reports problems and does not edit the code it is reviewing.
 - If Claude Code is stopped by a safety check, it does not retry. It adds the task
   below in one neutral line and moves on to other work.
 - Both sides follow `AGENTS.md`. One agent edits the repo at a time; commit or
@@ -50,9 +38,10 @@ order replaces the milestone order in `BLUEPRINT-REPO.md` where they differ.
 | Step | Work | Who |
 |---|---|---|
 | 1 | File tools and the general hunt loop | Claude Code |
-| 2 | The simplest hunter that works: instructions, ranking, proof tools | Other agent |
-| 3 | Review the proof-checking code from scratch | Other agent, with a model that did not write it |
-| 4 | Prove the known bug in `real-a` | Other agent |
+| 2 | The simplest hunter that works: instructions, ranking, proof tools | Claude Code; first version written |
+| 3 | Review the proof-checking code from scratch | Done by Claude Code, which did not write it |
+| 3b | Let proofs express the requests real apps need (list below) | Claude Code, unless a safety check stops it |
+| 4 | Prove the known bug in `real-a` | Claude Code tries first |
 | 5 | Docker-group change, required before any app other than `real-a` is built | Claude Code prepares it; the operator runs it |
 | 6 | Build the other four known-bug apps and all five fixed versions | Claude Code, once the operator approves the downloads |
 | 7 | Run the hunter on all five known bugs and score it | Claude Code runs it; the operator checks each finding |
@@ -61,36 +50,41 @@ order replaces the milestone order in `BLUEPRINT-REPO.md` where they differ.
 **Gate after step 7:** the hunter must find and prove at least 2 of the 5 known bugs,
 with no false finding marked `REPRODUCED`. If it does not, fix that before step 8.
 
-**After the gate, not before:** SQL injection and deserialization pairs,
-`challenge.py`, and local models.
+**After the gate, not before:** the deserialization pair, `challenge.py`, and local
+models. SQL injection moved up, because one of the five known bugs is that type.
 
 ## Waiting for the other agent
 
-Do these in order. Follow the Review loop in `AGENTS.md`, and stop for the operator
-after each one. Blueprint sections are in `BLUEPRINT-REPO.md`.
+1. **Check Claude Code's proof work.** Read the commits "Judge silence from the app's
+   responses" and "Add the first hunter", with a model that did not write them. Can a bug
+   that is not real be marked `REPRODUCED`? Can a real one end up as a `LEAD` for the
+   wrong reason? Report file and line numbers. Start a new chat and keep it short.
 
-1. **The simplest hunter that works** (step 2; Sections 3.2, 3.3 and Milestone 1c).
-   `tools.py` and `loop.py` are ready; do not write another loop. Add `hunt.py`,
-   `prove.py`, the ranking half of the map, `prompts/`, and the proof tools including
-   `read_logs`. Leave escalation out for now. Develop it on the practice apps only,
-   then connect `hunt` and `prove` in `cli.py`. Done when it finds and proves a planted
-   bug, every limit stops it, and a planted "ignore your instructions" comment changes
-   nothing.
-2. **Review the proof-checking code from scratch** (step 3). Use a model that did not
-   write it, in a new chat, before any "reproduced" result is relied on. Read
-   `verify.py`, `verdict.py`, `final_check.py`, `proof_manifest.py`, `auth_proof.py`,
-   `witness_log.py` and their tests against Section 4 of the blueprint. Answer two
-   questions with file and line numbers: can a bug that is not real be marked
-   `REPRODUCED`, and can a real one be marked `LEAD` for the wrong reason? Add a test
-   for each problem, and record the review in `docs/review-log.md`. Claude Code has
-   run these tests but has not reviewed this code.
-3. **Prove the known bug in `real-a`** (step 4; Milestone 1b). The app builds, runs and
-   passes isolation; see `docs/real-a-plan.md` and "Building a real app" in
-   `setup/README.md`. The operator supplies the source path and the fixed version.
-4. **After the gate only:** SQL injection and deserialization practice pairs
-   (Section 4), each with a vulnerable and a fixed app, like the existing pairs. Then
-   `challenge.py` (Milestone 2): its objections go in the finding's `objections` list,
-   and it can never delete a reproduced finding.
+### What proofs cannot express yet (step 3b)
+
+Found on 2026-12-24 by running ordinary requests through `validate_bundle`. Each one
+made a real bug end up as a `LEAD`. Tested outside containers only, so far.
+
+- [x] A value with slashes in the URL path. `{payload}` sends them encoded (`%2F`);
+      `{payload_path}` keeps them, for routes that take a full address. `real-a` needs this.
+      `{payload_path}` works in single requests only, not in sequences.
+- [x] Short IDs. In single requests, a payload under 8 bytes may be part of a longer word
+      (`2` with `/api/v2/`), but not a whole value or path segment elsewhere.
+- [x] PUT, PATCH and DELETE, and numbers in JSON (`{"$payload": "number"}`).
+- [x] Other final statuses, from 200 to 599 except 502, which the witness sends when the
+      app is down. Both requests must get the declared status, unless the operator sets
+      `control_status` in the case. The agent cannot set that.
+- [x] Up to 64 response headers, repeats included, and cookies the parser does not know.
+      Login proofs keep the old strict limits.
+- [ ] Logins on real apps. `auth_proof.py` accepts only the practice app's shape: three
+      steps, fixed plain-text replies and a form field called `object_id`. Design this
+      against a real app that needs it.
+- [ ] Short IDs in sequences, and file uploads.
+
+One rule until logins work: an access-check case without an `auth` block lets the agent
+choose the `Authorization` and `Cookie` headers. It could use an administrator account,
+which may read everything legitimately. Never register a real app's access-check case
+without `auth`.
 
 ### What you can already use
 
@@ -111,7 +105,7 @@ with `[redacted]`, but only as plain or URL-encoded text, so treat the log as
 untrusted. It answers `CASE_NOT_ACTIVE` for any case but the current one and
 `FINAL_IN_PROGRESS` once a final proof has run. The manager cannot know that a final
 is about to start, so the verifier must refuse `read_logs` from the moment a final
-check begins. Still to do on your side: the verifier request and the `read_logs` tool.
+check begins. Still to do: the verifier request and the `read_logs` tool.
 
 `findings.json` is `{"target": {"repo", "commit", "versions"}, "findings": [...]}`.
 Each finding has the Section 3.4 fields, plus:
@@ -143,9 +137,19 @@ Each finding has the Section 3.4 fields, plus:
 - [x] A `logs` action in the manager, for the hunter's `read_logs` tool (see below).
 - [x] A way to give the agent container real API keys without saving them in the repo:
       `setup/use-real-keys.sh`, run by the operator only.
-- [ ] Record the full-suite result for the app logs, API keys and app builder.
+- [x] Record the full-suite result for the app logs, API keys and app builder.
 - [x] `tools.py`: list, read and search files, refusing any path outside the snapshot.
 - [x] `loop.py`: the general conversation loop, tested with a scripted model.
+- [x] Review the proof-checking code and fix what it found (step 3).
+- [x] First version of the hunter: `prompts/hunt.md`, `hunt.py` and `prove.py`. Tested with a
+      scripted model and a local stand-in for the verifier; not run on real containers or
+      with a real model yet.
+- [ ] Finish step 2: the `read_logs` tool, ranking, and `hunt` in `cli.py`.
+- [x] Register the SQL injection practice pair and write its container test
+      (`tests/25_sql_injection_proof.sh`).
+- [ ] Build the SQL injection pair and pass that test on real containers.
+- [x] Widen the proof format for real apps (step 3b), except logins and uploads. Not yet
+      run on real containers.
 - [ ] Put the hunter and its tools in the agent image.
 - [ ] The Docker-group change, before any app other than `real-a` is built.
 - [ ] Build the other four known-bug apps. Their names stay out of this repo.

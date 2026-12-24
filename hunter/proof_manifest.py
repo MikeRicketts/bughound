@@ -18,6 +18,11 @@ FIELD = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]{0,63}\Z")
 FAMILY = re.compile(r"[a-z0-9][a-z0-9-]{0,63}\Z")
 HEADER_NAME = re.compile(r"[A-Za-z0-9!#$%&'*+\-.^_`|~]{1,64}\Z")
 HASH = re.compile(r"[a-f0-9]{64}\Z")
+METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE"}
+BODY_METHODS = {"POST", "PUT", "PATCH"}  # http.client sends Content-Length for these even without a body.
+# One whole path segment, or text that keeps its slashes and fills several segments.
+PATH_MARKS = {"{payload}": "", "{payload_path}": "/:"}
+NUMBER = re.compile(r"-?(0|[1-9][0-9]{0,15})\Z")
 RESERVED_HEADERS = {"host", "accept-encoding", "content-length", "connection", "transfer-encoding"}
 HOP_BY_HOP = {
     "connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
@@ -92,6 +97,11 @@ def canonical(bundle):
         ).encode("utf-8")
     except (UnicodeEncodeError, ValueError) as error:
         raise ValueError("BAD_JSON") from error
+
+
+def valid_status(status):
+    # The witness itself answers 502 when the app is unreachable, so 502 proves nothing.
+    return type(status) is int and 200 <= status <= 599 and status != 502
 
 
 def valid_route(route):
@@ -221,7 +231,7 @@ def _valid_route_template(route):
         if len(segments) > 128:
             raise ValueError("BAD_REQUEST")
         for segment in segments:
-            if segment != "{payload}":
+            if segment not in PATH_MARKS:
                 _strict_segment(segment)
     except (UnicodeError, ValueError) as error:
         raise ValueError("BAD_REQUEST") from error
@@ -244,7 +254,7 @@ def _query_records(entries, payload, selected=None):
 def _path_records(route):
     records = []
     for raw in route.split("/"):
-        decoded = _strict_segment(raw)
+        decoded = unquote_to_bytes(raw)
         records.append({
             "raw_sha256": hashlib.sha256(raw.encode("ascii")).hexdigest(),
             "value_sha256": hashlib.sha256(decoded).hexdigest(),
@@ -263,7 +273,7 @@ def _json_markers(value):
             raise ValueError("BAD_REQUEST")
         if isinstance(item, dict):
             if "$payload" in item:
-                if set(item) != {"$payload"} or item["$payload"] is not True:
+                if set(item) != {"$payload"} or item["$payload"] is not True and item["$payload"] != "number":
                     raise ValueError("BAD_REQUEST")
                 markers.append(pointer)
                 return
@@ -281,6 +291,10 @@ def _json_markers(value):
 
 def _json_replace(value, pointer, payload, current=""):
     if current == pointer:
+        if value["$payload"] == "number":
+            if NUMBER.fullmatch(payload) is None:
+                raise ValueError("BAD_REQUEST")
+            return int(payload)
         return payload
     if isinstance(value, dict):
         return {
@@ -343,9 +357,9 @@ def _v2_static_strings(bundle):
     step = bundle["manifest"]["steps"][0]
     kind = bundle["manifest"]["payload_selector"]["kind"]
     if kind == "path":
-        strings = [segment for segment in step["route"].split("/") if segment != "{payload}"]
+        strings = [segment for segment in step["route"].split("/") if segment not in PATH_MARKS]
     else:
-        strings = [step["route"]]
+        strings = [step["route"], *step["route"].split("/")]
     for entry in step["query"]:
         strings.append(entry["name"])
         if "value" in entry:
@@ -376,7 +390,15 @@ def _v2_static_strings(bundle):
     return strings
 
 
-def _validate_single_request_v2(bundle, require_marker=True):
+def _repeats_payload(payload, value, strict):
+    """The payload belongs in one place. A short ID may still be part of a longer word."""
+    raw, decoded = payload.encode("utf-8"), unquote_to_bytes(value)
+    if len(raw) < 8 and not strict:
+        return raw != b"" and (payload == value or raw == decoded)
+    return raw != b"" and (payload in value or raw in decoded)
+
+
+def _validate_single_request_v2(bundle, require_marker=True, login=False):
     manifest = bundle["manifest"]
     if not isinstance(manifest, dict) or set(manifest) != {"steps", "payload_selector"}:
         raise ValueError("BAD_REQUEST")
@@ -387,7 +409,7 @@ def _validate_single_request_v2(bundle, require_marker=True):
     if not isinstance(step, dict) or set(step) != required:
         raise ValueError("BAD_REQUEST")
     _valid_route_template(step["route"])
-    if type(step["response_status"]) is not int or step["response_status"] != 200:
+    if not valid_status(step["response_status"]) or login and step["response_status"] != 200:
         raise ValueError("BAD_REQUEST")
     selector = manifest["payload_selector"]
     if not isinstance(selector, dict) or set(selector) != {"step", "kind"}:
@@ -423,8 +445,7 @@ def _validate_single_request_v2(bundle, require_marker=True):
         if not isinstance(value, str) or len(value) > 4096 or re.fullmatch(r"[\x20-\x7e]*", value) is None:
             raise ValueError("BAD_REQUEST")
         header_names.add(name.lower())
-    expected_method = {"query": "GET", "path": "GET", "form": "POST", "json": "POST"}[kind]
-    if step["method"] != expected_method:
+    if not isinstance(step["method"], str) or step["method"] not in METHODS or kind in {"form", "json"} and step["method"] == "GET":
         raise ValueError("BAD_REQUEST")
     if kind in {"query", "path"}:
         if step["body"] != "" or header_names & {"content-type", "content-length"}:
@@ -456,21 +477,20 @@ def _validate_single_request_v2(bundle, require_marker=True):
         if not isinstance(step["body"], str):
             raise ValueError("BAD_REQUEST")
     if kind == "path":
-        if step["route"].split("/").count("{payload}") != (1 if require_marker else 0) or "/" in bundle["payload"] or "\x00" in bundle["payload"]:
+        if sum(segment in PATH_MARKS for segment in step["route"].split("/")) != (1 if require_marker else 0):
             raise ValueError("BAD_REQUEST")
-    elif "{payload}" in step["route"]:
+    elif any(mark in step["route"] for mark in PATH_MARKS):
         raise ValueError("BAD_REQUEST")
     expected_query_markers = (1 if kind == "query" else 0) if require_marker else 0
     if len(query_markers) != expected_query_markers:
         raise ValueError("BAD_REQUEST")
     for value in _v2_static_strings(bundle):
         decoded = unquote_to_bytes(value)
-        if "{payload}" in value or b"{payload}" in decoded:
+        if any(mark in value or mark.encode("ascii") in decoded for mark in PATH_MARKS):
             raise ValueError("BAD_REQUEST")
-        payload_bytes = bundle["payload"].encode("utf-8")
         if "{nonce}" in value or b"{nonce}" in decoded:
             raise ValueError("BAD_REQUEST")
-        if payload_bytes and (bundle["payload"] in value or payload_bytes in decoded):
+        if _repeats_payload(bundle["payload"], value, login):
             raise ValueError("BAD_REQUEST")
     expected_request(bundle, bundle["payload"].replace("{nonce}", "x" * 64))
 
@@ -487,12 +507,15 @@ def expected_request(bundle, payload):
     body = b""
     field = ""
     if kind == "path":
-        if "/" in payload or "\x00" in payload:
+        if "\x00" in payload:
             raise ValueError("BAD_REQUEST")
         segments = route.split("/")
-        selected = segments.index("{payload}")
-        segments[selected] = quote(payload, safe="")
+        selected = next(index for index, segment in enumerate(segments) if segment in PATH_MARKS)
+        segments[selected] = quote(payload, safe=PATH_MARKS[segments[selected]])
         route = "/".join(segments)
+        # HTTP servers shorten a leading "//", so the witness would see a different path.
+        if route.startswith("//") or route.count("/") > 127:
+            raise ValueError("BAD_REQUEST")
         field = str(selected)
     if kind == "query":
         selected = next((index for index, entry in enumerate(step["query"]) if "value" not in entry), None)
@@ -530,7 +553,7 @@ def expected_request(bundle, payload):
         if header["name"].lower() == "content-type":
             content_type = header["value"]
     headers = [_expected_header("Host", "app:8080"), _expected_header("Accept-Encoding", "identity")]
-    if step["method"] == "POST":
+    if step["method"] in BODY_METHODS or body:
         headers.append(_expected_header("Content-Length", str(len(body))))
     headers.extend(_expected_header(header["name"], header["value"]) for header in step["headers"])
     return {
@@ -548,14 +571,18 @@ def _sequence_kind(step):
         raise ValueError("BAD_REQUEST")
     if step["method"] == "GET":
         return "query"
+    has_type = False
     for header in step["headers"]:
         if not isinstance(header, dict) or not isinstance(header.get("name"), str):
             raise ValueError("BAD_REQUEST")
         if header["name"].lower() == "content-type":
+            has_type = True
             if header.get("value") == "application/json":
                 return "json"
             if header.get("value") == "application/x-www-form-urlencoded":
                 return "form"
+    if not has_type and step.get("body") == "":
+        return "query"
     raise ValueError("BAD_REQUEST")
 
 
@@ -617,11 +644,14 @@ def _validate_sequence_v1(bundle):
     for index, step in enumerate(steps):
         kind = selector["kind"] if index == selector["step"] else _sequence_kind(step)
         single = _sequence_single(bundle, step, kind)
+        # Sequence evidence looks for the payload inside one path segment.
+        if isinstance(step.get("route"), str) and "{payload_path}" in step["route"]:
+            raise ValueError("BAD_REQUEST")
         single["executor"] = "python-single-request-v2"
         _validate_single_request_v2(single, require_marker=index == selector["step"])
     payload = bundle["payload"].replace("{nonce}", "0" * 64)
     expected_sequence(bundle, payload)
-    arm_config(bundle, {"proof_family": bundle["proof_family"]}, "attack", payload, "0" * 64)
+    arm_config(bundle, {"proof_family": bundle["proof_family"]}, "attack", payload, "0" * 64, secret="0" * 64)
 
 
 def validate_bundle(bundle, expected_family=None, case=None):
@@ -676,8 +706,10 @@ def validate_frozen(raw, script_content, freeze_id, expected_family=None, case=N
     return bundle
 
 
-def arm_config(bundle, case, mode, payload, nonce, attacker=None):
+def arm_config(bundle, case, mode, payload, nonce, attacker=None, *, secret):
     if mode not in {"attack", "control", "draft"} or not isinstance(payload, str):
+        raise ValueError("BAD_CONFIG")
+    if not isinstance(secret, str) or HASH.fullmatch(secret) is None:
         raise ValueError("BAD_CONFIG")
     if bundle.get("executor") == "python-sequence-v1" and not payload:
         raise ValueError("BAD_CONFIG")
@@ -697,6 +729,7 @@ def arm_config(bundle, case, mode, payload, nonce, attacker=None):
         "mode": mode,
         "payload_sha256": hashlib.sha256(payload.encode("utf-8")).hexdigest(),
         "nonce_sha256": nonce_hash,
+        "planted_sha256": hashlib.sha256(secret.encode("ascii")).hexdigest(),
     }
     if bundle.get("executor") in {"python-sequence-v1", "python-auth-sequence-v1"}:
         forbidden = [{"id": "payload", "value": payload}]

@@ -20,7 +20,7 @@ def finalization_problem(execution, frozen, case, mode):
         return "APP_NOT_STOPPED"
     if facts.get("witness_armed") is not True:
         return "WITNESS_NOT_ARMED"
-    config = arm_config(frozen, case, mode, execution["payload"], execution.get("nonce"), execution.get("attacker"))
+    config = arm_config(frozen, case, mode, execution["payload"], execution.get("nonce"), execution.get("attacker"), secret=execution["secret"])
     expected = hashlib.sha256(canonical(config)).hexdigest()
     if facts.get("witness_config_sha256") != expected:
         return "ARM_CONFIG_MISMATCH"
@@ -36,7 +36,7 @@ def perform_final(manager, case, frozen, route, field, token_factory=None):
                 payload = template.replace("{nonce}", "0" * 64)
                 dummy = {"username": case["auth"]["attacker_username"], "password": "0" * 32}
                 expected_auth_sequence(frozen, case, dummy, payload)
-                arm_config(frozen, case, mode, payload, "0" * 64, dummy)
+                arm_config(frozen, case, mode, payload, "0" * 64, dummy, secret="0" * 64)
         except (TypeError, ValueError, UnicodeError):
             return "LEAD", "INVALID_REQUEST"
     if frozen.get("executor") in {"python-single-request-v2", "python-sequence-v1"}:
@@ -47,7 +47,7 @@ def perform_final(manager, case, frozen, route, field, token_factory=None):
                 payload = template.replace("{nonce}", "0" * 64)
                 if frozen["executor"] == "python-sequence-v1":
                     expected_sequence(frozen, payload)
-                    arm_config(frozen, case, mode, payload, "0" * 64)
+                    arm_config(frozen, case, mode, payload, "0" * 64, secret="0" * 64)
                 else:
                     expected_request(frozen, payload)
             except (TypeError, ValueError, UnicodeError):

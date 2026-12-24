@@ -87,8 +87,7 @@ def parse_request_target(target):
     segments = []
     for raw in raw_segments:
         decoded, _ = decoded_value(raw)
-        text = decoded.decode("utf-8")
-        if "/" in text or "\x00" in text:
+        if b"\x00" in decoded:
             raise ValueError("BAD_PATH_SEGMENT")
         segments.append({"raw_sha256": value_hash(raw.encode("ascii")), "value_sha256": value_hash(decoded)})
     return {
@@ -422,6 +421,9 @@ class Handler(BaseHTTPRequestHandler):
         json_values = []
         response_records = []
         cookies = []
+        # Login proofs compare every response header and cookie. Others only record them,
+        # and real apps repeat headers and set cookies this parser does not know.
+        strict = EVIDENCE.schema == 4
         try:
             if content_type == "application/x-www-form-urlencoded":
                 form = parse_form(request_body)
@@ -431,20 +433,24 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("UNSUPPORTED_BODY")
             names = set()
             for name, value in response_headers:
-                if len(response_records) >= 16:
+                if len(response_records) >= (16 if strict else 64):
                     raise ValueError("RESPONSE_HEADER_LIMIT")
                 lowered = name.lower()
-                if lowered in names and lowered != "set-cookie":
+                if strict and lowered in names and lowered != "set-cookie":
                     raise ValueError("AMBIGUOUS_RESPONSE_HEADER")
                 names.add(lowered)
                 response_records.append({"name": lowered, "value_sha256": value_hash(value.encode("latin-1"))})
             for name, value in response_headers:
-                if name.lower() == "set-cookie":
-                    cookies.append(parse_set_cookie(value))
+                if name.lower() == "set-cookie" and (strict or len(cookies) < 4):
+                    try:
+                        cookies.append(parse_set_cookie(value))
+                    except ValueError:
+                        if strict:
+                            raise
             if len(cookies) > 4:
                 raise ValueError("RESPONSE_COOKIE_LIMIT")
             cookie_names = [item["name"] for item in cookies]
-            if len(cookie_names) != len(set(cookie_names)):
+            if strict and len(cookie_names) != len(set(cookie_names)):
                 raise ValueError("AMBIGUOUS_SET_COOKIE")
         except (ValueError, UnicodeError, CookieError, KeyError, RecursionError, json.JSONDecodeError):
             EVIDENCE.error("parse_error")
@@ -453,6 +459,7 @@ class Handler(BaseHTTPRequestHandler):
             body_length=len(request_body), body_sha256=value_hash(request_body),
             response_body_length=len(response_body), response_body_sha256=value_hash(response_body),
             response_headers=response_records, set_cookies=cookies,
+            secret_in_response=EVIDENCE.secret_in_response(response_body, response_headers),
             content_type=content_type, form=form, json=json_values,
         )
         if EVIDENCE.schema in {3, 4}:

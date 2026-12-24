@@ -1,0 +1,1 @@
+[{"file":"server.py","line":12,"code":"    query = f\"SELECT name FROM products WHERE name = '{name}'\""}]

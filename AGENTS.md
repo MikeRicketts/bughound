@@ -41,7 +41,8 @@ which belongs to the other agent, and what each is waiting for.
 ## Not built and next step
 The snapshot, route listing, model client, file tools, conversation loop, reports and
 scoring exist and are unit tested; no real model has been called yet. The app builder
-works on three apps. The bug-finding part of the hunter, escalation, challenge step, SQL-injection and
+works on three apps. A first version of the hunter exists but has only run with a
+scripted model. Escalation, challenge step, SQL-injection and
 deserialization pairs, and any proof on a real app do not exist. The next steps for
 each agent are in `docs/work-split.md`; each still needs operator approval.
 ## Commands

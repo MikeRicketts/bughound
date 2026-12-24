@@ -12,6 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from draft_budget import BudgetStateError, DraftBudget, DraftLimitError
 from final_check import perform_final
 from sandbox import request_manager
+from verdict import OUTPUT_TYPES
 from proof_manifest import canonical, manifest_details, parse_json, validate_bundle, validate_frozen
 
 FROZEN = Path("/var/lib/bughunter/frozen")
@@ -283,7 +284,7 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self.send_json(200, {"verdict": "LEAD", "reason": "BAD_CITATION"})
             return
-        if case["bug_type"] not in {"path_traversal", "idor", "ssrf", "command_injection"}:
+        if case["bug_type"] not in OUTPUT_TYPES | {"ssrf", "command_injection"}:
             self.send_json(200, {"verdict": "LEAD", "reason": "UNSUPPORTED_CASE"})
             return
 

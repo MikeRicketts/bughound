@@ -9,5 +9,6 @@ COPY docker/cases/idor /opt/bughunter/case-sources/idor
 COPY docker/cases/ssrf /opt/bughunter/case-sources/ssrf
 COPY docker/cases/command /opt/bughunter/case-sources/command
 COPY docker/cases/workflow /opt/bughunter/case-sources/workflow
+COPY docker/cases/sql /opt/bughunter/case-sources/sql
 USER 10001:10001
 CMD ["python3", "/opt/bughunter/hunter/verify.py"]

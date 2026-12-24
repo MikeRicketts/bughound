@@ -478,7 +478,9 @@ class Docker:
                 raise ValueError("BAD_CREDENTIALS")
             if CASE["bug_type"] != "none":
                 WITNESS_ACK = self.control(
-                    "witness", "arm", arm_config(bundle, CASE, mode, payload, PROOF_NONCE, attacker)
+                    "witness", "arm", arm_config(
+                        bundle, CASE, mode, payload, PROOF_NONCE, attacker, secret=ROUND_VALUES[0] if ROUND_VALUES else None
+                    )
                 )
             environment = [f"BUGHUNTER_PAYLOAD={payload}"]
             if bundle.get("executor") == "python-auth-sequence-v1":

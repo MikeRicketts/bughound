@@ -76,6 +76,7 @@ def execution(secret, payload, attack):
                 "response_status": 200,
                 "complete": True,
                 "incomplete": False,
+                "secret_in_response": attack,
             }],
         },
     }

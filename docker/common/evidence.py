@@ -15,7 +15,8 @@ SOCKET_PATH = "/tmp/bughunter-evidence.sock"
 MAX_CONTROL_BYTES = 65536
 MAX_LOG_BYTES = 256 * 1024
 HASH = re.compile(r"[a-f0-9]{64}\Z")
-CONFIG_FIELDS = {"schema", "proof_family", "executor", "mode", "payload_sha256", "nonce_sha256"}
+HEX_RUN = re.compile(rb"[a-f0-9]{64,}")
+CONFIG_FIELDS = {"schema", "proof_family", "executor", "mode", "payload_sha256", "nonce_sha256", "planted_sha256"}
 FAMILY = re.compile(r"[a-z0-9][a-z0-9-]{0,63}\Z")
 EXECUTORS = {"legacy-python-v1", "python-single-get-query-v1", "python-single-request-v2", "python-sequence-v1", "python-auth-sequence-v1"}
 
@@ -42,6 +43,8 @@ def validate_config(config):
         value = config[key]
         if value is not None and (not isinstance(value, str) or HASH.fullmatch(value) is None):
             raise ValueError("BAD_CONFIG")
+    if not isinstance(config["planted_sha256"], str) or HASH.fullmatch(config["planted_sha256"]) is None:
+        raise ValueError("BAD_CONFIG")
     extra = set(config) - CONFIG_FIELDS
     if config["executor"] in {"python-sequence-v1", "python-auth-sequence-v1"}:
         expected_extra = {"evidence_schema", "forbidden"}
@@ -80,6 +83,7 @@ class EvidenceLog:
         self.role = role
         self.schema = 2
         self.forbidden = []
+        self.planted_sha256 = None
         self.require_arm = require_arm
         self.output = output or sys.stdout
         self.max_bytes = max_bytes
@@ -146,6 +150,7 @@ class EvidenceLog:
             if config.get("evidence_schema") in {3, 4}:
                 self.schema = config["evidence_schema"]
                 self.forbidden = config["forbidden"]
+            self.planted_sha256 = config["planted_sha256"]
             self.config_sha256 = digest
             self.armed = True
             self.started = True
@@ -213,12 +218,30 @@ class EvidenceLog:
             matches = []
         self.emit("occurrences", request=request, matches=matches)
 
+    def secret_in_response(self, body, headers):
+        """Report the planted secret ourselves; a proof script chooses what it prints.
+
+        Only its hash is known here, so hash every 64-character window of hex text.
+        """
+        if self.planted_sha256 is None:
+            return False
+        if any(name.lower() == "content-encoding" and value.strip().lower() not in {"", "identity"} for name, value in headers):
+            self.error("encoded_response")
+        for content in [body, *(value.encode("latin-1", "replace") for _, value in headers)]:
+            for run in HEX_RUN.findall(content):
+                for start in range(len(run) - 63):
+                    if hashlib.sha256(run[start:start + 64]).hexdigest() == self.planted_sha256:
+                        return True
+        return False
+
     def response_lines(self, request, body):
         raw_lines = body.split(b"\n")
         if raw_lines and raw_lines[-1] == b"":
             raw_lines.pop()
         if len(raw_lines) > 64 or sum(len(line) for line in raw_lines) > 65536 or any(len(line) > 4096 for line in raw_lines):
-            self.error("response_line_overflow")
+            # Only login proofs compare whole lines; other pages may be any length.
+            if self.schema == 4:
+                self.error("response_line_overflow")
             lines = []
         else:
             lines = [hashlib.sha256(line[:-1] if line.endswith(b"\r") else line).hexdigest() for line in raw_lines]

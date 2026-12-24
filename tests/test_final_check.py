@@ -41,8 +41,9 @@ class FinalCheckTests(unittest.TestCase):
                 "response_status": 200,
                 "complete": True,
                 "incomplete": False,
+                "secret_in_response": mode == "attack",
             }
-            config = final_check.arm_config(frozen, case, mode, payload, nonce)
+            config = final_check.arm_config(frozen, case, mode, payload, nonce, secret=secret)
             return {
                 "output": secret if payload != "hello.txt" else "",
                 "error": None,
