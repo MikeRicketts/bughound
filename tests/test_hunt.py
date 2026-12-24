@@ -20,6 +20,7 @@ import hunt
 import llm
 import proof_manifest
 import prove
+import report
 import snapshot
 import tools
 import verdict
@@ -136,6 +137,13 @@ class HuntTests(unittest.TestCase):
         self.assertTrue(summary["finished"], summary)
         self.assertEqual([(f["id"], f["state"], f["reason"]) for f in findings], [("product-search", "REPRODUCED", "ALL_CHECKS_PASSED")])
         self.assertRegex(findings[0]["proof_sha256"], r"^[a-f0-9]{64}$")
+        self.assertEqual(findings[0]["payload"], ATTACK)
+        self.assertEqual(findings[0]["model"], llm.load_config()["roles"]["hunt"]["model"])
+        report.write_reports(folder)
+        written = (folder / "report.md").read_text(encoding="utf-8")
+        self.assertIn(findings[0]["proof_script"], written)
+        self.assertIn(ATTACK, written)
+        self.assertNotIn("not recorded\n", written.split("## Before sending")[0].split("### Impact")[1])
 
     def test_same_attack_on_the_fixed_app_is_only_a_lead(self):
         _, findings, _ = self.hunt("fixed")
@@ -208,9 +216,28 @@ class ProofToolTests(unittest.TestCase):
             text = self.tools.run_proof("x", "idor", "GET", "/a", "v", query={"q": "{payload}"}, status=status)
             self.assertEqual("status=404" in text, warns)
 
+    def test_logs_are_read_only_for_a_set_up_bug_type(self):
+        self.replies = [(200, {"log": "boom", "truncated": True, "app_running": False}), (409, {"error": "FINAL_IN_PROGRESS"})]
+        self.assertEqual(self.tools.read_logs("idor"), "The app has stopped.\n[start cut]\nboom")
+        with self.assertRaisesRegex(tools.ToolError, "FINAL_IN_PROGRESS"):
+            self.tools.read_logs("idor")
+        with self.assertRaisesRegex(tools.ToolError, "not set up"):
+            self.tools.read_logs("ssrf")
+
+    def test_hunt_config_is_checked(self):
+        path = self.root / "hunt.json"
+        for value, fine in (({"cases": {"idor": "a"}, "notes": ""}, True), ({"cases": {}, "notes": "", "x": 1}, False),
+                            ({"cases": {"bad": "a"}, "notes": ""}, False), ({"cases": {"idor": 1}, "notes": ""}, False), ([], False)):
+            path.write_text(json.dumps(value))
+            with self.subTest(value=value):
+                if fine:
+                    self.assertEqual(hunt.load_config(path), value)
+                else:
+                    self.assertRaises(ValueError, hunt.load_config, path)
+
     def test_only_the_verifier_can_mark_a_finding_reproduced(self):
         self.assertIn("NO_WORKING_DRAFT", self.record())
-        self.tools.data["drafts"]["x"] = ["idor", "f" * 64]
+        self.tools.data["drafts"]["x"] = ["idor", "f" * 64, "script", "payload"]
         for answer in [(200, {"verdict": "LEAD", "reason": "R"}), (502, {"error": "VERIFIER_ERROR", "verdict": "REPRODUCED"}), (200, {})]:
             self.replies = [answer]
             self.record()
@@ -232,10 +259,11 @@ class ProofToolTests(unittest.TestCase):
         self.tools.run_proof("x", "idor", "GET", "/a", "v", query={"q": "{payload}"})
         self.record()
         again = prove.ProofTools({"idor": "case-a"}, self.files, self.root / "run")
-        self.assertEqual((again.data["drafts"]["x"], again.data["finals"]), (["idor", "f" * 64], 1))
+        self.assertEqual((again.data["drafts"]["x"], again.data["finals"]), (self.tools.data["drafts"]["x"], 1))
+        self.assertEqual(again.data["drafts"]["x"][:2], ["idor", "f" * 64])
 
     def test_final_checks_are_limited(self):
-        self.tools.data["drafts"]["x"] = ["idor", "f" * 64]
+        self.tools.data["drafts"]["x"] = ["idor", "f" * 64, "script", "payload"]
         self.tools.data["finals"] = prove.MAX_FINALS
         self.assertIn("FINAL_CHECK_LIMIT", self.record())
 

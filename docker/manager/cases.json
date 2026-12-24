@@ -21,6 +21,48 @@
       "seed_program": null,
       "source": null
     },
+    "real-a-proof": {
+      "slot": "a",
+      "bug_type": "ssrf",
+      "proof_family": "real-a-proof",
+      "app_image": "bughunter/real-a-proof:1.0.0",
+      "proof_timeout_seconds": 60,
+      "control_payload": "http://172.31.11.3:8080/{nonce}",
+      "control_status": 403,
+      "seed_program": "/opt/bughunter/seed.py",
+      "source": "real/real-a-proof"
+    },
+    "real-a-fixed": {
+      "slot": "a",
+      "bug_type": "ssrf",
+      "proof_family": "real-a-fixed",
+      "app_image": "bughunter/real-a-fixed:1.0.0",
+      "proof_timeout_seconds": 60,
+      "control_payload": "http://172.31.11.3:8080/{nonce}",
+      "control_status": 403,
+      "seed_program": "/opt/bughunter/seed.py",
+      "source": "real/real-a-fixed"
+    },
+    "real-b-proof": {
+      "slot": "a",
+      "bug_type": "path_traversal",
+      "proof_family": "real-b-proof",
+      "app_image": "bughunter/real-b-proof:1.0.0",
+      "proof_timeout_seconds": 60,
+      "control_payload": "6a1d5c1e-7a53-4a39-9d53-0c6f3f0b7a11",
+      "seed_program": "/opt/bughunter/seed.py",
+      "source": "real/real-b-proof"
+    },
+    "real-b-fixed": {
+      "slot": "a",
+      "bug_type": "path_traversal",
+      "proof_family": "real-b-fixed",
+      "app_image": "bughunter/real-b-fixed:1.0.0",
+      "proof_timeout_seconds": 60,
+      "control_payload": "6a1d5c1e-7a53-4a39-9d53-0c6f3f0b7a11",
+      "seed_program": "/opt/bughunter/seed.py",
+      "source": "real/real-b-fixed"
+    },
     "path-traversal-a-vulnerable": {
       "slot": "a",
       "bug_type": "path_traversal",

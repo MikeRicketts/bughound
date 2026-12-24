@@ -7,7 +7,9 @@ reviews and privately reports anything that survives.
 
 **Status: work in progress.** The isolation, proof checking and cost controls work.
 The hunter can read code and hold a conversation, but its bug-finding part has
-not run with a real model yet, and no bug in a real project has been proven.
+not run with a real model yet, and it has found no bug by itself.
+The proof system has reproduced one known, already fixed bug in a real app; that attack
+was written by hand.
 
 ## Why it works this way
 
@@ -40,8 +42,8 @@ flowchart LR
 | Building and running other apps in isolation (npm, Yarn, pip) | Works on three apps |
 | Snapshot, entry-point map, reports, scoring, spending caps | Built and unit tested |
 | File tools and the agent's conversation loop | Built and tested with a scripted model |
-| Bug-finding instructions and proof tools | First version, tested with a scripted model |
-| SQL injection | Written, not yet tested in containers |
+| Bug-finding instructions and proof tools | Run in their container with a scripted model |
+| SQL injection | Works on a practice pair in containers |
 | Second-model review, deserialization | Not built |
 
 ## Safety

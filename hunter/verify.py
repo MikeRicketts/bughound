@@ -141,6 +141,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.run(request)
             elif self.path == "/final":
                 self.final(request)
+            elif self.path == "/logs":
+                self.logs(request)
             else:
                 self.send_json(404, {"error": "NOT_FOUND"})
         except FrozenError as error:
@@ -256,6 +258,27 @@ class Handler(BaseHTTPRequestHandler):
                 "hypothesis_drafts": usage["hypothesis"],
                 "hunt_drafts": usage["hunt"],
             })
+
+    def logs(self, request):
+        """What the app printed during the last draft. The manager removes planted values."""
+        if set(request) != {"case_id"} or not isinstance(request["case_id"], str):
+            raise ValueError("BAD_REQUEST")
+        if request["case_id"] not in CASES:
+            self.send_json(400, {"error": "UNKNOWN_CASE"})
+            return
+        # Never wait: this lock is held for the whole of a final check.
+        if not OPERATION_LOCK.acquire(blocking=False):
+            self.send_json(409, {"error": "PROOF_RUNNING"})
+            return
+        try:
+            status, body = request_manager({"action": "logs", "case_id": request["case_id"]}, timeout=15)
+        finally:
+            OPERATION_LOCK.release()
+        if status == 200:
+            self.send_json(200, json.loads(body))
+        else:
+            known = next((code for code in ("CASE_NOT_ACTIVE", "FINAL_IN_PROGRESS") if code in body), "LOGS_FAILED")
+            self.send_json(409, {"error": known})
 
     def final(self, request):
         if set(request) != {"freeze_id", "case_id", "trace"}:

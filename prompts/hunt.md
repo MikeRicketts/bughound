@@ -33,6 +33,8 @@ You do not decide whether a bug is real. When you record a finding, separate cod
 
 `run_proof` describes one request. Put `{payload}` in exactly one place: a query value, a form or JSON value, or one whole part of the path. Give the value itself in `payload`, plain and not URL-encoded; encoding is done for you. If the app expects a number in JSON, put `{payload_number}` there instead. If the value fills several parts of the path and must keep its slashes, as a full address does, put `{payload_path}` in the route. If the app answers a working request with a status other than 200, give it in `status`.
 
+If the app answers with an error, `read_logs` shows what it printed.
+
 You have at most 15 tries per idea and 40 in total.
 
 ## Finishing

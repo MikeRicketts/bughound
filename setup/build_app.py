@@ -30,7 +30,7 @@ DOWNLOAD_SECONDS = 900
 BUILD_SECONDS = 1200
 CONTAINER = "bughunter-app-builder"
 FIELDS = {"case", "source", "directory", "install", "requirements", "packages", "dev",
-          "build", "start", "env", "smoke", "proof_files"}
+          "build", "start", "env", "smoke", "proof_files", "workspaces"}
 INSTALLERS = {
     "npm": ("NODE_IMAGE", ["registry.npmjs.org"]),
     "yarn": ("NODE_IMAGE", ["registry.yarnpkg.com", "registry.npmjs.org"]),
@@ -45,6 +45,7 @@ HEALTH = {
                            ".on('error',()=>process.exit(1))"],
     "python": ["python3", "-I", "-c", "import socket; socket.create_connection(('127.0.0.1', 8080), 2)"],
 }
+SOURCES = "bughunter_case_sources"
 REQUIREMENT = re.compile(
     r"[A-Za-z0-9][A-Za-z0-9._-]*(\[[A-Za-z0-9._, -]+\])?"   # name[extras]
     r"(\s*[<>=!~]{1,3}\s*[A-Za-z0-9.*+!]+\s*,?)*"           # versions
@@ -89,6 +90,13 @@ def load_config(path):
     config["install"] = config.get("install") or detect(source / directory)
     if config["install"] not in INSTALLERS:
         raise BuildError(f"install must be one of: {', '.join(INSTALLERS)}")
+    if "workspaces" in config:
+        if config["install"] != "npm" or config["directory"] != ".":
+            raise BuildError("workspaces only work with npm, in the app's top folder")
+        for name in strings(config["workspaces"], "workspaces"):
+            inside = PurePosixPath(name)
+            if inside.is_absolute() or ".." in inside.parts or not (source / inside / "package.json").is_file():
+                raise BuildError(f"no package.json in workspace {name}")
     return config
 
 
@@ -108,6 +116,26 @@ def image_for(case, registry=ROOT / "docker/manager/cases.json"):
     if entry is None or not entry["app_image"].startswith("bughunter/real-"):
         raise BuildError(f"{case} is not a real-app case in docker/manager/cases.json")
     return entry["app_image"]
+
+
+def share_source(config, case, image, registry=ROOT / "docker/manager/cases.json"):
+    """Give the verifier a read-only copy, so it can check the lines a finding cites."""
+    if json.loads(Path(registry).read_text(encoding="utf-8"))["cases"][case]["source"] != f"real/{case}":
+        return False
+    if docker("volume", "inspect", SOURCES, check=False, capture_output=True).returncode:
+        raise BuildError("start the project's containers first; they create the source volume")
+    archive_path = config["source"].parent / "source.tar"
+    with Archive(archive_path) as archive:
+        archive.folder(config["source"])
+    try:
+        with archive_path.open("rb") as handle:
+            docker("run", "--rm", "-i", "--pull=never", "--network", "none", "--read-only", "--cap-drop", "ALL",
+                   "--security-opt", "no-new-privileges:true", "--mount", f"type=volume,src={SOURCES},dst=/out",
+                   "--entrypoint", "sh", image, "-c",
+                   'rm -rf "/out/$1" && mkdir "/out/$1" && tar -C "/out/$1" --no-same-owner -xf -', "_", case, stdin=handle)
+    finally:
+        archive_path.unlink()
+    return True
 
 
 def base_images(path=ROOT / "setup/versions.env"):
@@ -154,6 +182,12 @@ def install_plan(config):
                  "--only-binary=:all:", "--target", "deps", "-r", "requirements.txt"], "deps")
     locks = ["yarn.lock"] if tool == "yarn" else ["package-lock.json", "npm-shrinkwrap.json"]
     lock = next((name for name in locks if (folder / name).is_file()), None)
+    if config.get("workspaces"):
+        # Linked packages point at each other, so the whole folder comes back, not only node_modules.
+        names = ["package.json", *(posixpath.join(name, "package.json") for name in config["workspaces"]), *([lock] if lock else [])]
+        command = ["npm", "ci" if lock else "install", "--ignore-scripts", "--no-audit", "--no-fund",
+                   "--include=dev" if dev else "--omit=dev"]
+        return {posixpath.join("app", name): (folder / name).read_bytes() for name in names}, command, "app"
     if lock is None:
         raise BuildError(f"{tool} needs {' or '.join(locks)}")
     # Only these two files are sent, so an .npmrc or .yarnrc in the app has no effect.
@@ -343,7 +377,8 @@ def stop_neighbours():
 
 def build(path):
     config = load_config(path)
-    tag = image_for(config.get("case", "real-a"))
+    case = config.get("case", "real-a")
+    tag = image_for(case)
     variable, registries = INSTALLERS[config["install"]]
     image = base_images()[variable]
     # Building our own images does not leave their base image behind to run from.
@@ -353,7 +388,7 @@ def build(path):
     out = Path(path).resolve().parent / "build"
     out.mkdir(exist_ok=True)
     files, command, produced = install_plan(config)
-    prefix = "deps" if produced == "deps" else posixpath.normpath(
+    prefix = produced if produced in ("deps", "app") else posixpath.normpath(
         posixpath.join("app", config["directory"], "node_modules"))
 
     with Archive(out / "manifest.tar") as archive:
@@ -365,7 +400,7 @@ def build(path):
         with Box(image, "bughunter_build_egress", [(h, public_address(h)) for h in registries]) as box:
             box.send(out / "manifest.tar")
             box.run(["mkdir", "-p", produced], 30)
-            box.run(command, DOWNLOAD_SECONDS, env={"TMPDIR": "/work", "YARN_CACHE_FOLDER": "/work/.cache",
+            box.run(command, DOWNLOAD_SECONDS, "app" if produced == "app" else ".", env={"TMPDIR": "/work", "YARN_CACHE_FOLDER": "/work/.cache",
                                                     "NPM_CONFIG_CACHE": "/work/.cache"})
             box.fetch(produced, out / "packages.tar")
     finally:
@@ -409,6 +444,8 @@ def build(path):
         docker("build", "--pull=false", "--network", "none", "-t", tag, "-", stdin=handle)
     for leftover in out.glob("*.tar"):
         leftover.unlink()
+    if share_source(config, case, image):
+        print("4. Gave the verifier a copy of the source", flush=True)
     details = json.loads(docker("image", "inspect", tag, capture_output=True, text=True).stdout)[0]
     (out / "image.json").write_text(json.dumps(
         {"image": tag, "id": details["Id"], "base": image, "files": len(archive.names),

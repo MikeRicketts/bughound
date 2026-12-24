@@ -6,12 +6,22 @@ from pathlib import Path
 
 import loop
 import map as mapper
-from prove import ProofTools
+from prove import BUG_TYPES, ProofTools
 from tools import FileTools
 
 PROMPT = Path(__file__).resolve().parents[1] / "prompts/hunt.md"
 MAX_ENTRIES, MAX_README, MAX_TREE = 300, 8000, 200
 RANKS = {"high": 0, "medium": 1, "low": 2, "unranked": 3}
+
+
+def load_config(path):
+    """Written by a person: which bug types can be proved on this app, and how it is set up."""
+    config = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(config, dict) or set(config) != {"cases", "notes"} or not isinstance(config["notes"], str):
+        raise ValueError("the hunt config needs exactly \"cases\" and \"notes\"")
+    if not isinstance(config["cases"], dict) or not all(k in BUG_TYPES and isinstance(v, str) for k, v in config["cases"].items()):
+        raise ValueError(f"cases must map a bug type to a case ID; the types are {', '.join(BUG_TYPES)}")
+    return config
 
 
 def opening(snapshot, notes=""):
@@ -39,5 +49,5 @@ def run(client, snapshot, folder, cases=None, notes="", role="hunt", **options):
     files = FileTools(snapshot)
     details = json.loads((Path(snapshot) / "snapshot.json").read_text(encoding="utf-8"))
     target = {"repo": details.get("repo"), "commit": details.get("commit")}
-    proofs = ProofTools(cases or {}, files, folder, target, **({"send": options.pop("send")} if "send" in options else {}))
+    proofs = ProofTools(cases or {}, files, folder, target, model=client.config["roles"][role]["model"], **({"send": options.pop("send")} if "send" in options else {}))
     return loop.run(client, role, opening(snapshot, notes), files.tools() + proofs.tools(), folder, **options)

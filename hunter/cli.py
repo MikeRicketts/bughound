@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import sys
 
+import hunt
 import llm
 import map as mapper
 import report
@@ -30,8 +31,10 @@ def main(arguments=None):
     item.add_argument("results")
     item = commands.add_parser("cost", help="show what a run has spent")
     item.add_argument("run")
-    for name in ("hunt", "prove"):
-        commands.add_parser(name, help="not built yet; see docs/work-split.md")
+    item = commands.add_parser("hunt", help="look for bugs and prove them; setup/hunt.sh runs this in the agent container")
+    item.add_argument("snapshot")
+    item.add_argument("run", help="folder for results; use the same one to continue a stopped run")
+    item.add_argument("config", help="JSON file with \"cases\" and \"notes\"; see setup/README.md")
     options = parser.parse_args(arguments)
     try:
         if options.command == "snapshot":
@@ -58,9 +61,20 @@ def main(arguments=None):
                 if "cap_usd" in role and "cap_group" not in role:
                     print(f"{name:12} ${ledger.spent(name):.4f} of ${role['cap_usd']:.2f}")
             print(f"{'total':12} ${ledger.spent():.4f} of ${config['repo_cap_usd']:.2f}")
-        else:
-            print(f"{options.command} is not built yet. See docs/work-split.md.", file=sys.stderr)
-            return 2
+        elif options.command == "hunt":
+            config = hunt.load_config(options.config)
+            summary = hunt.run(llm.Client(Path(options.run) / "cost.jsonl"), options.snapshot, options.run, config["cases"], config["notes"])
+            findings = Path(options.run) / "findings.json"
+            if findings.is_file():
+                counts = report.write_reports(options.run)
+                print(f"{counts['REPRODUCED']} reproduced, {counts['LEAD']} unproven")
+            else:
+                print("No findings were saved.")
+            print(f"{'Finished' if summary['finished'] else 'NOT FINISHED (' + summary['stopped'] + ')'}: "
+                  f"{summary['turns']} turns, {summary['seconds'] / 60:.0f} minutes, ${summary['usd']:.2f}")
+            if summary["error"]:
+                print(f"Reason: {summary['error']}")
+            return 0 if summary["finished"] else 3
     except (snapshot.SnapshotError, report.ReportError, score.ScoreError, llm.LLMError, OSError, ValueError) as error:
         print(f"Error: {error}", file=sys.stderr)
         return 1

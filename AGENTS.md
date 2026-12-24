@@ -27,6 +27,24 @@ current operator instructions take precedence and stages require approval.
   Its log is `runs/isolation/20261224T191017Z.log`, SHA-256
   `e0a72fd5dbd4d2f60ae8b75973c021b7ae72818d8155ab36135ee5501781f8a2`. Its containers were
   built from `4c238cc`, so it does not cover later container changes.
+- The run at `b4b04a9` covers the checker fix, the wider proof format and the first
+  hunter: 26 passed, 0 failed, 0 not run. Its log is
+  `runs/isolation/20261224T204455Z.log`, SHA-256
+  `4e86088852aa00a83ed07820f993d25b3ae3c390bee3e3e6ee6ee887cc66cfec`.
+- The run at `f7413ff` adds the SQL injection pair and the `real-a-proof` case: 27 passed,
+  0 failed, 0 not run. Its log is `runs/isolation/20261224T212505Z.log`, SHA-256
+  `fd4dbd94bf8e4c2ef496db2af8e627c1aa0248fa39ab451796ee60193a0ab712`. It does not cover
+  the hunter's move into the agent container.
+- The run at `0015370` covers that move: 28 passed, 0 failed, 0 not run. Its log is
+  `runs/isolation/20261224T221434Z.log`, SHA-256
+  `4260566cabde4433a4ec79d63c18bb487cabbf8996e3ed1780a858fd1c05e341`.
+- The run at `b05f74c` covers the fuller draft report: 28 passed, 0 failed, 0 not run. Its
+  log is `runs/isolation/20261224T225833Z.log`, SHA-256
+  `a3cf132cec15e5c555ccadad04382817b583c28e4d8d185915de34aa9f39183d`.
+- A known, already fixed bug in `real-a` was proved through the real verifier (case
+  `real-a-proof`): `REPRODUCED` twice. The same request with a normal address, which the
+  app refuses, gave a `LEAD`. The attack was written by hand, not found by a model. The
+  fixed version of the app has not been tested yet.
 - Wrong file, line and quoted-code citations are returned once for correction and
   become a lead on the second bad citation. Verifier-owned persistent draft
   budgets enforce 15 per hypothesis and 40 per hunt across verifier restarts.
@@ -42,8 +60,8 @@ which belongs to the other agent, and what each is waiting for.
 The snapshot, route listing, model client, file tools, conversation loop, reports and
 scoring exist and are unit tested; no real model has been called yet. The app builder
 works on three apps. A first version of the hunter exists but has only run with a
-scripted model. Escalation, challenge step, SQL-injection and
-deserialization pairs, and any proof on a real app do not exist. The next steps for
+scripted model. Escalation, the challenge step and the
+deserialization pair do not exist, and no model has found a bug yet. The next steps for
 each agent are in `docs/work-split.md`; each still needs operator approval.
 ## Commands
 Run from `/home/mr/bughunter`. Lifecycle commands use the reviewed restricted
@@ -84,12 +102,12 @@ exhausts its hunt; use the reviewed stop/start proof-state recreation before
 another full-suite run. Model-download networking is unresolved. `setup/build_app.py`
 builds other apps, but only already approved ones may be used. Only slot `a`
 exists; `b`/`c` are reserved. `.wslconfig` is not
-applied. Fresh-distro provisioning is untested. The operator-approved `real-a` setup-only
-snapshot is the sole exception to Docker-group removal; `mr` remains in that
-group only for this snapshot. Before any unfamiliar repo is used, solve the
-reviewed operator privilege path and remove `mr` from the Docker group. Also
-remove temporary host Ollama/OpenCode installations and keep other distros and
-Docker Desktop closed during tests.
+applied. Fresh-distro provisioning is untested. The operator decided on 2026-12-24 to keep `mr`
+in the Docker group. Two rules replace its removal: OpenCode and other AI tools
+inside the distro stay closed while real apps are used, and app code never runs
+outside its container. Known remaining risk: an AI tool with Docker access could be
+tricked by text in an app's code. Before any unfamiliar repo is used, check both
+rules. Also keep other distros and Docker Desktop closed during tests.
 ## Review loop
 The `reviewer` subagent (DeepSeek, read-only) checks work before the operator
 sees it. Its report is advice; tests and the operator decide.

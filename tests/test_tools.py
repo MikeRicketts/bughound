@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "hunter"))
 import cli
@@ -220,13 +221,22 @@ class CommandTests(Base):
         self.assertEqual(code, 0)
         self.assertIn("Listed 1 entry points", out)
 
-    def test_errors_are_short_and_unbuilt_commands_say_so(self):
+    def test_errors_are_short(self):
         code, _, err = self.run_cli("report", self.root / "none")
         self.assertEqual((code, err.count("\n")), (1, 1))
         self.assertEqual(self.run_cli("cost", self.root)[0], 1)
-        code, _, err = self.run_cli("hunt")
-        self.assertEqual(code, 2)
-        self.assertIn("work-split.md", err)
+        self.assertEqual(self.run_cli("hunt", self.root, self.root / "run", self.root / "none.json")[0], 1)
+
+    def test_an_unfinished_hunt_never_looks_finished(self):
+        config = self.root / "hunt.json"
+        config.write_text('{"cases": {}, "notes": ""}')
+        summary = {"finished": False, "stopped": "cost limit", "turns": 3, "seconds": 60, "usd": 1.0, "error": "cap reached"}
+        for finished, expected in ((False, 3), (True, 0)):
+            with mock.patch.object(cli.hunt, "run", return_value={**summary, "finished": finished}):
+                code, out, _ = self.run_cli("hunt", self.root, self.root / "run", config)
+            self.assertEqual(code, expected)
+            self.assertEqual("NOT FINISHED (cost limit)" in out, not finished)
+            self.assertIn("No findings were saved.", out)
 
 
 if __name__ == "__main__":

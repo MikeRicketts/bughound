@@ -80,12 +80,15 @@ def render_report(data):
                   f"- **Found by:** {text(finding.get('model') or 'not recorded')}", "",
                   "### Impact", "", text(finding["impact"]), "", "### Code path", "", *_trace(finding),
                   "### Steps to reproduce", ""]
-        steps = finding.get("steps") or ["Run the proof script below against a local copy of this commit."]
+        steps = finding.get("steps") or [
+            "Start a local copy of this version so that it answers at app, port 8080.",
+            "Set the environment variable BUGHUNTER_PAYLOAD to the input value below. If it contains {nonce}, put any random text there.",
+            "Run the proof script with Python 3."]
         lines += [f"{n}. {text(step)}" for n, step in enumerate(steps, 1)]
-        lines += ["", f"Proof script: {text(finding.get('proof_script') or 'not recorded')}  ",
-                  f"SHA-256: {text(finding['proof_sha256'])}", ""]
+        lines += ["", f"SHA-256 of the saved proof: {text(finding['proof_sha256'])}", ""]
         if finding.get("payload") is not None:
             lines += ["Input value:", "", block(finding["payload"]), ""]
+        lines += ["Proof script:", "", block(finding.get("proof_script") or "not recorded"), ""]
         lines += ["### Suggested fix", "", text(finding.get("fix") or "Not written yet."), ""]
         lines += ["### Objections raised in review", ""]
         lines += [f"- {text(item)}" for item in finding.get("objections") or []] or ["The challenge step has not been run."]

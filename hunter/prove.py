@@ -94,9 +94,9 @@ def build(method, route, payload, query=None, form=None, json_body=None, headers
 
 
 class ProofTools:
-    def __init__(self, cases, files, folder, target=None, send=verifier):
+    def __init__(self, cases, files, folder, target=None, send=verifier, model=None):
         """cases maps each bug type this app can be tested for to its approved case ID."""
-        self.cases, self.files, self.folder, self.send = cases, files, Path(folder), send
+        self.cases, self.files, self.folder, self.send, self.model = cases, files, Path(folder), send, model
         self.path = self.folder / "findings.json"
         self.data = {"target": target or {}, "findings": [], "drafts": {}, "finals": 0}
         if self.path.exists():
@@ -124,6 +124,8 @@ class ProofTools:
                   "json_body": {"type": "object"}, "headers": {"type": "object"},
                   "status": {"type": "integer", "description": "The status the app answers with when it works, if not 200"}},
                  ("idea", "bug_type", "method", "route", "payload")),
+            Tool("read_logs", "Read the end of what the app printed during your last run_proof for this bug type. "
+                 "Useful when the app answers with an error.", self.read_logs, {"bug_type": kind}, ("bug_type",)),
             Tool("record_finding", "Save a finding. If its idea has a working draft, the verifier now tests the last "
                  "one and decides. Otherwise it is saved as a lead.", self.record_finding,
                  {"idea": idea, "bug_type": kind, "title": words, "entry_point": words,
@@ -157,12 +159,21 @@ class ProofTools:
             raise ToolError(f"no tries left ({reply.get('error')}); record what you have")
         if status != 200:
             return f"The request failed: {reply.get('error')}\n{str(reply.get('detail', ''))[:4000]}"
-        self.data["drafts"][idea] = [bug_type, frozen]
+        self.data["drafts"][idea] = [bug_type, frozen, bundle["script"], bundle["payload"]]
         self.save()
         seen = re.match(r"status (\d+)\n", reply["output"])
         note = f"The app answered {seen[1]}, not {expected}. Send status={seen[1]} next time, or the final check will fail.\n" \
             if seen and int(seen[1]) != expected else ""
         return f"{note}Try {reply.get('hypothesis_drafts')} of 15 for this idea, {reply.get('hunt_drafts')} of 40 in total.\n{reply['output']}"
+
+    def read_logs(self, bug_type):
+        if bug_type not in self.cases:
+            raise ToolError(f"this app is not set up to prove {bug_type}")
+        status, reply = self.send("/logs", {"case_id": self.cases[bug_type]})
+        if status != 200:
+            raise ToolError(f"no log right now ({reply.get('error')}); send a new run_proof first")
+        state = "" if reply["app_running"] else "The app has stopped.\n"
+        return state + ("[start cut]\n" if reply["truncated"] else "") + (reply["log"] or "The app printed nothing.")
 
     def _check_trace(self, trace):
         if not trace:
@@ -188,7 +199,7 @@ class ProofTools:
             raise ToolError("this finding is already reproduced; use a new idea name for a different bug")
         finding = {"id": idea, "type": bug_type, "title": title, "entry_point": entry_point, "attacker_needs": attacker_needs,
                    "impact": impact, "trace": trace, "confidence": confidence, "missing": missing, "fix": fix,
-                   "state": "LEAD", "reason": "NO_WORKING_DRAFT"}
+                   "model": self.model, "state": "LEAD", "reason": "NO_WORKING_DRAFT"}
         proof = self.data["drafts"].get(idea)
         if proof and proof[0] == bug_type:
             if self.data["finals"] >= MAX_FINALS:
@@ -202,7 +213,7 @@ class ProofTools:
                 verdict = reply.get("verdict") if status == 200 else None
                 finding["reason"] = str(reply.get("reason") or reply.get("error") or "VERIFIER_ERROR")
                 if verdict == "REPRODUCED":
-                    finding.update(state="REPRODUCED", proof_sha256=proof[1])
+                    finding.update(state="REPRODUCED", proof_sha256=proof[1], proof_script=proof[2], payload=proof[3])
         self.data["findings"] = [item for item in self.data["findings"] if item["id"] != idea] + [finding]
         self.save()
         if finding["state"] == "REPRODUCED":

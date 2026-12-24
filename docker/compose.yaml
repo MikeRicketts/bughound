@@ -36,6 +36,9 @@ services:
       ZAI_API_KEY: FAKE_ZAI_KEY_FOR_ISOLATION_ONLY
       OLLAMA_HOST: http://ollama:11434
       HTTPS_PROXY: http://egress:8080
+    volumes:
+      # Snapshots, transcripts and the cost record. It must outlive the container.
+      - hunts:/work
     networks:
       agent_egress:
         aliases: [agent]
@@ -89,6 +92,8 @@ services:
     volumes:
       - proof_store:/var/lib/bughunter/frozen
       - manager_auth:/run/bughunter-auth:ro
+      # Real apps' source, for checking citations. Only setup/build_app.py writes it.
+      - case_sources:/opt/bughunter/case-sources/real:ro
     networks:
       agent_verifier:
         aliases: [verifier]
@@ -305,6 +310,10 @@ volumes:
     name: bughunter_proof_store
   ollama_models:
     name: bughunter_ollama_models
+  case_sources:
+    name: bughunter_case_sources
+  hunts:
+    name: bughunter_hunts
 
 networks:
   agent_egress:

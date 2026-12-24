@@ -6,6 +6,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "setup"))
@@ -73,6 +74,26 @@ class BuildAppTest(unittest.TestCase):
             with self.assertRaises(b.BuildError):
                 b.image_for(case)
 
+    def test_source_is_shared_only_for_proof_cases_and_never_runs(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "source"
+            source.mkdir()
+            (source / "a.js").write_text("1\n")
+            calls = []
+            done = mock.Mock(returncode=0)
+            with mock.patch.object(b, "docker", side_effect=lambda *args, **options: calls.append(args) or done):
+                self.assertFalse(b.share_source({"source": source}, "real-a", "image"))
+                self.assertEqual(calls, [])
+                self.assertTrue(b.share_source({"source": source}, "real-a-proof", "image"))
+            command = calls[-1]
+            for part in ("none", "--read-only", "ALL", "--pull=never"):
+                self.assertIn(part, command)
+            self.assertEqual(command[-1], "real-a-proof")
+            self.assertEqual([path.name for path in Path(folder).iterdir()], ["source"])
+            done.returncode = 1
+            with mock.patch.object(b, "docker", return_value=done), self.assertRaisesRegex(b.BuildError, "start the project"):
+                b.share_source({"source": source}, "real-a-proof", "image")
+
     def test_plain_requirements_are_accepted(self):
         text = ("flask==3.0.0  # web\n\nuvicorn[standard]>=0.30,<1\nx~=1.0 ; python_version < '3.13'\n"
                 "y==2 \\\n    --hash=sha256:abc\n")
@@ -111,6 +132,33 @@ class BuildAppTest(unittest.TestCase):
         self.write("package.json", "{}")
         with self.assertRaises(b.BuildError):
             b.install_plan(self.config(install="npm"))
+
+    def test_linked_packages_are_installed_together(self):
+        self.write("package.json", "{}")
+        self.write("packages/one/package.json", '{"name": "one"}')
+        self.write("packages/one/.npmrc", "registry=https://evil.test")
+        config = self.config(install="npm", workspaces=["packages/one"], dev=True)
+        files, command, produced = b.install_plan(config)
+        self.assertEqual(set(files), {"app/package.json", "app/packages/one/package.json"})
+        self.assertEqual((command[:3], produced), (["npm", "install", "--ignore-scripts"], "app"))
+        self.assertIn("--include=dev", command)
+        self.write("package-lock.json", "{}")
+        self.assertEqual(b.install_plan(config)[1][1], "ci")
+        for bad in (["../out"], ["/etc"], ["packages/none"], []):
+            with self.assertRaises(b.BuildError, msg=str(bad)):
+                self.config(install="npm", workspaces=bad)
+        with self.assertRaises(b.BuildError):
+            self.config(install="yarn", workspaces=["packages/one"])
+
+    def test_a_link_between_packages_survives_and_the_source_wins(self):
+        (self.dir / "source").joinpath("package.json").write_text("mine")
+        packages = self.tar(("app/package.json", tarfile.REGTYPE, b"theirs"), ("app/node_modules/one", tarfile.SYMTYPE, "../packages/one"))
+        with b.Archive(self.dir / "out.tar") as archive:
+            archive.folder(self.dir / "source", "root/app")
+            archive.archive(packages, "root")
+        with tarfile.open(self.dir / "out.tar") as tar:
+            self.assertEqual(tar.extractfile("root/app/package.json").read(), b"mine")
+            self.assertEqual(tar.getmember("root/app/node_modules/one").linkname, "../packages/one")
 
     def test_code_never_runs_with_a_network(self):
         download = b.container_command("image", "bughunter_build_egress")

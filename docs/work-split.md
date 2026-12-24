@@ -12,8 +12,8 @@ task to get it past a safety check.
 
 - Everything in the repo, unless a safety check stops it. That now includes the proof and
   verdict code, `hunt.py`, `prove.py`, `prompts/` and the practice apps in `docker/cases/`.
-- Not tried yet, so not certain: proving the known bug in `real-a`, the deserialization
-  pair, escalation, and `challenge.py`.
+- Not tried yet, so not certain: the deserialization pair, escalation, and
+  `challenge.py`.
 
 ## The other agent
 
@@ -41,8 +41,8 @@ order replaces the milestone order in `BLUEPRINT-REPO.md` where they differ.
 | 2 | The simplest hunter that works: instructions, ranking, proof tools | Claude Code; first version written |
 | 3 | Review the proof-checking code from scratch | Done by Claude Code, which did not write it |
 | 3b | Let proofs express the requests real apps need (list below) | Claude Code, unless a safety check stops it |
-| 4 | Prove the known bug in `real-a` | Claude Code tries first |
-| 5 | Docker-group change, required before any app other than `real-a` is built | Claude Code prepares it; the operator runs it |
+| 4 | Prove the known bug in `real-a` | Claude Code; done |
+| 5 | Done: the operator kept `mr` in the Docker group, under the rules in `setup/README.md` | - |
 | 6 | Build the other four known-bug apps and all five fixed versions | Claude Code, once the operator approves the downloads |
 | 7 | Run the hunter on all five known bugs and score it | Claude Code runs it; the operator checks each finding |
 | 8 | One small real project that accepts security reports | Operator chooses and reports |
@@ -63,7 +63,7 @@ models. SQL injection moved up, because one of the five known bugs is that type.
 ### What proofs cannot express yet (step 3b)
 
 Found on 2026-12-24 by running ordinary requests through `validate_bundle`. Each one
-made a real bug end up as a `LEAD`. Tested outside containers only, so far.
+made a real bug end up as a `LEAD`.
 
 - [x] A value with slashes in the URL path. `{payload}` sends them encoded (`%2F`);
       `{payload_path}` keeps them, for routes that take a full address. `real-a` needs this.
@@ -105,7 +105,8 @@ with `[redacted]`, but only as plain or URL-encoded text, so treat the log as
 untrusted. It answers `CASE_NOT_ACTIVE` for any case but the current one and
 `FINAL_IN_PROGRESS` once a final proof has run. The manager cannot know that a final
 is about to start, so the verifier must refuse `read_logs` from the moment a final
-check begins. Still to do: the verifier request and the `read_logs` tool.
+check begins. The verifier passes this on as
+`/logs` and refuses while a proof runs; the hunter's tool is `read_logs`.
 
 `findings.json` is `{"target": {"repo", "commit", "versions"}, "findings": [...]}`.
 Each finding has the Section 3.4 fields, plus:
@@ -142,16 +143,18 @@ Each finding has the Section 3.4 fields, plus:
 - [x] `loop.py`: the general conversation loop, tested with a scripted model.
 - [x] Review the proof-checking code and fix what it found (step 3).
 - [x] First version of the hunter: `prompts/hunt.md`, `hunt.py` and `prove.py`. Tested with a
-      scripted model and a local stand-in for the verifier; not run on real containers or
-      with a real model yet.
-- [ ] Finish step 2: the `read_logs` tool, ranking, and `hunt` in `cli.py`.
+      scripted model and a local stand-in for the verifier. Its generated scripts also work
+      on real containers. Not run with a real model yet.
+- [x] Finish step 2: the `read_logs` tool and the `hunt` command (`setup/hunt.sh`).
+- [ ] Ranking the map with a cheap model. Small apps do not need it.
 - [x] Register the SQL injection practice pair and write its container test
       (`tests/25_sql_injection_proof.sh`).
-- [ ] Build the SQL injection pair and pass that test on real containers.
-- [x] Widen the proof format for real apps (step 3b), except logins and uploads. Not yet
-      run on real containers.
-- [ ] Put the hunter and its tools in the agent image.
-- [ ] The Docker-group change, before any app other than `real-a` is built.
+- [x] Build the SQL injection pair and pass that test on real containers.
+- [x] Widen the proof format for real apps (step 3b), except logins and uploads.
+- [x] Prove the known bug in `real-a` (step 4). The attack stays in the uncommitted `runs/`.
+- [x] Put the hunter and its tools in the agent image.
+- [ ] First hunt with a real model, on `real-a`. The operator loads the keys.
+- [x] Docker access for `mr`: kept, with new rules (operator decision, 2026-12-24).
 - [ ] Build the other four known-bug apps. Their names stay out of this repo.
 - [ ] Run and score the five known bugs.
 - [ ] After the gate only: model downloads for the local models; see `setup/README.md`.

@@ -145,19 +145,18 @@ This grants `mr` root-equivalent Docker daemon access. It is an operator
 exception, not a second container with Docker access. A new distro login is
 required. Do not use `chmod 666` on the Docker socket.
 
-The operator-approved `real-a` setup-only snapshot is the sole current exception
-to removing this Docker-group grant. It uses no new sudo rule or privilege helper.
-Before **any unfamiliar or additional repo** is built or run, solve the reviewed
-operator privilege path, remove this exception, and start a new distro login:
+The operator decided on 2026-12-24 to keep this grant when building other apps.
+Removing it would not limit tools that start the distro from Windows, which can open
+it as root, and every build, test and hunt would need a password. These rules apply
+instead:
 
-```bash
-sudo gpasswd --delete mr docker
-```
+- OpenCode and other AI tools inside the distro stay closed while real apps are used.
+- An app's code, install scripts and build steps never run outside a container.
+- Only the manager container may hold the Docker socket.
 
-Confirm that `id -nG` no longer lists `docker`. The harmless hello-world work and
-the single approved `real-a` snapshot are the only exceptions. Later real-target
-operations must use a separately reviewed privilege path; only the manager
-container may hold the Docker socket.
+The remaining risk is an AI tool with Docker access being tricked by text in an app's
+code. To remove the grant after all, run `sudo gpasswd --delete mr docker` and start a
+new distro login.
 
 ## Firewall root helper (installed and verified)
 
@@ -466,6 +465,30 @@ Never `export` the keys. They go only to the agent container, where anyone who c
 Docker as `mr` can read them. `start.sh` also returns to the fake keys, and the test
 suite refuses to run while real ones are loaded.
 
+## Running a hunt
+
+The operator loads the real keys first and removes them afterwards:
+
+```bash
+./setup/use-real-keys.sh
+./setup/hunt.sh runs/apps/NAME-hunt NAME runs/apps/NAME-hunt/hunt.json
+./setup/use-real-keys.sh off
+```
+
+`hunt.json` is written by a person and says what can be proved on this copy:
+
+```json
+{"cases": {"ssrf": "real-a-proof"}, "notes": "How the app is set up and what the test address is."}
+```
+
+Results go to `runs/hunts/NAME/`. A hunt stops at its spending cap, at a turn or time
+limit, or when the model repeats itself. Run the same command to continue one that
+stopped. `NOT FINISHED` never means "no bugs". Transcripts and costs are also kept in the
+`bughunter_hunts` volume, which `stop.sh` does not remove.
+
+Start each new hunt from freshly started containers, because the draft count belongs to one
+hunt. Never restart them to get more tries in the same hunt.
+
 ## Building a real app
 
 `setup/build_app.py` turns a snapshot into the image that the `real-a` case uses. It
@@ -496,10 +519,18 @@ You write `app.json`. It stays in the uncommitted `runs/` folder:
 | `dev` | `true` also installs development packages, which builds often need |
 | `directory` | The app's folder, if it is not the top one |
 | `install` | `npm`, `yarn` or `pip`. Found from the lockfile if left out. |
+| `workspaces` | For npm: the linked package folders the app needs. These may be installed without a lockfile, so versions can differ between builds. |
 | `requirements`, `packages` | For Python: another requirements file, or a list of packages |
 | `env` | Practice values only, never real keys |
 | `proof_files` | A folder of setup and check programs for a proof, copied to `/opt/bughunter` |
 | `smoke` | Normal requests that show the app works. Replaces `runs/real-a/smoke.json`. |
+
+**Proof cases.** A case such as `real-a-proof` in `docker/manager/cases.json` has a bug
+type, a harmless `control_payload`, and `control_status` if the app answers that request
+with another status. Set `"case"` in the config file to build for it. `proof_files` must
+contain `seed.py`; it may also hold the app's practice settings. The builder also puts the
+source in the `bughunter_case_sources` volume, which the verifier reads to check citations,
+so start the project's containers first.
 
 **Why it works in two steps.** Install scripts are the usual way a bad package
 attacks a build. The download step has internet but turns those scripts off and
