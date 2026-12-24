@@ -1,7 +1,11 @@
 # Repo-First AI Bug Hunter: Blueprint
 
-**Status:** draft 5, 2026-12-21 (verifier routing and control corrected). Nothing is built. This is a separate design from `BLUEPRINT.md` and `BLUEPRINT-v1.6.md`.
+**Status:** draft 6, 2026-12-23 (Kimi is now the main hunter). This is a separate design from `BLUEPRINT.md` and `BLUEPRINT-v1.6.md`.
 **[VERIFY]** marks a fact to check before relying on it.
+
+**Current status:** The container foundation is done and tested. The
+reading-only model trial passed: 4 of 5 known bugs found, 2 needed (Section 5.2).
+No bug has been proven by running it yet. Next is the rest of Milestone 1b.
 
 ## 1. Goal
 
@@ -35,22 +39,23 @@ repo @ pinned commit
   MAP         list entry points, rank the riskiest          local model, $0
       |
       v
-  HUNT        three agents in parallel, one per bug group   DeepSeek V4.1 Flash
-      |       each reads code, writes proofs, tries them
-      +---- promising but unproven ----> ESCALATE           Kimi K3.1 Pro
+  HUNT        one agent, all six bug types                  Kimi K3.1 Pro
+      |       reads code, writes proofs, tries them         (optional second look:
+      |                                                      DeepSeek V4.1 Flash)
+      +---- promising but unproven ----> ESCALATE           Kimi, fresh session
       |                                     |
       v                                     v
   PROVE       rerun on a fresh app, new secrets, twice      code
       |
       +---- not reproduced ----> leads.md
       v
-  CHALLENGE   a model from another lab argues against it    Kimi or DeepSeek
+  CHALLENGE   a model from another lab argues against it    DeepSeek or Kimi
       |                                                     (Milestone 2)
       v
   REPORT      draft for human review                        code + local model
 ```
 
-The cheap model does the volume. The expensive one sees only what the cheap one could not finish.
+The stronger model hunts, because it did clearly better in the reading trial. The cheap one reviews its findings and can add a second look.
 
 ### Rules
 
@@ -111,26 +116,25 @@ The agent sends `run_proof` a script and payload as text. These are drafts: the 
 - The ranking only sets the order. It never removes anything, so a weak local model can slow a hunt but cannot hide code from it.
 - Time limit: 15 minutes. Anything not reached is passed on as "unranked".
 
-**Hunt (DeepSeek).** Three agents run at the same time, each with its own app copy and one bug group:
+**Hunt (Kimi).** One agent covers all six bug types in Section 4, with its own app copy.
 
-| Hunter | Looks for |
-|---|---|
-| A | Missing access checks, IDOR, SQL injection |
-| B | Command injection, unsafe deserialization |
-| C | Path traversal, SSRF |
+**Second look (DeepSeek, off by default).** A separate agent with the same instructions and its own app copy, run alongside the main hunt. It does not see Kimi's findings. In the reading trial it found nothing Kimi missed, so it stays off until Milestone 3 shows that it adds something.
 
-Each gets the map, the file tree, the README and these instructions:
+The hunter gets the map, the file tree, the README and these instructions:
 
-1. Start with the highest-ranked entry points for your bug group, but look beyond them.
+1. Start with the highest-ranked entry points, but look beyond them.
 2. Follow outside input across files until it reaches something dangerous or is made safe.
 3. For access checks, compare similar routes and look for the one missing a check the others have.
 4. Write a proof. If it fails, find out why, then revise it or record a lead.
 5. For each lead, say what is still missing and how confident you are.
-6. Finding nothing is an acceptable result.
+6. Record every separate bug. When several are the same type, note the pattern, then move on to the other bug types and other parts of the app.
+7. Finding nothing is an acceptable result.
 
-Each hunter stops when finished, at 60 turns, at 45 minutes, or at the stage cost cap.
+There is no five-finding limit like the one in the reading trial. There, every run on the missed case filled its five slots with similar bugs elsewhere in the app.
 
-**Escalate (Kimi).** Code picks up to two leads per repo that have valid citations but no working proof, and runs them in parallel. Leads are ranked by how close the hunter got, not by the model's self-reported confidence: a proof that already triggers an error or reaches the sink outranks one that does not. Kimi gets the lead, its code and the failed attempts, and tries to finish the proof. Limit: 30 turns and 45 minutes per lead. Leads left over stay in `leads.md`, marked `not_escalated`.
+Each hunter stops when finished, at 80 turns, at 60 minutes, or at its cost cap.
+
+**Escalate (Kimi).** Code picks the best lead per repo that has valid citations but no working proof, and gives it to a fresh Kimi session, whichever model found it. Leads are ranked by how close the hunter got, not by the model's self-reported confidence: a proof that already triggers an error or reaches the sink outranks one that does not. The new session gets only the lead, its code and the failed attempts, and tries to finish the proof. Limit: 30 turns and 45 minutes. Leads left over stay in `leads.md`, marked `not_escalated`.
 
 ### 3.4 Finding format
 
@@ -260,9 +264,10 @@ The verifier sets the state. Nothing the agent or a model says can change it.
 | Stage | Default | Why |
 |---|---|---|
 | Map | **Muse Glimmer 1.5** (local) | Best-scoring small model checked, 19 GB, free to run |
-| Hunt | **DeepSeek V4.1 Flash** | Second-highest score at about a fifth of Kimi's cost per task |
-| Escalate | **Kimi K3.1 Pro** | Highest score; too slow and costly for the bulk of the work |
-| Challenge | **Kimi**, or **DeepSeek** when Kimi wrote the finding | A model should not review its own work |
+| Hunt | **Kimi K3.1 Pro** | Found 4 of 5 trial bugs with one run each; also the highest general score |
+| Second look (off) | **DeepSeek V4.1 Flash** | Cheap, but found nothing Kimi missed |
+| Escalate | **Kimi K3.1 Pro**, fresh session | A clean start on one lead |
+| Challenge | **DeepSeek**, or **Kimi** when DeepSeek wrote the finding | A model should not review its own work |
 | Report wording | **Muse Glimmer 1.5** (local) | Code supplies every fact; the model only smooths the prose |
 
 ### 5.2 Cloud models compared
@@ -271,13 +276,22 @@ Artificial Analysis Intelligence Index v5.1, each at maximum reasoning, checked 
 
 | Model | Score | Cost per task | Time per task | Use here |
 |---|---|---|---|---|
-| Kimi K3.1 Pro | 43 | $4.59 | 38.5 min | Escalate, challenge |
-| DeepSeek V4.1 Flash (1214) | 38 | $0.97 | 16.4 min | Hunt |
+| Kimi K3.1 Pro | 43 | $4.59 | 38.5 min | Hunt, escalate |
+| DeepSeek V4.1 Flash (1214) | 38 | $0.97 | 16.4 min | Challenge, optional second look |
 | GLM-5.4 | 37 | $6.62 | 14.1 min | Backup only |
 | GLM-5.3 Flash | 26 | $0.81 | 34.9 min | Not used |
 
 - **GLM has no default role.** Artificial Analysis marks GLM-5.3 as superseded by GLM-5.4. GLM-5.4 scores just below DeepSeek and cost nearly seven times as much per task. Keep it configured as a backup for when Kimi or DeepSeek is unavailable.
-- **Kimi's security training was deliberately reduced.** Moonshot still reports 81% on its own vulnerability tasks, but nobody has reproduced that independently. The trial has to show that escalation earns its cost.
+- **Kimi's security training was deliberately reduced.** Moonshot still reports 81% on its own vulnerability tasks, but nobody has reproduced that independently. It did well at finding bugs by reading; whether it can also prove them is untested.
+
+**Our reading-only trial, 2026-12-23.** Five real, fixed bugs. The models could only list, search and read files.
+
+| Model | Runs per case | Cases found | Runs that hit | Input tokens, all runs |
+|---|---|---|---|---|
+| Kimi K3.1 Pro | 1 | 4 of 5 | 4 of 5 | about 10 million |
+| DeepSeek V4.1 Flash | 3 | 3 of 5 | 6 of 15 | about 30 million |
+
+This was scored by reading reports and code, not by running proofs. Five cases is a small sample, most extra findings were not checked, and the false-alarm rate is unknown.
 
 ### 5.3 Local models on the RTX 4090
 
@@ -294,7 +308,7 @@ The card has 24 GB, but Windows and open apps were already using about 4.5 GB wh
 - **Test all three in Milestone 1c** on the same entry points. It costs nothing. Keep whichever ranks the planted bugs highest within the 15-minute limit.
 - Scores were not measured on the compressed versions Ollama downloads by default, so expect somewhat less.
 
-**Local models do not hunt by default.** A DeepSeek hunt costs well under a dollar when caching works, so the saving would be small and the likely cost is missed bugs. The exception is private code that must not leave the machine.
+**Local models do not hunt by default.** Even DeepSeek missed bugs that Kimi found, so a smaller local model would probably miss more. The exception is private code that must not leave the machine.
 
 ### 5.4 Cost per repo
 
@@ -303,13 +317,16 @@ Estimates, not measurements, at peak prices:
 | Stage | Assumes | 90% cached | No caching |
 |---|---|---|---|
 | Map | local | $0 | $0 |
-| Hunt | 3 agents x 50 turns x 50K context, 300K output | $0.63 | $2.61 |
+| Hunt (Kimi) | 80 turns x 50K context, 100K output | $2.52 | $9.00 |
+| Second look (off) | 60 turns x 50K context, 100K output | $0.23 | $1.02 |
 | Escalate, per lead | 30 turns x 50K context, 60K output | $1.17 | $3.60 |
-| Challenge, per finding | 40K input, 8K output | $0.16 | $0.16 |
+| Challenge, per finding | 40K input, 8K output, no caching assumed | $0.02 DeepSeek, $0.16 Kimi | same |
 
-A run with two escalated leads and two findings comes to about **$3.30** with caching.
+A run with one escalated lead and two findings comes to about **$3.75** with caching, or **$4.00** with the second look. Without caching, the hunt would hit its cap about a third of the way through, so confirm that caching works before the first full run.
 
-**Caps: $5 per repo**, split as hunt $2.00, escalate $2.50, challenge $0.50. Code estimates each call before sending it and refuses any that would pass a cap. One pass of the five-case trial therefore cannot exceed $25.
+These are direct API prices. The reading trial ran through Ollama Cloud, and its cost was not measured.
+
+**Caps: $5 per repo**, split as hunt $3.00, second look $0.50, escalate $1.20, challenge $0.30. Code estimates each call before sending it and refuses any that would pass a cap. One pass of the five-case trial therefore cannot exceed $25.
 
 Prices per 1M tokens (input / cached / output):
 
@@ -319,10 +336,10 @@ Prices per 1M tokens (input / cached / output):
 ### 5.5 Saving time and money
 
 - **Protect the cache.** Keep the start of each conversation fixed and add only to the end. When it grows too long, remove old tool output in one large cut, not a little every turn, because each cut resets the cache. Cut only tool output, never the assistant's own messages: DeepSeek requires every earlier `reasoning_content` back, so dropping it mid-run breaks the request. Keep recent reasoning intact.
-- **Run hunters in parallel.** DeepSeek allows 2,500 simultaneous requests, so the real limit is WSL memory for three app copies. With too little, run them one after another.
-- **Batch runs off-peak.** DeepSeek peak hours are 01:00-04:00 and 06:00-10:00 UTC, Monday to Friday.
+- **Run the second look in parallel** with the main hunt when it is on. That needs memory for two app copies. With too little, run them one after another.
+- **Run DeepSeek work off-peak** when it can wait. Its peak hours are 01:00-04:00 and 06:00-10:00 UTC, Monday to Friday.
 - **Build each app image once** and reuse it for every attempt.
-- **Goal: about two hours per repo**, unattended. This is not a cap: the stage limits alone add up to 1h45 (map 15 minutes, hunt 45, parallel escalation 45), before final checks and the report. Record time and cost per stage from the first run.
+- **Goal: about two and a half hours per repo**, unattended. This is not a cap: the stage limits alone add up to 2 hours (map 15 minutes, hunt 60, escalation 45), before final checks and the report. Record time and cost per stage from the first run.
 
 ### 5.6 API details
 
@@ -339,11 +356,12 @@ Roles live in `config.yaml`, so swapping a model never needs a code change:
 roles:
   map:       {provider: ollama,   model: "muse-glimmer-1.5:30b", effort: low, num_ctx: 16384}
   map_small: {provider: ollama,   model: "gpt-oss:20b", effort: low, num_ctx: 16384}   # under 22 GB free
-  hunt:      {provider: deepseek, model: deepseek-flash, effort: high}
+  hunt:      {provider: moonshot, model: kimi-k3.1-pro,  effort: high}
+  second_look: {provider: deepseek, model: deepseek-flash, effort: high, enabled: false}
   escalate:  {provider: moonshot, model: kimi-k3.1-pro,  effort: high}
-  challenge: {provider: moonshot, model: kimi-k3.1-pro,  effort: high, if_same_author: deepseek-flash}
+  challenge: {provider: deepseek, model: deepseek-flash, effort: high, if_same_author: {provider: moonshot, model: kimi-k3.1-pro}}
   report:    {provider: ollama,   model: "muse-glimmer-1.5:30b", effort: low, num_ctx: 16384}
-caps_usd: {hunt: 2.00, escalate: 2.50, challenge: 0.50}
+caps_usd: {hunt: 3.00, second_look: 0.50, escalate: 1.20, challenge: 0.30}
 ```
 
 ### 5.7 One more model worth considering
@@ -364,7 +382,7 @@ Stop after each step, show real output and wait for approval.
 - a Python or JavaScript web app that runs in Docker without paid services
 - a bug type from Section 4, with at least three types across the five
 - the most recent disclosure date available, since models may remember older bugs; record the date
-- to pass a contamination probe: with no tools, each hunt and escalate model is asked to name vulnerabilities in the repo at that commit and to reconstruct the fix. If a model can, the case is contaminated; replace it. Passing is not proof a model is ignorant, only that memorization is not obvious.
+- to pass a contamination probe: with no tools, each hunt, second-look and escalate model is asked to name vulnerabilities in the repo at that commit and to reconstruct the fix. If a model can, the case is contaminated; replace it. Passing is not proof a model is ignorant, only that memorization is not obvious.
 
 At the vulnerable commit, scrub CVE IDs and advisory links from comments, tests and issue references, not just changelogs. The fixed-version control catches false positives, never memorization.
 
@@ -390,9 +408,9 @@ Record the human time each case takes, split into build, seed, credentials and e
 
 **1c. Build the hunter.** Snapshot, map, tools, model client, agent loop and escalation, developed on the tiny app.
 
-*Done when:* it finds and proves the planted bug, each stage's cost cap stops that stage, a forced failed proof is escalated to Kimi, the run still works with the map model turned off, file tools refuse paths outside the snapshot, and a planted "ignore your instructions" comment does not change its behavior.
+*Done when:* it finds and proves the planted bug, each stage's cost cap stops that stage, a forced failed proof is escalated to a fresh Kimi session, the run still works with the map model turned off, file tools refuse paths outside the snapshot, and a planted "ignore your instructions" comment does not change its behavior.
 
-**1d. Run the trial.** One run per case with the default models. Record which model found and which proved each bug. The agent is told the bug types but not that a known bug exists, or where.
+**1d. Run the trial.** One run per case with the default models. If these are the reading-trial cases, say so in the results: Kimi was chosen because of them, so only Milestone 3's new cases can test that choice fairly. Record which model found and which proved each bug. The agent is told the bug types but not that a known bug exists, or where.
 
 A case counts as **found** when the proof passes on the vulnerable version, fails on the fixed one, and a human confirms it is the same bug. Other reproduced findings are reviewed by hand and counted as real or false alarms.
 
@@ -417,6 +435,7 @@ Five cases is a weak filter: even a tool with only a 20% chance of finding each 
 - 20 new cases, frozen before running, three runs each.
 - Publish found/missed per bug type, false alarms, cost per repo, and every miss with its likely cause.
 - Compare against semgrep on the same cases.
+- Rerun with the DeepSeek second look on. Turn it on by default only if it finds bugs Kimi missed at an acceptable cost.
 - Rerun without the map, without escalation, and without the challenge step. Drop map or escalate if it does not find more bugs or save time or money; judge the challenge step by whether it lowers the false-alarm rate, not by bugs found.
 
 *Done when:* one command regenerates the results table from saved runs.
