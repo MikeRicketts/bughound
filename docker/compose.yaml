@@ -152,13 +152,30 @@ services:
     container_name: bughunter-hello-world-a-probe
     dns: [127.0.0.1]
     extra_hosts:
-      - app:172.31.10.2
+      - app:172.31.12.2
     volumes:
       - proof_store:/var/lib/bughunter/frozen:ro
     networks:
-      target_a_app:
+      target_a_probe:
         aliases: [probe]
-        ipv4_address: 172.31.10.3
+        ipv4_address: 172.31.12.3
+
+  witness:
+    <<: *target-defaults
+    runtime: runsc
+    build:
+      context: ..
+      dockerfile: docker/witness/Dockerfile
+    image: bughunter/witness:${PROJECT_IMAGE_VERSION}
+    container_name: bughunter-hello-world-a-witness
+    dns: [127.0.0.1]
+    networks:
+      target_a_app:
+        aliases: [witness]
+        ipv4_address: 172.31.10.4
+      target_a_probe:
+        aliases: [app]
+        ipv4_address: 172.31.12.2
 
   canary:
     <<: *target-defaults
@@ -173,6 +190,62 @@ services:
       target_a_canary:
         aliases: [canary]
         ipv4_address: 172.31.11.3
+
+  path-traversal-a-vulnerable-app:
+    profiles: [proof-cases]
+    build:
+      context: ..
+      dockerfile: docker/cases/path-traversal/vulnerable/Dockerfile
+    image: bughunter/path-traversal-a-vulnerable:1.0.0
+
+  path-traversal-a-fixed-app:
+    profiles: [proof-cases]
+    build:
+      context: ..
+      dockerfile: docker/cases/path-traversal/fixed/Dockerfile
+    image: bughunter/path-traversal-a-fixed:1.0.0
+
+  idor-a-vulnerable-app:
+    profiles: [proof-cases]
+    build:
+      context: ..
+      dockerfile: docker/cases/idor/vulnerable/Dockerfile
+    image: bughunter/idor-a-vulnerable:1.0.0
+
+  idor-a-fixed-app:
+    profiles: [proof-cases]
+    build:
+      context: ..
+      dockerfile: docker/cases/idor/fixed/Dockerfile
+    image: bughunter/idor-a-fixed:1.0.0
+
+  ssrf-a-vulnerable-app:
+    profiles: [proof-cases]
+    build:
+      context: ..
+      dockerfile: docker/cases/ssrf/vulnerable/Dockerfile
+    image: bughunter/ssrf-a-vulnerable:1.0.0
+
+  ssrf-a-fixed-app:
+    profiles: [proof-cases]
+    build:
+      context: ..
+      dockerfile: docker/cases/ssrf/fixed/Dockerfile
+    image: bughunter/ssrf-a-fixed:1.0.0
+
+  command-injection-a-vulnerable-app:
+    profiles: [proof-cases]
+    build:
+      context: ..
+      dockerfile: docker/cases/command/vulnerable/Dockerfile
+    image: bughunter/command-injection-a-vulnerable:1.0.0
+
+  command-injection-a-fixed-app:
+    profiles: [proof-cases]
+    build:
+      context: ..
+      dockerfile: docker/cases/command/fixed/Dockerfile
+    image: bughunter/command-injection-a-fixed:1.0.0
 
   fetch:
     <<: *python-defaults
@@ -274,3 +347,11 @@ networks:
       config:
         - subnet: 172.31.11.0/24
           gateway: 172.31.11.1
+  target_a_probe:
+    name: bughunter_target_a_probe
+    internal: true
+    enable_ipv6: false
+    ipam:
+      config:
+        - subnet: 172.31.12.0/24
+          gateway: 172.31.12.1

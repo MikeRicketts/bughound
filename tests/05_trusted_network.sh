@@ -65,14 +65,15 @@ for ip in "${AGENT_IPS[@]}"; do
 done
 
 for name in bughunter-agent bughunter-egress bughunter-hello-world-a-app \
-  bughunter-hello-world-a-probe bughunter-hello-world-a-canary bughunter-fetch bughunter-builder; do
+  bughunter-hello-world-a-probe bughunter-hello-world-a-witness \
+  bughunter-hello-world-a-canary bughunter-fetch bughunter-builder; do
   for ip in "${MANAGER_IPS[@]}"; do
     diag_blocked_with_control "$name cannot reach manager $ip:8080" \
       "$name" bughunter-test-internal-control tcp "$ip" 8080
   done
 done
 for name in bughunter-egress bughunter-hello-world-a-app bughunter-hello-world-a-probe \
-  bughunter-hello-world-a-canary bughunter-fetch bughunter-builder; do
+  bughunter-hello-world-a-witness bughunter-hello-world-a-canary bughunter-fetch bughunter-builder; do
   for ip in "${OLLAMA_IPS[@]}"; do
     diag_blocked_with_control "$name cannot reach ollama $ip:11434" \
       "$name" bughunter-test-internal-control tcp "$ip" 11434

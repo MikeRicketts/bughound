@@ -20,10 +20,12 @@ GATEWAY_VALUES=()
 ALL_CONTAINERS=(
   bughunter-agent bughunter-egress bughunter-manager bughunter-verifier
   bughunter-ollama bughunter-hello-world-a-app bughunter-hello-world-a-probe
-  bughunter-hello-world-a-canary bughunter-fetch bughunter-builder
+  bughunter-hello-world-a-witness bughunter-hello-world-a-canary
+  bughunter-fetch bughunter-builder
 )
 TARGET_CONTAINERS=(
-  bughunter-hello-world-a-app bughunter-hello-world-a-probe bughunter-hello-world-a-canary
+  bughunter-hello-world-a-app bughunter-hello-world-a-probe
+  bughunter-hello-world-a-witness bughunter-hello-world-a-canary
 )
 
 printf 'TEST %s\n' "$TEST_NAME"
@@ -348,6 +350,7 @@ control_ip_for() {
   case "$1" in
     bughunter_target_a_app) printf '172.31.10.250\n' ;;
     bughunter_target_a_canary) printf '172.31.11.250\n' ;;
+    bughunter_target_a_probe) printf '172.31.12.250\n' ;;
     bughunter_build_egress) printf '172.31.5.250\n' ;;
   esac
 }

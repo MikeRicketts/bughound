@@ -1,29 +1,120 @@
 {
   "approved_case": "hello-world-a",
+  "cases": {
+    "hello-world-a": {
+      "slot": "a",
+      "bug_type": "none",
+      "app_image": "bughunter/app:1.0.0",
+      "proof_timeout_seconds": 2,
+      "control_payload": "",
+      "seed_program": null,
+      "source": null
+    },
+    "path-traversal-a-vulnerable": {
+      "slot": "a",
+      "bug_type": "path_traversal",
+      "app_image": "bughunter/path-traversal-a-vulnerable:1.0.0",
+      "proof_timeout_seconds": 60,
+      "control_payload": "hello.txt",
+      "seed_program": "/opt/bughunter/seed.py",
+      "source": "path-traversal/vulnerable"
+    },
+    "path-traversal-a-fixed": {
+      "slot": "a",
+      "bug_type": "path_traversal",
+      "app_image": "bughunter/path-traversal-a-fixed:1.0.0",
+      "proof_timeout_seconds": 60,
+      "control_payload": "hello.txt",
+      "seed_program": "/opt/bughunter/seed.py",
+      "source": "path-traversal/fixed"
+    },
+    "idor-a-vulnerable": {
+      "slot": "a",
+      "bug_type": "idor",
+      "app_image": "bughunter/idor-a-vulnerable:1.0.0",
+      "proof_timeout_seconds": 60,
+      "control_payload": "attacker",
+      "seed_program": "/opt/bughunter/seed.py",
+      "source": "idor/vulnerable"
+    },
+    "idor-a-fixed": {
+      "slot": "a",
+      "bug_type": "idor",
+      "app_image": "bughunter/idor-a-fixed:1.0.0",
+      "proof_timeout_seconds": 60,
+      "control_payload": "attacker",
+      "seed_program": "/opt/bughunter/seed.py",
+      "source": "idor/fixed"
+    },
+    "ssrf-a-vulnerable": {
+      "slot": "a",
+      "bug_type": "ssrf",
+      "app_image": "bughunter/ssrf-a-vulnerable:1.0.0",
+      "proof_timeout_seconds": 60,
+      "control_payload": "http://127.0.0.1:8080/health?token={nonce}",
+      "seed_program": "/opt/bughunter/seed.py",
+      "source": "ssrf/vulnerable"
+    },
+    "ssrf-a-fixed": {
+      "slot": "a",
+      "bug_type": "ssrf",
+      "app_image": "bughunter/ssrf-a-fixed:1.0.0",
+      "proof_timeout_seconds": 60,
+      "control_payload": "http://127.0.0.1:8080/health?token={nonce}",
+      "seed_program": "/opt/bughunter/seed.py",
+      "source": "ssrf/fixed"
+    },
+    "command-injection-a-vulnerable": {
+      "slot": "a",
+      "bug_type": "command_injection",
+      "app_image": "bughunter/command-injection-a-vulnerable:1.0.0",
+      "proof_timeout_seconds": 60,
+      "control_payload": "hello-{nonce}",
+      "seed_program": "/opt/bughunter/seed.py",
+      "check_program": "/opt/bughunter/check.py",
+      "source": "command/vulnerable"
+    },
+    "command-injection-a-fixed": {
+      "slot": "a",
+      "bug_type": "command_injection",
+      "app_image": "bughunter/command-injection-a-fixed:1.0.0",
+      "proof_timeout_seconds": 60,
+      "control_payload": "hello-{nonce}",
+      "seed_program": "/opt/bughunter/seed.py",
+      "check_program": "/opt/bughunter/check.py",
+      "source": "command/fixed"
+    }
+  },
   "slots": {
     "a": {
       "enabled": true,
       "app_name": "bughunter-hello-world-a-app",
       "probe_name": "bughunter-hello-world-a-probe",
+      "witness_name": "bughunter-hello-world-a-witness",
       "canary_name": "bughunter-hello-world-a-canary",
       "app_subnet": "172.31.10.0/24",
-      "canary_subnet": "172.31.11.0/24"
+      "canary_subnet": "172.31.11.0/24",
+      "probe_subnet": "172.31.12.0/24"
     },
     "b": {
       "enabled": false,
       "app_name": "bughunter-hello-world-b-app",
       "probe_name": "bughunter-hello-world-b-probe",
+      "witness_name": "bughunter-hello-world-b-witness",
       "canary_name": "bughunter-hello-world-b-canary",
       "app_subnet": "172.31.20.0/24",
-      "canary_subnet": "172.31.21.0/24"
+      "canary_subnet": "172.31.21.0/24",
+      "probe_subnet": "172.31.22.0/24"
     },
     "c": {
       "enabled": false,
       "app_name": "bughunter-hello-world-c-app",
       "probe_name": "bughunter-hello-world-c-probe",
+      "witness_name": "bughunter-hello-world-c-witness",
       "canary_name": "bughunter-hello-world-c-canary",
       "app_subnet": "172.31.30.0/24",
-      "canary_subnet": "172.31.31.0/24"
+      "canary_subnet": "172.31.31.0/24",
+      "probe_subnet": "172.31.32.0/24"
     }
   }
 }

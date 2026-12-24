@@ -1,0 +1,1 @@
+print("BUDGET_DRAFT_OK")

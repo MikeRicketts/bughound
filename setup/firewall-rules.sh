@@ -38,11 +38,20 @@ done
 
 # Intended target flows plus fixed, test-only control addresses. Target IPs are
 # static and NET_ADMIN is dropped, so a target cannot assume a control address.
+# All four proof pairs share this path: probe -> witness -> app -> canary.
 "${IPT[@]}" -A BUGHUNTER-FORWARD -s 172.31.11.2/32 -d 172.31.11.3/32 -p tcp --dport 8080 -j ACCEPT
-"${IPT[@]}" -A BUGHUNTER-FORWARD -s 172.31.10.3/32 -d 172.31.10.2/32 -p tcp --dport 8080 -j ACCEPT
+"${IPT[@]}" -A BUGHUNTER-FORWARD -s 172.31.12.3/32 -d 172.31.12.2/32 -p tcp --dport 8080 -j ACCEPT
+"${IPT[@]}" -A BUGHUNTER-FORWARD -s 172.31.10.4/32 -d 172.31.10.2/32 -p tcp --dport 8080 -j ACCEPT
 "${IPT[@]}" -A BUGHUNTER-FORWARD -s 172.31.10.250/32 -d 172.31.10.0/24 -j ACCEPT
 "${IPT[@]}" -A BUGHUNTER-FORWARD -s 172.31.11.250/32 -d 172.31.11.0/24 -j ACCEPT
-"${IPT[@]}" -A BUGHUNTER-FORWARD -s 172.31.10.2/32 -d 172.31.10.3/32 -j REJECT
+"${IPT[@]}" -A BUGHUNTER-FORWARD -s 172.31.12.250/32 -d 172.31.12.0/24 -j ACCEPT
+# The app may initiate only to its canary. The witness may initiate only to the
+# app's fixed web port; the probe may initiate only to the witness web port.
+"${IPT[@]}" -A BUGHUNTER-FORWARD -s 172.31.10.2/32 -d 172.31.10.4/32 -j REJECT
+"${IPT[@]}" -A BUGHUNTER-FORWARD -s 172.31.10.2/32 -d 172.31.12.0/24 -j REJECT
+"${IPT[@]}" -A BUGHUNTER-FORWARD -s 172.31.10.4/32 -m conntrack --ctstate NEW -j REJECT
+"${IPT[@]}" -A BUGHUNTER-FORWARD -s 172.31.12.2/32 -m conntrack --ctstate NEW -j REJECT
+"${IPT[@]}" -A BUGHUNTER-FORWARD -s 172.31.12.3/32 -m conntrack --ctstate NEW -j REJECT
 "${IPT[@]}" -A BUGHUNTER-FORWARD -s 172.31.11.3/32 -m conntrack --ctstate NEW -j REJECT
 
 # Each trusted point-to-point network and the fetch/builder test network may
@@ -60,6 +69,7 @@ blocked_destinations=(
 project_subnets=(
   172.31.1.0/24 172.31.2.0/24 172.31.3.0/24 172.31.4.0/24
   172.31.5.0/24 172.31.6.0/24 172.31.7.0/24 172.31.10.0/24 172.31.11.0/24
+  172.31.12.0/24
 )
 for source in "${project_subnets[@]}"; do
   for destination in "${blocked_destinations[@]}"; do
@@ -85,7 +95,7 @@ done
 # not owned by this distro. Explicit destinations provide host-input counters.
 mapfile -t local_ips < <(ip -4 -o addr show | awk '{sub(/\/.*/, "", $4); print $4}' | sort -u)
 local_destinations=("${local_ips[@]}")
-for third in 1 2 3 4 5 6 7 10 11; do
+for third in 1 2 3 4 5 6 7 10 11 12; do
   local_destinations+=("172.31.$third.1")
 done
 declare -A seen_destination=()

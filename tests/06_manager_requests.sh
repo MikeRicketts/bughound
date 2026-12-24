@@ -4,7 +4,8 @@ source "$(dirname "$0")/lib.sh"
 
 require_files docker/compose.yaml docker/manager/cases.json hunter/manager.py hunter/sandbox.py || finish
 require_running bughunter-manager bughunter-verifier bughunter-agent \
-  bughunter-hello-world-a-app bughunter-hello-world-a-probe bughunter-hello-world-a-canary || finish
+  bughunter-hello-world-a-app bughunter-hello-world-a-probe \
+  bughunter-hello-world-a-witness bughunter-hello-world-a-canary || finish
 
 SANDBOX=/opt/bughunter/hunter/sandbox.py
 APP=bughunter-hello-world-a-app
@@ -109,8 +110,22 @@ expect_manager_accept "verifier start is accepted" '{"action":"start","case_id":
 expect_success "start creates a reachable fresh app" wait_for_app
 expect_manager_accept "verifier reset is accepted" '{"action":"reset","case_id":"hello-world-a"}'
 expect_success "reset creates a reachable fresh app" wait_for_app
+expect_success "approved witness path accepts a marked query" \
+  diag "$PROBE" http app 8080 '/?object=CONTROLLED_WITNESS_VALUE'
 expect_output_contains "check returns raw app facts without a verdict" '"app_running":true' \
   manager_request '{"action":"check","case_id":"hello-world-a"}'
+expect_output_contains "check returns witness requests as a JSON list" '"witness_requests":[{' \
+  manager_request '{"action":"check","case_id":"hello-world-a"}'
+expect_output_contains "witness records response status" '"response_status":200' \
+  manager_request '{"action":"check","case_id":"hello-world-a"}'
+capture manager_request '{"action":"check","case_id":"hello-world-a"}' || true
+if [[ "$COMMAND_OUTPUT" != *"hello world"* && "$COMMAND_OUTPUT" != *'"response_body'* && \
+  "$COMMAND_OUTPUT" != *"CONTROLLED_WITNESS_VALUE"* && "$COMMAND_OUTPUT" == *'"name":"object"'* && \
+  "$COMMAND_OUTPUT" == *'"value_sha256"'* ]]; then
+  pass "witness facts contain no response bodies or raw query values"
+else
+  fail "witness facts contain no response bodies or raw query values"
+fi
 
 # run_proof's accepted path is exercised end-to-end by 07_verifier_boundary.sh.
 printf 'INFO: run_proof accepted path is exercised by 07_verifier_boundary.sh.\n'

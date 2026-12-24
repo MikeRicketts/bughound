@@ -17,7 +17,7 @@ trap cleanup_egress_fixtures EXIT
 cleanup_egress_fixtures
 start_host_fixture || finish
 start_internal_control bughunter_verifier_manager bughunter_target_a_app \
-  bughunter_target_a_canary bughunter_build_egress || finish
+  bughunter_target_a_canary bughunter_target_a_probe bughunter_build_egress || finish
 
 for host in api.deepseek.com api.moonshot.ai api.z.ai; do
   diag_success "agent reaches listed $host:443 through egress (no API key)" \

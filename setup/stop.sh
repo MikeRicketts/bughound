@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-for name in bughunter-hello-world-a-app bughunter-hello-world-a-probe bughunter-hello-world-a-canary; do
+for name in bughunter-hello-world-a-app bughunter-hello-world-a-probe \
+  bughunter-hello-world-a-witness bughunter-hello-world-a-canary; do
   docker rm -f "$name" >/dev/null 2>&1 || true
 done
 # Keep downloaded models; only auth/proof state is disposable.

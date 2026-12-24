@@ -2,21 +2,26 @@
 
 ## Scope and current state
 
-This is only the narrowed Milestone 1b container foundation for our harmless
-`hello-world` app. It does not include a hunter, model calls, real target apps,
-vulnerability checks, fixed-version exploits, or later-milestone modules.
+This is the narrowed Milestone 1b container foundation for our harmless
+`hello-world` app and owned path-traversal, IDOR, SSRF, and command-injection
+pairs, including fail-closed proof verdicts and persistent draft limits. It does
+not include a hunter, model calls, third-party target apps, SQL-injection or
+deserialization pairs, report files, automatic fixed-version scoring, or
+later-milestone modules.
 
 Installed and tested on this machine: Docker Engine `29.10.2`, Compose `5.8.1`,
 NVIDIA Container Toolkit `1.20.3`, the root-owned firewall/helper, and gVisor
-`runsc=20261223.0`. App, probe, and canary run under `runsc`; Ollama alone sees
-the RTX 4090 and publishes no host port. No model is downloaded. The existing
-distro Ollama/OpenCode installations are not project dependencies.
+`runsc=20261223.0`. App, probe, witness, and canary run under `runsc`; Ollama
+alone sees the RTX 4090 and publishes no host port. No model is downloaded. The
+existing distro Ollama/OpenCode installations are not project dependencies.
 
-Latest full result: **13 test files passed, 0 failed, 0 not run**, with no `FAIL`
-or `NOT PROVEN`. The log is `runs/isolation/20261223T235552Z.log` (logs stay out
-of git). The same run followed a no-cache rebuild and clean Stage 7 cycle;
-`manager_auth`/`proof_store` were recreated, the random token changed, and a
-marker in `ollama_models` survived. `.wslconfig` remains deliberately unapplied.
+The Stage 2b final passed **14 test files, 0 failed, 0 not run** in
+`runs/isolation/20261224T025637Z.log`. The latest Stage 3 full result is **19 test
+files passed, 0 failed, 0 not run**, with no `FAIL` or `NOT PROVEN`; its log is
+`runs/isolation/20261224T040840Z.log` (SHA-256
+`948bbba7c140eef5cc7aa867f3f62e914c6d354152ef47db7101c3719a5ad6ff`). Logs stay
+out of git. An earlier clean repeat preserved `ollama_models` while recreating
+auth/proof state. `.wslconfig` remains deliberately unapplied.
 
 ## WSL settings
 
@@ -217,16 +222,16 @@ separately recognize both `drvfs` and real `9p` entries containing
 
 Only slot `a` is built and enabled. The naming/configuration contract reserves:
 
-| Slot | App/probe network | App/canary network |
-|---|---|---|
-| a | `bughunter_target_a_app`, `172.31.10.0/24` | `bughunter_target_a_canary`, `172.31.11.0/24` |
-| b | `bughunter_target_b_app`, `172.31.20.0/24` | `bughunter_target_b_canary`, `172.31.21.0/24` |
-| c | `bughunter_target_c_app`, `172.31.30.0/24` | `bughunter_target_c_canary`, `172.31.31.0/24` |
+| Slot | App/witness network | Probe/witness network | App/canary network |
+|---|---|---|---|
+| a | `bughunter_target_a_app`, `172.31.10.0/24` | `bughunter_target_a_probe`, `172.31.12.0/24` | `bughunter_target_a_canary`, `172.31.11.0/24` |
+| b | `bughunter_target_b_app`, `172.31.20.0/24` | `bughunter_target_b_probe`, `172.31.22.0/24` (reserved) | `bughunter_target_b_canary`, `172.31.21.0/24` |
+| c | `bughunter_target_c_app`, `172.31.30.0/24` | `bughunter_target_c_probe`, `172.31.32.0/24` (reserved) | `bughunter_target_c_canary`, `172.31.31.0/24` |
 
 Container names include the case and slot, for example
 `bughunter-hello-world-a-app`. Each future set gets distinct container names,
 volumes, networks, static addresses, manager case ID, and firewall rules. No
-app/probe/canary network is shared between slots. Preflight must reject a subnet
+app/probe/witness/canary network is shared between slots. Preflight must reject a subnet
 that overlaps an existing route before any containers start.
 
 ## Stage 3 image and NVIDIA pins
@@ -292,29 +297,34 @@ sudo ./setup/install-firewall.sh
 ```
 
 The installer validates the sudoers fragment, then installs root-owned copies of
-the helper, rules, and systemd unit. The service executes the root-owned rules
-after Docker and uses `PartOf=docker.service` for restart handling. The Docker
-restart performed during gVisor installation left the rules active for the
-passing suite. The service never executes the project copy as root after
-installation.
+the helper, rules, and systemd unit. It enables and explicitly **restarts** the
+oneshot service: with `RemainAfterExit=yes`, `enable --now` alone would leave an
+already-active service running its old rules. The service executes the root-owned
+rules after Docker and uses `PartOf=docker.service` for restart handling. The
+service never executes the project copy as root after installation.
 
 `firewall-rules.sh` flushes only `BUGHUNTER-FORWARD` and `BUGHUNTER-INPUT`. It
-allows only the specified peer flows, test-only control addresses
-`172.31.10.250`/`172.31.11.250`, public fetch/builder access, and public 443/DNS
-from egress. Target and trusted public/private traffic is otherwise REJECTed.
+allows only `probe -> witness -> app -> canary` and test-only control addresses
+`172.31.10.250`/`172.31.11.250`/`172.31.12.250`, plus public fetch/builder access
+and public 443/DNS from egress. The probe cannot directly reach app or canary;
+app cannot initiate to witness or probe; witness can initiate only to app port
+8080; canary cannot initiate connections. Target and trusted public/private
+traffic is otherwise REJECTed.
 Host INPUT covers every detected local address and every project gateway, which
 blocks listeners owned by other distros as well as this one. Unrelated traffic
 returns to its normal chains. Every project Compose network has IPv6 disabled;
 IPv6 startup-gate chains are still required.
 
-App, probe, and canary use upstream DNS `127.0.0.1` plus the fixed internal host
-entries documented below. Tests prove that outside lookups are not forwarded;
-direct external UDP/TCP DNS is separately blocked and tested.
+App, probe, witness, and canary use upstream DNS `127.0.0.1` plus the fixed
+internal host entries documented below. Tests prove that outside lookups are not
+forwarded; direct external UDP/TCP DNS is separately blocked and tested.
 
 After installation, `start.sh` is run as `mr`; it freshly calls the restricted
 root helper and invokes no Docker command when any IPv4 or IPv6 INPUT/FORWARD or
-required final-subnet-REJECT check fails. Only that reviewed read-only helper is
-used through `sudo -n`; installation and firewall changes remain operator-run.
+required final-subnet-REJECT check fails. It also requires every new witness
+allow/deny rule and refuses the retired direct `172.31.10.3 -> 172.31.10.2`
+probe-to-app ACCEPT rule. Only that reviewed read-only helper is used through
+`sudo -n`; installation and firewall changes remain operator-run.
 
 ## gVisor installation (installed and tested)
 
@@ -339,11 +349,12 @@ Source: <https://gvisor.dev/docs/user_guide/install/>.
 
 ## runsc, random manager authentication, and repeatability
 
-App, probe, and canary use `runtime: runsc`, and manager sets
+App, probe, witness, and canary use `runtime: runsc`, and manager sets
 `TARGET_RUNTIME=runsc` for its fixed target creates. gVisor's Docker DNS did not
-resolve target names here. Fixed host entries provide only
-`app=172.31.10.2` for probe and `canary=172.31.11.3` for app. Probe has no canary
-host entry, and outside DNS remains blocked.
+resolve target names here. Fixed host entries provide `app=172.31.12.2` (the
+witness) for probe and `canary=172.31.11.3` for app. The witness connects only to
+literal upstream `172.31.10.2:8080`. Probe has no direct app/canary host entry or
+network route, and outside DNS remains blocked.
 
 The manager credential is not present in Compose or any project file. Manager
 uses Python `secrets.token_hex(32)` at each startup and atomically replaces the
@@ -370,6 +381,39 @@ images with `--no-cache`; starts the stack; verifies the auth mounts, changed
 token hashes, and survival of a harmless model-volume marker; and runs the full
 isolation suite. It does not delete images, host files, models, or unrelated
 resources.
+
+## Owned proof checks and draft budgets
+
+The registry approves only `hello-world-a` and the owned vulnerable/fixed pairs.
+Each final execution creates a new app/probe/witness/canary set. After the app is
+healthy, manager invokes the image's fixed seed program and sends the generated
+secret only over stdin. The proof receives only its finished payload. Before each
+final fact read, manager stops the witness; exactly one complete request is
+required and raw query segments outside the declared payload field must match.
+Path traversal and IDOR require the current secret in probe output, with IDOR's
+own-object control succeeding normally. SSRF requires exactly one current-token
+canary record and a silent control. Command injection requires the exact regular
+file derived from the current nonce, checked by a fixed stdin program in the app.
+Each new pair's successful final check is audited through Docker events: all four
+executions must create 16 distinct container IDs.
+
+Citation file, line, and quoted code are checked before execution. The first bad
+citation is returned for correction; a second bad citation makes the finding a
+lead. Drafts never return verdicts. The verifier atomically stores 15-per-
+hypothesis and 40-per-hunt counters in proof state, so a verifier restart does not
+reset them and renaming a hypothesis does not reset the hunt total. Only the
+reviewed stop/start cycle that recreates proof state starts a new hunt. The final
+draft-limit test intentionally exhausts the current hunt; use that normal cycle
+(e.g. `setup/repeat.sh`) before another full-suite run.
+
+## Open item: single-request witness
+
+The witness currently supports only single-request proofs. Real apps that need a
+login, POST body, or several requests are not supported yet. Each request has
+numbered `received` and `completed` JSON lines; manager aggregates them into a
+list and marks an unmatched received record incomplete. Records contain response
+status and hashed metadata, including ordered raw-query-segment hashes, never
+response bodies or raw query values.
 
 ## Open item: model-download network
 

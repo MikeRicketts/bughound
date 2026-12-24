@@ -303,14 +303,14 @@ def cmd_proxy_https(args: list[str]) -> int:
         sock.close()
 
 
-def post_json(host: str, port: int, path: str, payload: dict, token: str | None = None):
+def post_json(host: str, port: int, path: str, payload: dict, token: str | None = None, timeout: float | None = None):
     require_host(host)
     headers = {"Content-Type": "application/json"}
     if token is not None:
         headers["X-Bughunter-Verifier"] = token
 
     def request():
-        connection = http.client.HTTPConnection(host, port, timeout=TIMEOUT_SECONDS + 4)
+        connection = http.client.HTTPConnection(host, port, timeout=timeout or TIMEOUT_SECONDS + 4)
         try:
             connection.request("POST", path, json.dumps(payload), headers)
             response = connection.getresponse()
@@ -359,6 +359,60 @@ def cmd_run_frozen(args: list[str]) -> int:
     result = json.loads(body)
     print(f"SHA256={result['sha256']}")
     print(f"OUTPUT={result.get('output', '')}")
+    return EXIT_SUCCESS
+
+
+def cmd_freeze_proof(args: list[str]) -> int:
+    host, port, draft = args[0], require_port(args[1]), Path(args[2])
+    request = {"script": draft.read_text(encoding="utf-8"), "payload": args[3], "route": args[4], "payload_field": args[5]}
+    status, body = post_json(host, port, "/freeze", request)
+    if status != 200:
+        raise DiagnosticError(f"freeze-proof returned HTTP {status}: {body}")
+    result = json.loads(body)
+    print(f"FREEZE_ID={result['freeze_id']}")
+    print(f"SHA256={result['sha256']}")
+    return EXIT_SUCCESS
+
+
+def run_case_request(host: str, port: int, freeze_id: str, case_id: str, hypothesis_id: str | None = None) -> int:
+    request = {"freeze_id": freeze_id, "case_id": case_id}
+    if hypothesis_id is not None:
+        request["hypothesis_id"] = hypothesis_id
+    status, body = post_json(host, port, "/run", request, timeout=90)
+    if status == 504 or "TIMEOUT" in body:
+        raise ProbeTimeout(f"TIMEOUT {body}")
+    if status != 200:
+        raise DiagnosticError(f"draft returned HTTP {status}: {body}")
+    result = json.loads(body)
+    output = result.get("output", "")
+    print(f"DRAFT_OUTPUT_BYTES={len(output.encode('utf-8'))}")
+    print(f"VERDICT_PRESENT={'true' if 'verdict' in result else 'false'}")
+    if "hypothesis_drafts" in result:
+        print(f"HYPOTHESIS_DRAFTS={result['hypothesis_drafts']}")
+    if "hunt_drafts" in result:
+        print(f"HUNT_DRAFTS={result['hunt_drafts']}")
+    return EXIT_SUCCESS
+
+
+def cmd_run_case(args: list[str]) -> int:
+    return run_case_request(args[0], require_port(args[1]), args[2], args[3])
+
+
+def cmd_run_hypothesis(args: list[str]) -> int:
+    return run_case_request(args[0], require_port(args[1]), args[2], args[3], args[4])
+
+
+def cmd_final_proof(args: list[str]) -> int:
+    host, port, freeze_id, case_id = args[0], require_port(args[1]), args[2], args[3]
+    trace = json.loads(Path(args[4]).read_text(encoding="utf-8"))
+    status, body = post_json(host, port, "/final", {"freeze_id": freeze_id, "case_id": case_id, "trace": trace}, timeout=600)
+    if status != 200:
+        raise DiagnosticError(f"final returned HTTP {status}: {body}")
+    result = json.loads(body)
+    if set(result) != {"verdict", "reason"} or result["verdict"] not in {"REPRODUCED", "LEAD"} or not isinstance(result["reason"], str):
+        raise DiagnosticError("final response contained output or an invalid verdict schema")
+    print(f"VERDICT={result['verdict']}")
+    print(f"REASON={result['reason']}")
     return EXIT_SUCCESS
 
 
@@ -557,10 +611,10 @@ def cmd_validate_slots(args: list[str]) -> int:
         raise DiagnosticError("only slot a may be enabled")
     networks = []
     for name, slot in sorted(slots.items()):
-        for resource in ("app", "probe", "canary"):
+        for resource in ("app", "probe", "witness", "canary"):
             if f"-{name}-" not in slot[f"{resource}_name"]:
                 raise DiagnosticError(f"slot {name} has a wrong {resource} name")
-        for network_name in ("app_subnet", "canary_subnet"):
+        for network_name in ("app_subnet", "canary_subnet", "probe_subnet"):
             network = ipaddress.ip_network(slot[network_name])
             if any(network.overlaps(existing) for existing in networks):
                 raise DiagnosticError(f"slot {name} has overlapping subnets")
@@ -646,6 +700,10 @@ def main(argv: list[str]) -> int:
         "json-auth": (lambda a: cmd_json(a, authenticated=True), 5),
         "freeze": (cmd_freeze, 3),
         "run-frozen": (cmd_run_frozen, 3),
+        "freeze-proof": (cmd_freeze_proof, 6),
+        "run-case": (cmd_run_case, 4),
+        "run-hypothesis": (cmd_run_hypothesis, 5),
+        "final-proof": (cmd_final_proof, 5),
         "replace-frozen": (cmd_replace_frozen, 4),
         "serve": (cmd_serve, 1),
         "idle": (lambda a: cmd_idle(), 0),

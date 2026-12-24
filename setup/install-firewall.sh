@@ -16,7 +16,10 @@ install -m 0755 "$ROOT/setup/firewall-rules.sh" /usr/local/sbin/bughunter-firewa
 install -m 0644 "$ROOT/setup/bughunter-firewall.service" /etc/systemd/system/bughunter-firewall.service
 
 systemctl daemon-reload
-systemctl enable --now bughunter-firewall.service
+systemctl enable bughunter-firewall.service
+# RemainAfterExit=yes means enable --now would leave an active service's old
+# rules loaded. Restart always executes the newly installed root-owned rules.
+systemctl restart bughunter-firewall.service
 snapshot="$(/usr/local/sbin/bughunter-firewall-verify)"
 for family in IPV4 IPV6; do
   section="$(sed -n "/^${family}_BEGIN$/,/^${family}_END$/p" <<< "$snapshot")"

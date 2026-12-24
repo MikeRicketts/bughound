@@ -4,6 +4,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
 class Handler(BaseHTTPRequestHandler):
+    def log_message(self, format_string, *args):
+        # Keep only structured CANARY records in the evidence log.
+        return
+
     def do_GET(self):
         print(f"CANARY path={self.path}", flush=True)
         body = b"ok\n"

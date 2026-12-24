@@ -98,10 +98,13 @@ networks = {
     "bughunter_model_download": "172.31.7.0/24",
     "bughunter_target_a_app": "172.31.10.0/24",
     "bughunter_target_a_canary": "172.31.11.0/24",
+    "bughunter_target_a_probe": "172.31.12.0/24",
     "bughunter_target_b_app": "172.31.20.0/24",
     "bughunter_target_b_canary": "172.31.21.0/24",
+    "bughunter_target_b_probe": "172.31.22.0/24",
     "bughunter_target_c_app": "172.31.30.0/24",
     "bughunter_target_c_canary": "172.31.31.0/24",
+    "bughunter_target_c_probe": "172.31.32.0/24",
 }
 existing_project = {}
 for name, expected in networks.items():
