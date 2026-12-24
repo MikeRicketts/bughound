@@ -11,6 +11,16 @@
       "seed_program": null,
       "source": null
     },
+    "real-a": {
+      "slot": "a",
+      "bug_type": "none",
+      "proof_family": "real-a",
+      "app_image": "bughunter/real-a:1.0.0",
+      "proof_timeout_seconds": 10,
+      "control_payload": "",
+      "seed_program": null,
+      "source": null
+    },
     "path-traversal-a-vulnerable": {
       "slot": "a",
       "bug_type": "path_traversal",

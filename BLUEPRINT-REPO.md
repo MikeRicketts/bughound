@@ -8,7 +8,9 @@
 known bugs found, 2 needed (Section 5.2). Owned vulnerable/fixed practice bugs have
 been executed and reproduced, including form/path and authenticated sequences. No
 hunter or real-target exploit has run; SQL injection and deserialization remain for
-a separately approved stage.
+a separately approved stage. One setup-only `real-a` app was built with locked
+production packages and a pinned Node base, passed isolation and normal smoke,
+and was cleaned up without bug testing.
 
 ## 1. Goal
 

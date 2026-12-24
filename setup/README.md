@@ -15,6 +15,14 @@ NVIDIA Container Toolkit `1.20.3`, the root-owned firewall/helper, and gVisor
 alone sees the RTX 4090 and publishes no host port. No model is downloaded. The
 existing distro Ollama/OpenCode installations are not project dependencies.
 
+The setup-only `real-a` exception built production packages from its Yarn lock
+with scripts disabled and used a digest-pinned official Node image. The app ran
+on the existing port-8080 target path with no database or firewall change; 112
+network and 49 hardening assertions passed with no failures or unproven results,
+and three normal smoke requests passed. Its containers, image and build trees
+were removed. This is not vulnerability-test evidence or a general builder for
+other repositories.
+
 The Stage 2b final passed **14 test files, 0 failed, 0 not run** in
 `runs/isolation/20261224T025637Z.log`. The latest Stage 3 full result is **19 test
 files passed, 0 failed, 0 not run**, with no `FAIL` or `NOT PROVEN`; its log is
@@ -137,17 +145,19 @@ This grants `mr` root-equivalent Docker daemon access. It is an operator
 exception, not a second container with Docker access. A new distro login is
 required. Do not use `chmod 666` on the Docker socket.
 
-Before **any real third-party target app** is built or run, remove this operator
-exception and start a new distro login:
+The operator-approved `real-a` setup-only snapshot is the sole current exception
+to removing this Docker-group grant. It uses no new sudo rule or privilege helper.
+Before **any unfamiliar or additional repo** is built or run, solve the reviewed
+operator privilege path, remove this exception, and start a new distro login:
 
 ```bash
 sudo gpasswd --delete mr docker
 ```
 
-Confirm that `id -nG` no longer lists `docker`. The harmless hello-world work in
-this milestone is the only exception. Later real-target operations must use a
-separately reviewed privilege path; only the manager container may hold the
-Docker socket.
+Confirm that `id -nG` no longer lists `docker`. The harmless hello-world work and
+the single approved `real-a` snapshot are the only exceptions. Later real-target
+operations must use a separately reviewed privilege path; only the manager
+container may hold the Docker socket.
 
 ## Firewall root helper (installed and verified)
 

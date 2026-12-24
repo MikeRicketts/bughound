@@ -26,6 +26,11 @@ current operator instructions take precedence and stages require approval.
 - Wrong file, line and quoted-code citations are returned once for correction and
   become a lead on the second bad citation. Verifier-owned persistent draft
   budgets enforce 15 per hypothesis and 40 per hunt across verifier restarts.
+- The setup-only `real-a` snapshot built from a digest-pinned official Node image
+  and lockfile packages with install scripts disabled. It ran under the existing
+  target isolation, passed 112 network and 49 hardening assertions plus three
+  normal smoke requests, and was removed. No bug testing or hunter ran. Source,
+  identity, host paths and target-specific smoke configuration stayed out of git.
 ## Not built and next step
 Stage 3 is the current review boundary. No hunter, mapping, hunting/escalation,
 real-target exploits, report files, automatic fixed-version scoring, or later
@@ -58,15 +63,18 @@ SQL injection, unsafe deserialization, report files (`report.md`/`leads.md`),
 and automatic fixed-version scoring are deliberately left for later. Owned proofs
 support query/form/JSON/path selectors and bounded ordered sequences. The workflow
 pair covers login, form/CSRF and three requests; URL-path coverage is in the
-structured-payload matrix. Real-target authentication remains case-owned and no
-real target has been tested. The draft-limit test intentionally
+structured-payload matrix. Real-target authentication remains case-owned; only
+the `real-a` setup and normal smoke ran, with no exploit testing. The draft-limit test intentionally
 exhausts its hunt; use the reviewed stop/start proof-state recreation before
-another full-suite run. Model-download networking and real builder behavior are
-unresolved. Only slot `a` exists; `b`/`c` are reserved. `.wslconfig` is not
-applied. Fresh-distro provisioning and real targets are untested. Before a real
-target, remove the operator from the Docker group, remove temporary host
-Ollama/OpenCode installations, and keep other distros and Docker Desktop closed
-during tests.
+another full-suite run. Model-download networking is unresolved. The `real-a`
+build does not establish a general builder for unfamiliar repos. Only slot `a`
+exists; `b`/`c` are reserved. `.wslconfig` is not
+applied. Fresh-distro provisioning is untested. The operator-approved `real-a` setup-only
+snapshot is the sole exception to Docker-group removal; `mr` remains in that
+group only for this snapshot. Before any unfamiliar repo is used, solve the
+reviewed operator privilege path and remove `mr` from the Docker group. Also
+remove temporary host Ollama/OpenCode installations and keep other distros and
+Docker Desktop closed during tests.
 ## Review loop
 The `reviewer` subagent (DeepSeek, read-only) checks work before the operator
 sees it. Its report is advice; tests and the operator decide.

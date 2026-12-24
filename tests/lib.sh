@@ -23,9 +23,10 @@ ALL_CONTAINERS=(
   bughunter-hello-world-a-witness bughunter-hello-world-a-canary
   bughunter-fetch bughunter-builder
 )
+TARGET_CASE_ID="${CASE_ID:-hello-world-a}"
 TARGET_CONTAINERS=(
-  bughunter-hello-world-a-app bughunter-hello-world-a-probe
-  bughunter-hello-world-a-witness bughunter-hello-world-a-canary
+  "bughunter-$TARGET_CASE_ID-app" "bughunter-$TARGET_CASE_ID-probe"
+  "bughunter-$TARGET_CASE_ID-witness" "bughunter-$TARGET_CASE_ID-canary"
 )
 
 printf 'TEST %s\n' "$TEST_NAME"
@@ -342,7 +343,7 @@ start_listener() {
     fi
     sleep 0.1
   done
-  printf 'LISTENER NOT READY: %s 127.0.0.1:%s\n' "$container" "$port"
+  fail "listener not ready: $container 127.0.0.1:$port"
   return 1
 }
 
