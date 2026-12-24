@@ -15,7 +15,10 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import quote
 
-from witness_log import parse_witness_log
+from witness_log import (
+    demux_docker_log, evidence_ack_matches, parse_canary_log_details, parse_witness_log_details,
+)
+from proof_manifest import arm_config, canonical, parse_json, single_query_details, validate_frozen
 
 API_VERSION = "v1.57"
 REGISTRY = json.loads(Path("/opt/bughunter/cases.json").read_text(encoding="utf-8"))
@@ -30,6 +33,13 @@ TARGET_RUNTIME = os.environ.get("TARGET_RUNTIME", "runc")
 AUTH_TOKEN_PATH = Path("/run/bughunter-auth/token")
 FROZEN_DIR = "/var/lib/bughunter/frozen"
 PROOF_NONCE = None
+FINAL_PENDING = False
+FINAL_SNAPSHOT = None
+FINALIZATION_ERROR = None
+WITNESS_ACK = None
+CANARY_ACK = None
+MAX_LOG_BYTES = 256 * 1024
+MAX_FACTS_BYTES = 1024 * 1024
 
 
 def select_images_and_names():
@@ -45,6 +55,16 @@ def select_images_and_names():
 
 
 select_images_and_names()
+
+
+def clear_execution_state():
+    global PROOF_NONCE, FINAL_PENDING, FINAL_SNAPSHOT, FINALIZATION_ERROR, WITNESS_ACK, CANARY_ACK
+    PROOF_NONCE = None
+    FINAL_PENDING = False
+    FINAL_SNAPSHOT = None
+    FINALIZATION_ERROR = None
+    WITNESS_ACK = None
+    CANARY_ACK = None
 
 
 def finished_payload_matches(template, payload):
@@ -103,14 +123,16 @@ class UnixConnection(http.client.HTTPConnection):
 
 
 class Docker:
-    def request(self, method, path, body=None, timeout=10):
+    def request(self, method, path, body=None, timeout=10, max_bytes=1024 * 1024):
         connection = UnixConnection(timeout)
         try:
             data = json.dumps(body) if body is not None else None
             headers = {"Content-Type": "application/json"}
             connection.request(method, f"/{API_VERSION}{path}", data, headers)
             response = connection.getresponse()
-            content = response.read(1024 * 1024)
+            content = response.read(max_bytes + 1)
+            if len(content) > max_bytes:
+                raise ValueError("DOCKER_RESPONSE_TOO_LARGE")
             if response.status >= 400:
                 raise DockerError(response.status, content)
             return content
@@ -195,6 +217,8 @@ class Docker:
             "HostConfig": host_config,
             "NetworkingConfig": {"EndpointsConfig": {network: endpoint}},
         }
+        if role == "witness" and CASE["bug_type"] != "none":
+            body["Env"].append("BUGHUNTER_REQUIRE_ARM=1")
         self.request("POST", f"/containers/create?name={quote(name)}", body)
         if role == "app":
             self.request("POST", "/networks/bughunter_target_a_canary/connect", {
@@ -222,7 +246,7 @@ class Docker:
             time.sleep(0.1)
         raise ValueError("TARGET_NOT_READY")
 
-    def exec_with_input(self, name, command, input_data, timeout=10):
+    def exec_with_input(self, name, command, input_data, timeout=10, failure="SEED_FAILED"):
         body = self.request("POST", f"/containers/{quote(name)}/exec", {
             "AttachStdout": True,
             "AttachStderr": True,
@@ -252,12 +276,12 @@ class Docker:
             while b"\r\n\r\n" not in received:
                 chunk = sock.recv(4096)
                 if not chunk or len(received) > 16384:
-                    raise ValueError("SEED_FAILED")
+                    raise ValueError(failure)
                 received += chunk
             headers, output = received.split(b"\r\n\r\n", 1)
             status = int(headers.split(b" ", 2)[1])
             if status != 101:
-                raise ValueError("SEED_FAILED")
+                raise ValueError(failure)
             sock.sendall(input_data)
             sock.shutdown(socket.SHUT_WR)
             while len(output) <= 65536:
@@ -267,10 +291,10 @@ class Docker:
                 output += chunk
             result = json.loads(self.request("GET", f"/exec/{exec_id}/json"))
             if result.get("ExitCode") != 0:
-                raise ValueError("SEED_FAILED")
+                raise ValueError(failure)
             return self.demux(output)
         except (OSError, KeyError, IndexError, json.JSONDecodeError) as error:
-            raise ValueError("SEED_FAILED") from error
+            raise ValueError(failure) from error
         finally:
             sock.close()
 
@@ -283,9 +307,34 @@ class Docker:
         input_data = json.dumps({"secret": secret}, separators=(",", ":")).encode("utf-8")
         self.exec_with_input(NAMES["app"], ["python3", program], input_data)
 
+    def control(self, role, action, config=None):
+        if action not in {"arm", "seal"} or (action == "arm") != (config is not None):
+            raise ValueError("CONTROL_FAILED")
+        input_data = canonical(config) if config is not None else b""
+        command = ["python3", "/opt/bughunter/evidence.py", action]
+        for attempt in range(20):
+            try:
+                output = self.exec_with_input(
+                    NAMES[role], command, input_data, timeout=12, failure="CONTROL_FAILED"
+                )
+            except (ValueError, DockerError):
+                if attempt == 19:
+                    raise ValueError("CONTROL_FAILED")
+                time.sleep(0.1)
+                continue
+            try:
+                ack = json.loads(output)
+            except json.JSONDecodeError as error:
+                raise ValueError("CONTROL_FAILED") from error
+            if not isinstance(ack, dict):
+                raise ValueError("CONTROL_FAILED")
+            if ack.get("ok") is not True:
+                raise ValueError("CONTROL_REJECTED")
+            return ack
+        raise ValueError("CONTROL_FAILED")
+
     def start(self, secret=None):
-        global PROOF_NONCE
-        PROOF_NONCE = None
+        clear_execution_state()
         started = int(time.time())
         try:
             if CASE["bug_type"] != "none":
@@ -305,13 +354,28 @@ class Docker:
             raise
 
     def stop(self):
+        clear_execution_state()
         for role in ("probe", "witness", "app", "canary"):
             self.remove(NAMES[role])
 
     def stop_witness(self):
+        global WITNESS_ACK, FINALIZATION_ERROR
+        WITNESS_ACK = None
         state = self.inspect(NAMES["witness"])
-        if state is not None and state["State"]["Running"]:
+        if state is None or not state["State"]["Running"]:
+            FINALIZATION_ERROR = "WITNESS_NOT_RUNNING"
+            return
+        try:
+            WITNESS_ACK = self.control("witness", "seal")
+        except ValueError:
+            FINALIZATION_ERROR = "WITNESS_SEAL_FAILED"
+        try:
             self.request("POST", f"/containers/{quote(NAMES['witness'])}/stop?t=1", {})
+            state = self.inspect(NAMES["witness"])
+            if state is None or state["State"]["Running"]:
+                raise ValueError("WITNESS_STOP_FAILED")
+        except (DockerError, ValueError):
+            FINALIZATION_ERROR = "WITNESS_STOP_FAILED"
 
     @staticmethod
     def demux(data):
@@ -332,36 +396,43 @@ class Docker:
         self.remove(NAMES["probe"])
         self.create("probe", int(time.time()))
 
-    def run_proof(self, script, sha256, payload, route, field, mode, stop_after=False):
-        global PROOF_NONCE
+    def run_proof(self, script, sha256, payload, route, field, mode, stop_after=False, versioned=False):
+        global PROOF_NONCE, FINAL_PENDING, FINAL_SNAPSHOT, FINALIZATION_ERROR, WITNESS_ACK
         PROOF_NONCE = None
+        if stop_after:
+            FINAL_PENDING = True
+            FINAL_SNAPSHOT = None
+            FINALIZATION_ERROR = None
+            WITNESS_ACK = None
         try:
             frozen_path = os.path.join(FROZEN_DIR, f"{sha256}.json")
             frozen_bytes = open(frozen_path, "rb").read()
-            bundle = json.loads(frozen_bytes)
-            canonical = json.dumps(bundle, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-            if hashlib.sha256(canonical).hexdigest() != sha256 or frozen_bytes != canonical:
+            frozen_script = os.path.join(FROZEN_DIR, f"{sha256}.py")
+            script_content = open(frozen_script, "rb").read()
+            bundle = validate_frozen(frozen_bytes, script_content, sha256, CASE["proof_family"])
+            if bundle["script"] != script or (bundle.get("schema") == 2) != versioned:
                 raise ValueError("FROZEN_CONTENT_MISMATCH")
-            if set(bundle) != {"script", "payload", "route", "payload_field"}:
-                raise ValueError("FROZEN_CONTENT_MISMATCH")
-            if bundle["script"] != script or bundle["route"] != route or bundle["payload_field"] != field:
+            if bundle.get("schema") == 2:
+                route, field = single_query_details(bundle)
+            elif bundle["route"] != route or bundle["payload_field"] != field:
                 raise ValueError("FROZEN_CONTENT_MISMATCH")
             template = CASE["control_payload"] if mode == "control" else bundle["payload"]
             if not finished_payload_matches(template, payload):
                 raise ValueError("FROZEN_CONTENT_MISMATCH")
-            if CASE["bug_type"] == "command_injection":
+            if "{nonce}" in template:
                 PROOF_NONCE = finished_payload_nonce(template, payload)
                 if PROOF_NONCE is None:
                     raise ValueError("FROZEN_CONTENT_MISMATCH")
-            frozen_script = os.path.join(FROZEN_DIR, f"{sha256}.py")
-            if open(frozen_script, "rb").read() != script.encode("utf-8"):
-                raise ValueError("FROZEN_CONTENT_MISMATCH")
-        except (OSError, json.JSONDecodeError, TypeError) as error:
+        except (OSError, TypeError, ValueError) as error:
             raise ValueError("FROZEN_CONTENT_MISMATCH") from error
         state = self.inspect(NAMES["probe"])
         if state is None or not state["State"]["Running"]:
             raise ValueError("TARGET_NOT_RUNNING")
         try:
+            if CASE["bug_type"] != "none":
+                WITNESS_ACK = self.control(
+                    "witness", "arm", arm_config(bundle, CASE, mode, payload, PROOF_NONCE)
+                )
             body = self.request("POST", f"/containers/{quote(NAMES['probe'])}/exec", {
                 "AttachStdout": True,
                 "AttachStderr": True,
@@ -383,7 +454,10 @@ class Docker:
             return text
         finally:
             if stop_after:
-                self.stop_witness()
+                try:
+                    self.stop_witness()
+                except Exception:
+                    FINALIZATION_ERROR = "WITNESS_FINALIZATION_FAILED"
 
 
 docker = Docker()
@@ -412,59 +486,120 @@ def started_at(state):
         return 0
 
 
-def facts():
-    states = {role: docker.inspect(name) for role, name in NAMES.items()}
+def empty_evidence():
+    return {
+        "requests": [], "error": True, "sealed": False, "armed": False,
+        "request_count": 0, "event_count": 0, "config_sha256": "",
+    }
+
+
+def read_evidence(role):
+    try:
+        raw = docker.request(
+            "GET", f"/containers/{quote(NAMES[role])}/logs?stdout=true&stderr=true",
+            max_bytes=MAX_LOG_BYTES + 65536,
+        )
+        text, demux_error = demux_docker_log(raw, MAX_LOG_BYTES)
+        if role == "witness":
+            details = parse_witness_log_details(text)
+            ack = WITNESS_ACK
+        else:
+            details = parse_canary_log_details(text)
+            ack = CANARY_ACK
+        details["error"] = details["error"] or demux_error
+        details["ack_valid"] = evidence_ack_matches(details, ack) if ack is not None else False
+        return details
+    except (DockerError, ValueError, OSError):
+        details = empty_evidence()
+        details["ack_valid"] = False
+        return details
+
+
+def proof_file_facts(app):
+    result = {"proof_file_exists": False, "proof_file_error": False, "proof_file_nonce": None}
+    if CASE["bug_type"] != "command_injection":
+        return result
+    result["proof_file_nonce"] = PROOF_NONCE
+    program = CASE.get("check_program")
+    if app is None or not app["State"]["Running"] or PROOF_NONCE is None or not program:
+        result["proof_file_error"] = True
+        return result
+    try:
+        request = json.dumps({"nonce": PROOF_NONCE}, separators=(",", ":")).encode("utf-8")
+        raw_result = docker.exec_with_input(NAMES["app"], ["python3", program], request)
+        checked = json.loads(raw_result)
+        if set(checked) != {"exists"} or type(checked["exists"]) is not bool:
+            raise ValueError("PROOF_CHECK_FAILED")
+        result["proof_file_exists"] = checked["exists"]
+    except (ValueError, json.JSONDecodeError):
+        result["proof_file_error"] = True
+    return result
+
+
+def snapshot_facts(states, app_running, app_stopped, finalization_error, proof_file):
+    witness = read_evidence("witness")
+    canary = read_evidence("canary")
     app = states["app"]
     expires = started_at(app) + TTL_SECONDS if app else 0
-    log_text = ""
-    canary = states["canary"]
-    if canary is not None:
-        try:
-            log_text = docker.demux(docker.request("GET", f"/containers/{quote(NAMES['canary'])}/logs?stdout=true&stderr=true&tail=100"))
-        except DockerError:
-            log_text = ""
-    witness_requests = []
-    witness_log_error = False
-    witness = states["witness"]
-    if witness is not None:
-        try:
-            witness_log = docker.demux(docker.request("GET", f"/containers/{quote(NAMES['witness'])}/logs?stdout=true&stderr=true&tail=100"))
-            witness_requests, witness_log_error = parse_witness_log(witness_log)
-        except DockerError:
-            witness_log_error = True
-    proof_file_exists = False
-    proof_file_error = False
-    proof_file_nonce = None
-    if CASE["bug_type"] == "command_injection":
-        proof_file_nonce = PROOF_NONCE
-        program = CASE.get("check_program")
-        if app is not None and PROOF_NONCE is not None and program:
-            try:
-                request = json.dumps({"nonce": PROOF_NONCE}, separators=(",", ":")).encode("utf-8")
-                raw_result = docker.exec_with_input(NAMES["app"], ["python3", program], request)
-                result = json.loads(raw_result)
-                if set(result) != {"exists"} or type(result["exists"]) is not bool:
-                    raise ValueError("PROOF_CHECK_FAILED")
-                proof_file_exists = result["exists"]
-            except (ValueError, json.JSONDecodeError):
-                proof_file_error = True
-        else:
-            proof_file_error = True
     return {
         "case_id": CASE_ID,
-        "app_running": bool(app and app["State"]["Running"]),
+        "app_running": app_running,
+        "app_stopped": app_stopped,
         "probe_running": bool(states["probe"] and states["probe"]["State"]["Running"]),
-        "witness_running": bool(witness and witness["State"]["Running"]),
-        "witness_requests": witness_requests[-100:],
-        "witness_log_error": witness_log_error,
-        "canary_running": bool(canary and canary["State"]["Running"]),
+        "witness_running": bool(states["witness"] and states["witness"]["State"]["Running"]),
+        "witness_requests": witness["requests"],
+        "witness_log_error": witness["error"],
+        "witness_sealed": witness["sealed"],
+        "witness_ack_valid": witness["ack_valid"],
+        "witness_armed": witness["armed"],
+        "witness_config_sha256": witness["config_sha256"],
+        "canary_running": bool(states["canary"] and states["canary"]["State"]["Running"]),
+        "canary_requests": canary["requests"],
+        "canary_log": "",
+        "canary_log_error": canary["error"],
+        "canary_sealed": canary["sealed"],
+        "canary_ack_valid": canary["ack_valid"],
         "ttl_seconds": TTL_SECONDS,
         "expires_at": expires or None,
-        "canary_log": log_text[-16384:],
-        "proof_file_nonce": proof_file_nonce,
-        "proof_file_exists": proof_file_exists,
-        "proof_file_error": proof_file_error,
+        "finalization_error": finalization_error,
+        **proof_file,
     }
+
+
+def facts():
+    global CANARY_ACK, FINAL_SNAPSHOT, FINALIZATION_ERROR
+    if FINAL_SNAPSHOT is not None:
+        return dict(FINAL_SNAPSHOT)
+    states = {role: docker.inspect(name) for role, name in NAMES.items()}
+    app = states["app"]
+    app_running = bool(app and app["State"]["Running"])
+    if not FINAL_PENDING:
+        proof_file = proof_file_facts(app)
+        return snapshot_facts(states, app_running, False, None, proof_file)
+
+    proof_file = proof_file_facts(app)
+    app_stopped = bool(app and not app["State"]["Running"])
+    if app_running:
+        try:
+            docker.request("POST", f"/containers/{quote(NAMES['app'])}/stop?t=1", {})
+            app = docker.inspect(NAMES["app"])
+            app_stopped = bool(app and not app["State"]["Running"])
+        except (DockerError, ValueError):
+            app_stopped = False
+        if not app_stopped:
+            FINALIZATION_ERROR = "APP_STOP_FAILED"
+    if app_stopped:
+        try:
+            CANARY_ACK = docker.control("canary", "seal")
+        except ValueError:
+            FINALIZATION_ERROR = "CANARY_SEAL_FAILED"
+    elif FINALIZATION_ERROR is None:
+        FINALIZATION_ERROR = "APP_NOT_RUNNING"
+    states = {role: docker.inspect(name) for role, name in NAMES.items()}
+    if not states["canary"] or not states["canary"]["State"]["Running"]:
+        FINALIZATION_ERROR = "CANARY_NOT_RUNNING"
+    FINAL_SNAPSHOT = snapshot_facts(states, app_running, app_stopped, FINALIZATION_ERROR, proof_file)
+    return dict(FINAL_SNAPSHOT)
 
 
 def reap_expired():
@@ -482,6 +617,9 @@ def reap_expired():
 class Handler(BaseHTTPRequestHandler):
     def send_json(self, status, payload):
         data = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+        if len(data) > MAX_FACTS_BYTES:
+            status = 500
+            data = b'{"error":"FACTS_TOO_LARGE"}'
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
@@ -502,20 +640,25 @@ class Handler(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length", "0"))
             if length <= 0 or length > 1024 * 1024:
                 raise ValueError("BAD_REQUEST")
-            request = json.loads(self.rfile.read(length))
+            request = parse_json(self.rfile.read(length))
             if not isinstance(request, dict):
                 raise ValueError("BAD_REQUEST")
             action = request.get("action")
+            if not isinstance(action, str):
+                raise ValueError("BAD_REQUEST")
             if action not in {"start", "run_proof", "check", "reset", "stop"}:
                 raise ValueError("UNKNOWN_ACTION")
             case_id = request.get("case_id")
+            if not isinstance(case_id, str):
+                raise ValueError("BAD_REQUEST")
             if case_id not in CASES:
                 raise ValueError("UNKNOWN_CASE")
             case = CASES[case_id]
             if action == "run_proof":
                 full = {"action", "case_id", "script", "sha256", "payload", "route", "payload_field", "mode", "stop_witness"}
+                manifest = {"action", "case_id", "script", "sha256", "payload", "mode", "stop_witness"}
                 legacy = {"action", "case_id", "script", "sha256"}
-                if set(request) not in (full, legacy):
+                if set(request) not in (full, manifest, legacy):
                     raise ValueError("UNKNOWN_FIELD")
             elif action in {"start", "reset"} and case["bug_type"] != "none":
                 if set(request) != {"action", "case_id", "secret"}:
@@ -542,19 +685,27 @@ class Handler(BaseHTTPRequestHandler):
                     payload = request.get("payload", "")
                     route = request.get("route", "/")
                     field = request.get("payload_field", "")
+                    versioned_request = set(request) == manifest
                     mode = request.get("mode", "draft")
                     stop_after = request.get("stop_witness", False)
-                    if not isinstance(script, str) or len(script.encode("utf-8")) > 65536 or not re.fullmatch(r"[a-f0-9]{64}", sha256 or ""):
+                    if not isinstance(script, str) or len(script.encode("utf-8")) > 65536:
+                        raise ValueError("BAD_PROOF")
+                    if not isinstance(sha256, str) or not re.fullmatch(r"[a-f0-9]{64}", sha256):
                         raise ValueError("BAD_PROOF")
                     if not isinstance(payload, str) or len(payload.encode("utf-8")) > 65536:
                         raise ValueError("BAD_PROOF")
                     if not isinstance(route, str) or not route.startswith("/") or "?" in route or "#" in route or len(route) > 2048:
                         raise ValueError("BAD_PROOF")
-                    if not isinstance(field, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.-]{0,63}", field) and CASE["bug_type"] != "none":
+                    if not versioned_request and (
+                        not isinstance(field, str)
+                        or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.-]{0,63}", field) and CASE["bug_type"] != "none"
+                    ):
                         raise ValueError("BAD_PROOF")
-                    if mode not in {"attack", "control", "draft"} or not isinstance(stop_after, bool):
+                    if not isinstance(mode, str) or mode not in {"attack", "control", "draft"} or not isinstance(stop_after, bool):
                         raise ValueError("BAD_PROOF")
-                    output = docker.run_proof(script, sha256, payload, route, field, mode, stop_after)
+                    output = docker.run_proof(
+                        script, sha256, payload, route, field, mode, stop_after, versioned_request
+                    )
                     result = {"sha256": sha256, "output": output}
             self.send_json(200, result)
         except ProofTimeout:

@@ -4,10 +4,12 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import sys
 import threading
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "docker/common"))
 
 
 def load_module(name, path):

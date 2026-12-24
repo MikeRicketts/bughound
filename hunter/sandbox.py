@@ -14,7 +14,10 @@ def request_manager(payload, timeout=15):
             "X-Bughunter-Verifier": Path("/run/bughunter-auth/token").read_text(encoding="utf-8").strip(),
         })
         response = connection.getresponse()
-        return response.status, response.read(1024 * 1024).decode("utf-8", "replace")
+        content = response.read(1024 * 1024 + 1)
+        if len(content) > 1024 * 1024:
+            raise ValueError("MANAGER_RESPONSE_TOO_LARGE")
+        return response.status, content.decode("utf-8", "replace")
     finally:
         connection.close()
 

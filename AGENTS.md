@@ -37,6 +37,14 @@ LAN_IP=10.0.0.1 ./setup/preflight.sh
 LAN_IP=10.0.0.1 ./setup/repeat.sh
 python3 -m unittest -v trial/test_read_trial.py
 ```
+For owned practice-app tests only, the agent may run `./setup/stop.sh` and
+`./setup/start.sh` when tests need fresh proof state, including start.sh's existing
+read-only `sudo -n /usr/local/sbin/bughunter-firewall-verify`. No other sudo is
+allowed. This exception applies only while `setup/start.sh`, `setup/stop.sh` and the
+firewall files are unchanged from commit `f184f99`; any needed change requires an
+operator stop. If start.sh reports `FIREWALL MISSING`, stop and report it without a
+workaround. Never use resets in a real hunt or raise/bypass draft limits to save
+resets.
 Trial syntax is in `trial/README.md`. Never open, list or search
 `/home/mr/trial-cases/`; use only the exact case path supplied by the operator
 when the real trial is approved.
@@ -52,8 +60,43 @@ applied. Fresh-distro provisioning and real targets are untested. Before a real
 target, remove the operator from the Docker group, remove temporary host
 Ollama/OpenCode installations, and keep other distros and Docker Desktop closed
 during tests.
+## Review loop
+The `reviewer` subagent (DeepSeek, read-only) checks work before the operator
+sees it. Its report is advice; tests and the operator decide.
+1. Before building each stage, send the reviewer a few lines describing the
+   intended approach and ask: "Is there a simpler or stronger way to do this, and
+   what would you change?" Reply to its suggestions once and let it answer once.
+   Adopt a suggestion only if it makes proofs more reliable or code simpler. Do
+   not add features or weaken a security guarantee.
+2. Call it for every stage plan, and for every finished stage once its focused
+   tests pass and it is committed. Give it the plan text or commit range and the
+   blueprint sections. Do not add a summary or opinion of your own work.
+3. Check each BLOCKER and IMPORTANT finding yourself. Confirm it with a failing
+   test where one is possible, then fix the cause and keep the test. If it is
+   wrong, reject it with evidence. Never change code only to satisfy the reviewer,
+   and never weaken a test or requirement to close a finding.
+4. Call it again on the fixes with the earlier findings. Use at most three review
+   rounds per stage. Fix a MINOR finding only if it is cheap and in scope;
+   otherwise list it.
+5. Run the full suite after the last fix, not before every round.
+6. Add one row per stage to `docs/review-log.md`, including what the design
+   discussion changed or "no change". Tick the approved plan's checklist and
+   commit the review records.
+7. Then stop and report: findings confirmed and fixed, findings rejected and why,
+   open disagreements, the commit, and the usual suite evidence. If the operator
+   approved a multi-stage plan, instead continue to the next approved stage and
+   report once at its end.
+Agreement between models never approves a new stage, sudo or firewall change,
+third-party code, or push. Those still need the operator. If the reviewer is
+unavailable, say so; do not review your own work in its place.
+An approved multi-stage plan runs through all approved stages without an approval
+stop between them. Stop early only if sudo, a firewall/network/privilege change,
+outside code, a real target or real API key is needed; a BLOCKER or IMPORTANT
+finding remains after three review rounds; the suite has an unfixable FAIL or NOT
+PROVEN; or the plan is wrong in a way that changes a security guarantee.
 ## Standing rules
-- Stop after each stage, show full real test output, and wait for approval. Never
+- Stop after each stage, show full real test output, and wait for approval unless
+  the operator approved a multi-stage plan under the Review loop exception. Never
   claim an unrun test passed. Do not start the hunter or later milestones early.
 - No sudo, system changes, Windows configuration scripts, or Windows programs.
   The operator runs final readable sudo scripts; disclose any later change.

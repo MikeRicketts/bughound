@@ -137,21 +137,25 @@ SECOND_FACTS=""
 for attempt in {1..20}; do
   SECOND_FACTS="$(docker exec bughunter-verifier python3 /opt/bughunter/hunter/sandbox.py \
     --request '{"action":"check","case_id":"hello-world-a"}' 2>&1)"
-  [[ "$SECOND_FACTS" == *'"route":"/second"'* && "$SECOND_FACTS" == *'"incomplete":true'* ]] && break
+  [[ "$SECOND_FACTS" == *'"incomplete":true'* ]] && break
   sleep 0.1
 done
 printf '    %s\n' "$SECOND_FACTS"
 SECOND_JSON="${SECOND_FACTS#*$'\n'}"
 if printf '%s' "$SECOND_JSON" | python3 -c '
+import hashlib
 import json
 import sys
 facts = json.load(sys.stdin)
-records = {record.get("route"): record for record in facts["witness_requests"]}
-assert records["/first"]["complete"] is True
-assert records["/first"]["incomplete"] is False
-assert records["/second"]["complete"] is False
-assert records["/second"]["incomplete"] is True
-assert records["/first"]["request"] != records["/second"]["request"]
+records = {record.get("route_sha256"): record for record in facts["witness_requests"]}
+first = hashlib.sha256(b"/first").hexdigest()
+second = hashlib.sha256(b"/second").hexdigest()
+assert records[first]["complete"] is True
+assert records[first]["incomplete"] is False
+assert records[second]["complete"] is False
+assert records[second]["incomplete"] is True
+assert records[first]["request"] != records[second]["request"]
+assert "route" not in records[first] and "route" not in records[second]
 '; then
   pass "manager reports the slow second request as received and incomplete"
 else

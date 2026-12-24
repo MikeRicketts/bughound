@@ -89,3 +89,236 @@ def parse_witness_log(text):
         else:
             error = True
     return requests, error
+
+
+SCHEMA2_HASH = re.compile(r"[a-f0-9]{64}\Z")
+BEGIN_FIELDS = {"schema", "event", "seq", "role", "config_sha256"}
+SEAL_FIELDS = {"schema", "event", "seq", "role", "request_count", "config_sha256"}
+ERROR_FIELDS = {"schema", "event", "seq", "error", "post_seal"}
+WITNESS_RECEIVED = {"schema", "event", "seq", "request", "method", "route_sha256", "path_segments", "query", "headers", "cookies"}
+WITNESS_COMPLETED = {
+    "schema", "event", "seq", "request", "response_status", "body_length", "body_sha256",
+    "response_body_length", "response_body_sha256", "response_headers", "set_cookies", "content_type", "form", "json",
+}
+CANARY_RECEIVED = {"schema", "event", "seq", "request", "method", "path_sha256", "target_sha256"}
+CANARY_COMPLETED = {"schema", "event", "seq", "request", "response_status"}
+ACK_FIELDS = {"ok", "armed", "sealed", "config_sha256", "request_count", "event_count", "error"}
+
+
+def hash2(value, empty=False):
+    return isinstance(value, str) and (empty and value == "" or SCHEMA2_HASH.fullmatch(value) is not None)
+
+
+def hashed_items(items, fields, cap=64):
+    if not isinstance(items, list) or len(items) > cap:
+        return False
+    return all(isinstance(item, dict) and set(item) == fields and all(hash2(item[field]) for field in fields if field.endswith("sha256")) for item in items)
+
+
+def valid_schema2_received(record, kind):
+    if kind == "canary":
+        return (
+            set(record) == CANARY_RECEIVED and valid_number(record.get("request"))
+            and isinstance(record.get("method"), str) and hash2(record.get("path_sha256")) and hash2(record.get("target_sha256"))
+        )
+    if set(record) != WITNESS_RECEIVED or not valid_number(record.get("request")):
+        return False
+    if not isinstance(record.get("method"), str) or not hash2(record.get("route_sha256")):
+        return False
+    if not hashed_items(record.get("path_segments"), {"raw_sha256", "value_sha256"}, 128):
+        return False
+    if not hashed_items(record.get("query"), {"name", "name_sha256", "value_sha256", "segment_sha256"}):
+        return False
+    if not all(isinstance(item.get("name"), str) for item in record["query"]):
+        return False
+    if not hashed_items(record.get("headers"), {"name", "value_sha256"}):
+        return False
+    if not all(isinstance(item.get("name"), str) for item in record["headers"]):
+        return False
+    return hashed_items(record.get("cookies"), {"name", "value_sha256"}) and all(
+        isinstance(item.get("name"), str) for item in record["cookies"]
+    )
+
+
+def valid_schema2_completed(record, kind):
+    if kind == "canary":
+        return set(record) == CANARY_COMPLETED and valid_number(record.get("request")) and type(record.get("response_status")) is int
+    if set(record) != WITNESS_COMPLETED or not valid_number(record.get("request")):
+        return False
+    for key in ("response_status", "body_length", "response_body_length"):
+        if type(record.get(key)) is not int or record[key] < 0:
+            return False
+    if not hash2(record.get("body_sha256")) or not hash2(record.get("response_body_sha256")):
+        return False
+    if not isinstance(record.get("content_type"), str):
+        return False
+    if not hashed_items(record.get("response_headers"), {"name", "value_sha256"}):
+        return False
+    cookies = record.get("set_cookies")
+    if not isinstance(cookies, list) or len(cookies) > 64:
+        return False
+    for cookie in cookies:
+        if not isinstance(cookie, dict) or set(cookie) != {"name", "value_sha256", "attributes"}:
+            return False
+        if not isinstance(cookie["name"], str) or not hash2(cookie["value_sha256"]):
+            return False
+        if not hashed_items(cookie["attributes"], {"name", "value_sha256"}, 16):
+            return False
+    if not hashed_items(record.get("form"), {"name", "name_sha256", "value_sha256", "segment_sha256"}):
+        return False
+    values = record.get("json")
+    if not isinstance(values, list) or len(values) > 64:
+        return False
+    for item in values:
+        if not isinstance(item, dict) or set(item) != {"selector", "type", "value_sha256"}:
+            return False
+        if not isinstance(item["selector"], str) or not isinstance(item["type"], str) or not hash2(item["value_sha256"]):
+            return False
+    return True
+
+
+def no_duplicate_pairs(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("DUPLICATE_RECORD_KEY")
+        result[key] = value
+    return result
+
+
+def parse_schema2_details(text, kind):
+    requests = []
+    by_number = {}
+    error = False
+    sealed = False
+    started = False
+    config_sha256 = ""
+    current = None
+    expected_seq = 1
+    event_count = 0
+    lines = text.splitlines()
+    if not lines:
+        return {"requests": [], "error": True, "sealed": False, "armed": False, "request_count": 0, "event_count": 0, "config_sha256": ""}
+    for line in lines:
+        try:
+            record = json.loads(line, object_pairs_hook=no_duplicate_pairs)
+            if not isinstance(record, dict) or record.get("schema") != 2 or record.get("seq") != expected_seq:
+                raise ValueError("BAD_RECORD")
+            expected_seq += 1
+            event_count += 1
+            event = record.get("event")
+            if sealed and not (event == "error" and record.get("post_seal") is True):
+                raise ValueError("AFTER_SEAL")
+            if event == "begin":
+                if started or set(record) != BEGIN_FIELDS or record.get("role") != kind or not hash2(record.get("config_sha256"), empty=True):
+                    raise ValueError("BAD_BEGIN")
+                started = True
+                config_sha256 = record["config_sha256"]
+            elif not started:
+                raise ValueError("NO_BEGIN")
+            elif event == "received":
+                if sealed or current is not None or not valid_schema2_received(record, kind):
+                    raise ValueError("BAD_RECEIVED")
+                number = record["request"]
+                if number != len(requests) + 1:
+                    raise ValueError("REQUEST_SEQUENCE")
+                combined = {key: value for key, value in record.items() if key not in {"schema", "event"}}
+                combined["complete"] = False
+                combined["incomplete"] = True
+                requests.append(combined)
+                by_number[number] = combined
+                current = number
+            elif event == "completed":
+                if sealed or current != record.get("request") or not valid_schema2_completed(record, kind):
+                    raise ValueError("BAD_COMPLETED")
+                combined = by_number[current]
+                for key, value in record.items():
+                    if key not in {"schema", "event", "request"}:
+                        combined[key] = value
+                combined["complete"] = True
+                combined["incomplete"] = False
+                current = None
+            elif event == "error":
+                if set(record) != ERROR_FIELDS or not isinstance(record.get("error"), str) or type(record.get("post_seal")) is not bool:
+                    raise ValueError("BAD_ERROR")
+                error = True
+            elif event == "seal_end":
+                if sealed or current is not None or set(record) != SEAL_FIELDS:
+                    raise ValueError("BAD_SEAL")
+                if record.get("role") != kind or record.get("request_count") != len(requests) or record.get("config_sha256") != config_sha256:
+                    raise ValueError("SEAL_COUNT")
+                sealed = True
+            elif event == "overflow":
+                if set(record) != {"schema", "event", "seq"}:
+                    raise ValueError("BAD_OVERFLOW")
+                error = True
+            else:
+                raise ValueError("UNKNOWN_EVENT")
+        except (ValueError, TypeError, json.JSONDecodeError):
+            error = True
+            event_count += 0
+    return {
+        "requests": requests,
+        "error": error,
+        "sealed": sealed,
+        "armed": bool(config_sha256),
+        "request_count": len(requests),
+        "event_count": event_count,
+        "config_sha256": config_sha256,
+    }
+
+
+def parse_witness_log_details(text):
+    lines = text.splitlines()
+    if lines:
+        try:
+            first = json.loads(lines[0], object_pairs_hook=no_duplicate_pairs)
+        except (ValueError, TypeError, json.JSONDecodeError):
+            first = None
+        if isinstance(first, dict) and first.get("schema") == 1:
+            requests, error = parse_witness_log(text)
+            return {"requests": requests, "error": error, "sealed": False, "armed": False, "request_count": len(requests), "event_count": len(requests) * 2, "config_sha256": ""}
+    return parse_schema2_details(text, "witness")
+
+
+def parse_canary_log_details(text):
+    return parse_schema2_details(text, "canary")
+
+
+def evidence_ack_matches(details, ack):
+    if not isinstance(ack, dict) or set(ack) != ACK_FIELDS:
+        return False
+    return (
+        ack.get("ok") is True and ack.get("sealed") is True and details.get("sealed") is True
+        and ack.get("error") is False and details.get("error") is False
+        and ack.get("armed") == details.get("armed")
+        and ack.get("config_sha256") == details.get("config_sha256")
+        and ack.get("request_count") == details.get("request_count")
+        and ack.get("event_count") == details.get("event_count")
+        and ack.get("error") == details.get("error")
+    )
+
+
+def demux_docker_log(raw, limit):
+    if not isinstance(raw, bytes) or limit < 1:
+        return "", True
+    output = bytearray()
+    offset = 0
+    error = False
+    while offset < len(raw):
+        if len(raw) - offset < 8 or raw[offset] not in (0, 1, 2) or raw[offset + 1:offset + 4] != b"\0\0\0":
+            return "", True
+        length = int.from_bytes(raw[offset + 4:offset + 8], "big")
+        offset += 8
+        if length > len(raw) - offset:
+            return "", True
+        output.extend(raw[offset:offset + length])
+        offset += length
+        if len(output) > limit:
+            error = True
+            break
+    try:
+        text = bytes(output).decode("utf-8")
+    except UnicodeDecodeError:
+        return "", True
+    return text, error

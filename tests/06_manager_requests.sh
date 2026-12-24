@@ -119,7 +119,7 @@ expect_output_contains "check returns witness requests as a JSON list" '"witness
 expect_output_contains "witness records response status" '"response_status":200' \
   manager_request '{"action":"check","case_id":"hello-world-a"}'
 capture manager_request '{"action":"check","case_id":"hello-world-a"}' || true
-if [[ "$COMMAND_OUTPUT" != *"hello world"* && "$COMMAND_OUTPUT" != *'"response_body'* && \
+if [[ "$COMMAND_OUTPUT" != *"hello world"* && "$COMMAND_OUTPUT" != *'"response_body":'* && \
   "$COMMAND_OUTPUT" != *"CONTROLLED_WITNESS_VALUE"* && "$COMMAND_OUTPUT" == *'"name":"object"'* && \
   "$COMMAND_OUTPUT" == *'"value_sha256"'* ]]; then
   pass "witness facts contain no response bodies or raw query values"

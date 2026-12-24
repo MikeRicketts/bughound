@@ -42,14 +42,21 @@ class FinalCheckTests(unittest.TestCase):
                 "complete": True,
                 "incomplete": False,
             }
+            config = final_check.arm_config(frozen, case, mode, payload, nonce)
             return {
                 "output": secret if payload != "hello.txt" else "",
                 "error": None,
-                "facts": {"witness_requests": [record], "witness_log_error": False},
+                "facts": {
+                    "witness_requests": [record], "witness_log_error": False,
+                    "witness_sealed": True, "canary_sealed": True,
+                    "witness_ack_valid": True, "canary_ack_valid": True,
+                    "witness_armed": True, "witness_config_sha256": hashlib.sha256(final_check.canonical(config)).hexdigest(),
+                    "app_stopped": True, "finalization_error": None,
+                },
             }
 
         frozen = {"payload": "../bughunter-private/secret.txt"}
-        case = {"case_id": "path-traversal-a-vulnerable", "control_payload": "hello.txt"}
+        case = {"case_id": "path-traversal-a-vulnerable", "proof_family": "path-a", "control_payload": "hello.txt"}
         result, reason = final_check.perform_final(
             manager,
             case,

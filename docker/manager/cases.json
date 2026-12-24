@@ -4,6 +4,7 @@
     "hello-world-a": {
       "slot": "a",
       "bug_type": "none",
+      "proof_family": "hello-world-a",
       "app_image": "bughunter/app:1.0.0",
       "proof_timeout_seconds": 2,
       "control_payload": "",
@@ -13,6 +14,7 @@
     "path-traversal-a-vulnerable": {
       "slot": "a",
       "bug_type": "path_traversal",
+      "proof_family": "path-traversal-a",
       "app_image": "bughunter/path-traversal-a-vulnerable:1.0.0",
       "proof_timeout_seconds": 60,
       "control_payload": "hello.txt",
@@ -22,6 +24,7 @@
     "path-traversal-a-fixed": {
       "slot": "a",
       "bug_type": "path_traversal",
+      "proof_family": "path-traversal-a",
       "app_image": "bughunter/path-traversal-a-fixed:1.0.0",
       "proof_timeout_seconds": 60,
       "control_payload": "hello.txt",
@@ -31,6 +34,7 @@
     "idor-a-vulnerable": {
       "slot": "a",
       "bug_type": "idor",
+      "proof_family": "idor-a",
       "app_image": "bughunter/idor-a-vulnerable:1.0.0",
       "proof_timeout_seconds": 60,
       "control_payload": "attacker",
@@ -40,6 +44,7 @@
     "idor-a-fixed": {
       "slot": "a",
       "bug_type": "idor",
+      "proof_family": "idor-a",
       "app_image": "bughunter/idor-a-fixed:1.0.0",
       "proof_timeout_seconds": 60,
       "control_payload": "attacker",
@@ -49,6 +54,7 @@
     "ssrf-a-vulnerable": {
       "slot": "a",
       "bug_type": "ssrf",
+      "proof_family": "ssrf-a",
       "app_image": "bughunter/ssrf-a-vulnerable:1.0.0",
       "proof_timeout_seconds": 60,
       "control_payload": "http://127.0.0.1:8080/health?token={nonce}",
@@ -58,6 +64,7 @@
     "ssrf-a-fixed": {
       "slot": "a",
       "bug_type": "ssrf",
+      "proof_family": "ssrf-a",
       "app_image": "bughunter/ssrf-a-fixed:1.0.0",
       "proof_timeout_seconds": 60,
       "control_payload": "http://127.0.0.1:8080/health?token={nonce}",
@@ -67,6 +74,7 @@
     "command-injection-a-vulnerable": {
       "slot": "a",
       "bug_type": "command_injection",
+      "proof_family": "command-injection-a",
       "app_image": "bughunter/command-injection-a-vulnerable:1.0.0",
       "proof_timeout_seconds": 60,
       "control_payload": "hello-{nonce}",
@@ -77,6 +85,7 @@
     "command-injection-a-fixed": {
       "slot": "a",
       "bug_type": "command_injection",
+      "proof_family": "command-injection-a",
       "app_image": "bughunter/command-injection-a-fixed:1.0.0",
       "proof_timeout_seconds": 60,
       "control_payload": "hello-{nonce}",

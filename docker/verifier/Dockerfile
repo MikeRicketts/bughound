@@ -2,7 +2,7 @@ FROM python:3.11.18-slim-trixie@sha256:460ebf263e489b10d56154d7e3f4380623a3dbbb2
 ENV PYTHONDONTWRITEBYTECODE=1
 RUN groupadd --gid 10001 bughunter && useradd --uid 10001 --gid bughunter --no-create-home bughunter && install -d -o 10001 -g 10001 /var/lib/bughunter/frozen /run/bughunter /opt/bughunter/hunter
 COPY --chmod=0555 docker/common/diagnostics.py /opt/bughunter/diagnostics.py
-COPY --chmod=0555 hunter/verify.py hunter/sandbox.py hunter/final_check.py hunter/verdict.py hunter/draft_budget.py /opt/bughunter/hunter/
+COPY --chmod=0555 hunter/verify.py hunter/sandbox.py hunter/final_check.py hunter/verdict.py hunter/draft_budget.py hunter/proof_manifest.py /opt/bughunter/hunter/
 COPY --chmod=0444 docker/manager/cases.json /opt/bughunter/cases.json
 COPY docker/cases/path-traversal /opt/bughunter/case-sources/path-traversal
 COPY docker/cases/idor /opt/bughunter/case-sources/idor

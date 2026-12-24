@@ -12,6 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from draft_budget import BudgetStateError, DraftBudget, DraftLimitError
 from final_check import perform_final
 from sandbox import request_manager
+from proof_manifest import canonical, parse_json, single_query_details, validate_bundle, validate_frozen
 
 FROZEN = Path("/var/lib/bughunter/frozen")
 SECRET_PATH = Path("/run/bughunter/verifier-secret")
@@ -30,48 +31,32 @@ class FrozenError(Exception):
     pass
 
 
-def canonical(bundle):
-    return json.dumps(bundle, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-
-
-def valid_route(route):
-    return isinstance(route, str) and route.startswith("/") and "?" not in route and "#" not in route and len(route) <= 2048
-
-
-def valid_field(field, legacy=False):
-    if legacy and field == "":
-        return True
-    return isinstance(field, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.-]{0,63}", field) is not None
-
-
-def validate_bundle(bundle):
-    if set(bundle) != {"script", "payload", "route", "payload_field"}:
-        raise ValueError("BAD_REQUEST")
-    if not isinstance(bundle["script"], str) or len(bundle["script"].encode("utf-8")) > 65536:
-        raise ValueError("SCRIPT_TOO_LARGE")
-    if not isinstance(bundle["payload"], str) or len(bundle["payload"].encode("utf-8")) > 65536:
-        raise ValueError("BAD_REQUEST")
-    if not valid_route(bundle["route"]) or not valid_field(bundle["payload_field"], bundle["route"] == "/"):
-        raise ValueError("BAD_REQUEST")
-
-
-def load_frozen(freeze_id):
-    if not re.fullmatch(r"[a-f0-9]{64}", freeze_id):
+def load_frozen(freeze_id, case=None):
+    if not isinstance(freeze_id, str) or not re.fullmatch(r"[a-f0-9]{64}", freeze_id):
         raise FrozenError("FROZEN_NOT_FOUND")
     try:
         raw = (FROZEN / f"{freeze_id}.json").read_bytes()
-        bundle = json.loads(raw)
-        if not isinstance(bundle, dict):
-            raise FrozenError("FROZEN_CONTENT_MISMATCH")
-        validate_bundle(bundle)
-        content = canonical(bundle)
-        if raw != content or hashlib.sha256(content).hexdigest() != freeze_id:
-            raise FrozenError("FROZEN_CONTENT_MISMATCH")
-        if (FROZEN / f"{freeze_id}.py").read_bytes() != bundle["script"].encode("utf-8"):
-            raise FrozenError("FROZEN_CONTENT_MISMATCH")
-        return bundle
-    except (OSError, json.JSONDecodeError, ValueError) as error:
+        script_content = (FROZEN / f"{freeze_id}.py").read_bytes()
+        expected_family = case.get("proof_family") if case is not None else None
+        return validate_frozen(raw, script_content, freeze_id, expected_family)
+    except (OSError, ValueError) as error:
         raise FrozenError("FROZEN_CONTENT_MISMATCH") from error
+
+
+def manager_proof_request(bundle, freeze_id, case_id, payload, mode, stop_witness):
+    request = {
+        "action": "run_proof",
+        "case_id": case_id,
+        "script": bundle["script"],
+        "sha256": freeze_id,
+        "payload": payload,
+        "mode": mode,
+        "stop_witness": stop_witness,
+    }
+    if bundle.get("schema") != 2:
+        request["route"] = bundle["route"]
+        request["payload_field"] = bundle["payload_field"]
+    return request
 
 
 def citation_problem(trace, case):
@@ -123,7 +108,7 @@ class Handler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", "0"))
         if length <= 0 or length > 1024 * 1024:
             raise ValueError("invalid request size")
-        value = json.loads(self.rfile.read(length))
+        value = parse_json(self.rfile.read(length))
         if not isinstance(value, dict):
             raise ValueError("request must be an object")
         return value
@@ -165,9 +150,17 @@ class Handler(BaseHTTPRequestHandler):
             bundle = {"script": request["script"], "payload": "", "route": "/", "payload_field": ""}
         elif set(request) == {"script", "payload", "route", "payload_field"}:
             bundle = {key: request[key] for key in ("script", "payload", "route", "payload_field")}
+        elif set(request) == {"schema", "executor", "case_id", "script", "payload", "manifest"}:
+            if not isinstance(request["case_id"], str):
+                raise ValueError("BAD_REQUEST")
+            case = CASES.get(request["case_id"])
+            if case is None:
+                raise ValueError("UNKNOWN_CASE")
+            bundle = {key: request[key] for key in ("schema", "executor", "script", "payload", "manifest")}
+            bundle["proof_family"] = case["proof_family"]
         else:
             raise ValueError("BAD_REQUEST")
-        validate_bundle(bundle)
+        validate_bundle(bundle, bundle.get("proof_family"))
         content = canonical(bundle)
         freeze_id = hashlib.sha256(content).hexdigest()
         script_content = bundle["script"].encode("utf-8")
@@ -207,12 +200,14 @@ class Handler(BaseHTTPRequestHandler):
             hypothesis_id = request["hypothesis_id"]
         else:
             raise ValueError("BAD_REQUEST")
+        if not isinstance(case_id, str):
+            raise ValueError("BAD_REQUEST")
         if case_id not in CASES:
             self.send_json(400, {"error": "UNKNOWN_CASE"})
             return
         freeze_id = request["freeze_id"]
-        bundle = load_frozen(freeze_id)
         case = CASES[case_id]
+        bundle = load_frozen(freeze_id, case)
         with OPERATION_LOCK:
             usage = DRAFT_BUDGET.consume(hypothesis_id)
             if case["bug_type"] != "none":
@@ -221,17 +216,10 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_json(502, {"error": "PREPARE_FAILED"})
                     return
             payload = bundle["payload"].replace("{nonce}", secrets.token_hex(32))
-            status, body = request_manager({
-                "action": "run_proof",
-                "case_id": case_id,
-                "script": bundle["script"],
-                "sha256": freeze_id,
-                "payload": payload,
-                "route": bundle["route"],
-                "payload_field": bundle["payload_field"],
-                "mode": "draft",
-                "stop_witness": False,
-            }, timeout=case["proof_timeout_seconds"] + 20)
+            status, body = request_manager(
+                manager_proof_request(bundle, freeze_id, case_id, payload, "draft", False),
+                timeout=case["proof_timeout_seconds"] + 20,
+            )
         if status == 504:
             self.send_json(504, {"error": "TIMEOUT"})
         elif status != 200:
@@ -249,16 +237,18 @@ class Handler(BaseHTTPRequestHandler):
         if set(request) != {"freeze_id", "case_id", "trace"}:
             raise ValueError("BAD_REQUEST")
         case_id = request["case_id"]
+        if not isinstance(case_id, str):
+            raise ValueError("BAD_REQUEST")
         if case_id not in CASES:
             self.send_json(400, {"error": "UNKNOWN_CASE"})
             return
+        case = dict(CASES[case_id])
+        case["case_id"] = case_id
         try:
-            bundle = load_frozen(request["freeze_id"])
+            bundle = load_frozen(request["freeze_id"], case)
         except FrozenError:
             self.send_json(200, {"verdict": "LEAD", "reason": "FROZEN_CONTENT_MISMATCH"})
             return
-        case = dict(CASES[case_id])
-        case["case_id"] = case_id
         problem = citation_problem(request["trace"], case)
         key = (request["freeze_id"], case_id)
         if problem:
@@ -278,17 +268,10 @@ class Handler(BaseHTTPRequestHandler):
             status, body = request_manager({"action": "reset", "case_id": execution_case, "secret": secret}, timeout=30)
             if status != 200:
                 return {"output": "", "error": "PREPARE_FAILED", "facts": {}}
-            status, body = request_manager({
-                "action": "run_proof",
-                "case_id": execution_case,
-                "script": bundle["script"],
-                "sha256": request["freeze_id"],
-                "payload": payload,
-                "route": bundle["route"],
-                "payload_field": bundle["payload_field"],
-                "mode": mode,
-                "stop_witness": True,
-            }, timeout=case["proof_timeout_seconds"] + 20)
+            status, body = request_manager(
+                manager_proof_request(bundle, request["freeze_id"], execution_case, payload, mode, True),
+                timeout=case["proof_timeout_seconds"] + 20,
+            )
             error = None
             output = ""
             if status == 504:
@@ -307,8 +290,12 @@ class Handler(BaseHTTPRequestHandler):
                 error = "WITNESS_NOT_STOPPED"
             return {"output": output, "error": error, "facts": facts}
 
+        if bundle.get("schema") == 2:
+            route, field = single_query_details(bundle)
+        else:
+            route, field = bundle["route"], bundle["payload_field"]
         with OPERATION_LOCK:
-            state, reason = perform_final(execute, case, bundle, bundle["route"], bundle["payload_field"])
+            state, reason = perform_final(execute, case, bundle, route, field)
         self.send_json(200, {"verdict": state, "reason": reason})
 
     def log_message(self, format_string, *args):

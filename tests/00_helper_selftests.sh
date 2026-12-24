@@ -13,6 +13,10 @@ expect_success "final container freshness audit unit tests" \
   bash -c 'cd "$1" && python3 -m unittest -v tests/test_final_freshness.py' _ "$ROOT"
 expect_success "persistent draft-budget unit tests" \
   bash -c 'cd "$1" && python3 -m unittest -v tests/test_draft_budget.py' _ "$ROOT"
+expect_success "versioned proof-manifest and observed-traffic unit tests" \
+  bash -c 'cd "$1" && python3 -m unittest -v tests/test_proof_manifest.py' _ "$ROOT"
+expect_success "sealed schema-two evidence and structured-value unit tests" \
+  bash -c 'cd "$1" && python3 -m unittest -v tests/test_evidence.py' _ "$ROOT"
 expect_exit "an unknown diagnostics subcommand is usage error 64, never blocked" 64 \
   python3 "$DIAG_SOURCE" not-implemented
 

@@ -1,5 +1,6 @@
 """Fail-closed verdict rules for single-request output-based cases."""
 import hashlib
+from urllib.parse import quote_plus
 
 
 def payload_parts(record, field):
@@ -10,6 +11,23 @@ def ssrf_problem(execution, mode, prefix):
     facts = execution.get("facts") or {}
     if facts.get("canary_running") is not True:
         return f"{prefix}_CANARY_NOT_RUNNING"
+    if facts.get("canary_log_error"):
+        return f"{prefix}_CANARY_LOG_ERROR"
+    if "canary_requests" in facts:
+        records = facts["canary_requests"]
+        if not isinstance(records, list):
+            return f"{prefix}_CANARY_LOG_INVALID"
+        if mode == "control":
+            return f"{prefix}_NOT_SILENT" if records else None
+        if len(records) != 1:
+            return f"{prefix}_CANARY_REQUEST_COUNT"
+        record = records[0]
+        expected = hashlib.sha256(f"/{execution['nonce']}".encode("ascii")).hexdigest()
+        if record.get("method") != "GET" or record.get("path_sha256") != expected:
+            return f"{prefix}_CANARY_TOKEN_MISSING"
+        if not record.get("complete") or record.get("incomplete"):
+            return f"{prefix}_CANARY_INCOMPLETE"
+        return None
     log = facts.get("canary_log")
     if not isinstance(log, str):
         return f"{prefix}_CANARY_LOG_INVALID"
@@ -75,7 +93,8 @@ def execution_problem(execution, mode, round_number, all_secrets, route, field, 
         return f"{prefix}_UNSUPPORTED_BUG_TYPE"
     if mode == "control" and any(other and other in output for other in all_secrets):
         return f"{prefix}_NOT_SILENT"
-    if record.get("route") != route:
+    route_hash = hashlib.sha256(route.encode("utf-8")).hexdigest()
+    if record.get("route") != route and record.get("route_sha256") != route_hash:
         return f"{prefix}_ROUTE_MISMATCH"
     indexes = payload_parts(record, field)
     if len(indexes) != 1:
@@ -89,7 +108,7 @@ def execution_problem(execution, mode, round_number, all_secrets, route, field, 
 def raw_requests_match(attack, control, field):
     first = attack["facts"]["witness_requests"][0]
     second = control["facts"]["witness_requests"][0]
-    for key in ("method", "route", "headers", "body_length", "body_sha256"):
+    for key in ("method", "route", "route_sha256", "headers", "body_length", "body_sha256"):
         if first.get(key) != second.get(key):
             return False
     first_indexes = payload_parts(first, field)
@@ -107,6 +126,66 @@ def evaluate_rounds(rounds, route, field, bug_type="path_traversal"):
     for round_number, pair in enumerate(rounds, 1):
         for mode in ("attack", "control"):
             problem = execution_problem(pair[mode], mode, round_number, all_secrets, route, field, bug_type)
+            if problem:
+                return "LEAD", problem
+        if not raw_requests_match(pair["attack"], pair["control"], field):
+            return "LEAD", f"ROUND_{round_number}_REQUEST_MISMATCH"
+    return "REPRODUCED", "ALL_CHECKS_PASSED"
+
+
+def query_part(name, value):
+    raw = f"{quote_plus(name)}={quote_plus(value)}"
+    return {
+        "name": name,
+        "name_sha256": hashlib.sha256(name.encode("utf-8")).hexdigest(),
+        "value_sha256": hashlib.sha256(value.encode("utf-8")).hexdigest(),
+        "segment_sha256": hashlib.sha256(raw.encode("utf-8")).hexdigest(),
+    }
+
+
+def expected_header(name, value):
+    return {"name": name.lower(), "value_sha256": hashlib.sha256(value.encode("utf-8")).hexdigest()}
+
+
+def manifest_request_problem(execution, step, selected_query, prefix):
+    record = execution["facts"]["witness_requests"][0]
+    route_hash = hashlib.sha256(step["route"].encode("utf-8")).hexdigest()
+    if record.get("method") != step["method"] or (
+        record.get("route") != step["route"] and record.get("route_sha256") != route_hash
+    ):
+        return f"{prefix}_MANIFEST_REQUEST"
+    if record.get("response_status") != step["response_status"] or record.get("body_length") != 0:
+        return f"{prefix}_MANIFEST_REQUEST"
+    if record.get("body_sha256") != hashlib.sha256(b"").hexdigest():
+        return f"{prefix}_MANIFEST_REQUEST"
+    expected_query = []
+    for index, entry in enumerate(step["query"]):
+        value = execution["payload"] if index == selected_query else entry["value"]
+        expected_query.append(query_part(entry["name"], value))
+    if record.get("query") != expected_query:
+        return f"{prefix}_MANIFEST_QUERY"
+    expected_headers = [expected_header("Host", "app:8080"), expected_header("Accept-Encoding", "identity")]
+    expected_headers.extend(expected_header(item["name"], item["value"]) for item in step["headers"])
+    if record.get("headers") != expected_headers:
+        return f"{prefix}_MANIFEST_HEADERS"
+    return None
+
+
+def evaluate_manifest_rounds(rounds, case, frozen):
+    step = frozen["manifest"]["steps"][0]
+    route = step["route"]
+    field = step["query"][frozen["manifest"]["payload_selector"]["query"]]["name"]
+    selected_query = frozen["manifest"]["payload_selector"]["query"]
+    bug_type = case.get("bug_type", "path_traversal")
+    all_secrets = [execution["secret"] for pair in rounds for execution in (pair["attack"], pair["control"])]
+    for round_number, pair in enumerate(rounds, 1):
+        for mode in ("attack", "control"):
+            execution = pair[mode]
+            prefix = f"ROUND_{round_number}_{mode.upper()}"
+            problem = execution_problem(execution, mode, round_number, all_secrets, route, field, bug_type)
+            if problem:
+                return "LEAD", problem
+            problem = manifest_request_problem(execution, step, selected_query, prefix)
             if problem:
                 return "LEAD", problem
         if not raw_requests_match(pair["attack"], pair["control"], field):
