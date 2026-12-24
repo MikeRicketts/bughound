@@ -12,7 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from draft_budget import BudgetStateError, DraftBudget, DraftLimitError
 from final_check import perform_final
 from sandbox import request_manager
-from proof_manifest import canonical, parse_json, single_query_details, validate_bundle, validate_frozen
+from proof_manifest import canonical, manifest_details, parse_json, validate_bundle, validate_frozen
 
 FROZEN = Path("/var/lib/bughunter/frozen")
 SECRET_PATH = Path("/run/bughunter/verifier-secret")
@@ -38,12 +38,12 @@ def load_frozen(freeze_id, case=None):
         raw = (FROZEN / f"{freeze_id}.json").read_bytes()
         script_content = (FROZEN / f"{freeze_id}.py").read_bytes()
         expected_family = case.get("proof_family") if case is not None else None
-        return validate_frozen(raw, script_content, freeze_id, expected_family)
+        return validate_frozen(raw, script_content, freeze_id, expected_family, case=case)
     except (OSError, ValueError) as error:
         raise FrozenError("FROZEN_CONTENT_MISMATCH") from error
 
 
-def manager_proof_request(bundle, freeze_id, case_id, payload, mode, stop_witness):
+def manager_proof_request(bundle, freeze_id, case_id, payload, mode, stop_witness, attacker=None):
     request = {
         "action": "run_proof",
         "case_id": case_id,
@@ -56,7 +56,16 @@ def manager_proof_request(bundle, freeze_id, case_id, payload, mode, stop_witnes
     if bundle.get("schema") != 2:
         request["route"] = bundle["route"]
         request["payload_field"] = bundle["payload_field"]
+    if bundle.get("executor") == "python-auth-sequence-v1":
+        request["attacker"] = attacker
     return request
+
+
+def proof_credentials(case):
+    return {
+        "attacker": {"username": case["auth"]["attacker_username"], "password": secrets.token_hex(16)},
+        "victim": {"username": case["auth"]["victim_username"], "password": secrets.token_hex(16)},
+    }
 
 
 def citation_problem(trace, case):
@@ -146,21 +155,28 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(502, {"error": "VERIFIER_ERROR"})
 
     def freeze(self, request):
+        case = None
         if set(request) == {"script"}:
             bundle = {"script": request["script"], "payload": "", "route": "/", "payload_field": ""}
         elif set(request) == {"script", "payload", "route", "payload_field"}:
             bundle = {key: request[key] for key in ("script", "payload", "route", "payload_field")}
-        elif set(request) == {"schema", "executor", "case_id", "script", "payload", "manifest"}:
+        elif set(request) in (
+            {"schema", "executor", "case_id", "script", "payload", "manifest"},
+            {"schema", "executor", "case_id", "script", "payload", "manifest", "policy_sha256"},
+        ):
             if not isinstance(request["case_id"], str):
                 raise ValueError("BAD_REQUEST")
             case = CASES.get(request["case_id"])
             if case is None:
                 raise ValueError("UNKNOWN_CASE")
-            bundle = {key: request[key] for key in ("schema", "executor", "script", "payload", "manifest")}
+            keys = {"schema", "executor", "script", "payload", "manifest"}
+            if "policy_sha256" in request:
+                keys.add("policy_sha256")
+            bundle = {key: request[key] for key in keys}
             bundle["proof_family"] = case["proof_family"]
         else:
             raise ValueError("BAD_REQUEST")
-        validate_bundle(bundle, bundle.get("proof_family"))
+        validate_bundle(bundle, bundle.get("proof_family"), case=case)
         content = canonical(bundle)
         freeze_id = hashlib.sha256(content).hexdigest()
         script_content = bundle["script"].encode("utf-8")
@@ -210,14 +226,21 @@ class Handler(BaseHTTPRequestHandler):
         bundle = load_frozen(freeze_id, case)
         with OPERATION_LOCK:
             usage = DRAFT_BUDGET.consume(hypothesis_id)
+            round_auth = proof_credentials(case) if case.get("auth") else None
             if case["bug_type"] != "none":
-                status, body = request_manager({"action": "reset", "case_id": case_id, "secret": secrets.token_hex(32)}, timeout=30)
+                reset_request = {"action": "reset", "case_id": case_id, "secret": secrets.token_hex(32)}
+                if round_auth is not None:
+                    reset_request["credentials"] = round_auth
+                status, body = request_manager(reset_request, timeout=30)
                 if status != 200:
                     self.send_json(502, {"error": "PREPARE_FAILED"})
                     return
             payload = bundle["payload"].replace("{nonce}", secrets.token_hex(32))
             status, body = request_manager(
-                manager_proof_request(bundle, freeze_id, case_id, payload, "draft", False),
+                manager_proof_request(
+                    bundle, freeze_id, case_id, payload, "draft", False,
+                    round_auth["attacker"] if round_auth is not None else None,
+                ),
                 timeout=case["proof_timeout_seconds"] + 20,
             )
         if status == 504:
@@ -264,12 +287,18 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(200, {"verdict": "LEAD", "reason": "UNSUPPORTED_CASE"})
             return
 
-        def execute(execution_case, secret, nonce, payload, mode):
-            status, body = request_manager({"action": "reset", "case_id": execution_case, "secret": secret}, timeout=30)
+        def execute(execution_case, secret, nonce, payload, mode, round_auth=None):
+            reset_request = {"action": "reset", "case_id": execution_case, "secret": secret}
+            if round_auth is not None:
+                reset_request["credentials"] = round_auth
+            status, body = request_manager(reset_request, timeout=30)
             if status != 200:
                 return {"output": "", "error": "PREPARE_FAILED", "facts": {}}
             status, body = request_manager(
-                manager_proof_request(bundle, request["freeze_id"], execution_case, payload, mode, True),
+                manager_proof_request(
+                    bundle, request["freeze_id"], execution_case, payload, mode, True,
+                    round_auth["attacker"] if round_auth is not None else None,
+                ),
                 timeout=case["proof_timeout_seconds"] + 20,
             )
             error = None
@@ -291,7 +320,7 @@ class Handler(BaseHTTPRequestHandler):
             return {"output": output, "error": error, "facts": facts}
 
         if bundle.get("schema") == 2:
-            route, field = single_query_details(bundle)
+            route, field = manifest_details(bundle, case=case)
         else:
             route, field = bundle["route"], bundle["payload_field"]
         with OPERATION_LOCK:

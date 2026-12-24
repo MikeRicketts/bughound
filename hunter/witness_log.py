@@ -152,17 +152,17 @@ def valid_schema2_completed(record, kind):
         return False
     if not isinstance(record.get("content_type"), str):
         return False
-    if not hashed_items(record.get("response_headers"), {"name", "value_sha256"}):
+    if not hashed_items(record.get("response_headers"), {"name", "value_sha256"}, 16):
         return False
     cookies = record.get("set_cookies")
-    if not isinstance(cookies, list) or len(cookies) > 64:
+    if not isinstance(cookies, list) or len(cookies) > 4:
         return False
     for cookie in cookies:
         if not isinstance(cookie, dict) or set(cookie) != {"name", "value_sha256", "attributes"}:
             return False
         if not isinstance(cookie["name"], str) or not hash2(cookie["value_sha256"]):
             return False
-        if not hashed_items(cookie["attributes"], {"name", "value_sha256"}, 16):
+        if not hashed_items(cookie["attributes"], {"name", "value_sha256"}, 8):
             return False
     if not hashed_items(record.get("form"), {"name", "name_sha256", "value_sha256", "segment_sha256"}):
         return False
@@ -195,6 +195,7 @@ def parse_schema2_details(text, kind):
     config_sha256 = ""
     current = None
     expected_seq = 1
+    record_schema = None
     event_count = 0
     lines = text.splitlines()
     if not lines:
@@ -202,7 +203,13 @@ def parse_schema2_details(text, kind):
     for line in lines:
         try:
             record = json.loads(line, object_pairs_hook=no_duplicate_pairs)
-            if not isinstance(record, dict) or record.get("schema") != 2 or record.get("seq") != expected_seq:
+            if not isinstance(record, dict) or record.get("seq") != expected_seq:
+                raise ValueError("BAD_RECORD")
+            if record_schema is None:
+                if record.get("schema") not in {2, 3, 4} or record.get("event") != "begin":
+                    raise ValueError("BAD_RECORD")
+                record_schema = record["schema"]
+            if record.get("schema") != record_schema:
                 raise ValueError("BAD_RECORD")
             expected_seq += 1
             event_count += 1
@@ -225,6 +232,12 @@ def parse_schema2_details(text, kind):
                 combined = {key: value for key, value in record.items() if key not in {"schema", "event"}}
                 combined["complete"] = False
                 combined["incomplete"] = True
+                combined["occurrences"] = []
+                combined["response_lines"] = []
+                combined["_occurrence_events"] = 0
+                combined["_line_events"] = 0
+                combined["_binding_events"] = 0
+                combined["binding_facts"] = []
                 requests.append(combined)
                 by_number[number] = combined
                 current = number
@@ -238,6 +251,49 @@ def parse_schema2_details(text, kind):
                 combined["complete"] = True
                 combined["incomplete"] = False
                 current = None
+            elif event == "occurrences":
+                if record_schema not in {3, 4} or set(record) != {"schema", "event", "seq", "request", "matches"}:
+                    raise ValueError("BAD_OCCURRENCES")
+                number = record.get("request")
+                matches = record.get("matches")
+                if number not in by_number or not isinstance(matches, list) or len(matches) > 32:
+                    raise ValueError("BAD_OCCURRENCES")
+                for match in matches:
+                    if not isinstance(match, dict) or set(match) != {"id", "encoding", "location", "count"}:
+                        raise ValueError("BAD_OCCURRENCES")
+                    if match["id"] not in {"payload", "nonce"} or match["encoding"] not in {"raw", "url", "form", "double_url", "double_form", "base64", "base64_url"}:
+                        raise ValueError("BAD_OCCURRENCES")
+                    if not isinstance(match["location"], str) or len(match["location"]) > 128 or type(match["count"]) is not int or not 1 <= match["count"] <= 64:
+                        raise ValueError("BAD_OCCURRENCES")
+                by_number[number]["occurrences"].extend(matches)
+                by_number[number]["_occurrence_events"] += 1
+            elif event == "response_lines":
+                if record_schema not in {3, 4} or set(record) != {"schema", "event", "seq", "request", "lines"}:
+                    raise ValueError("BAD_RESPONSE_LINES")
+                number = record.get("request")
+                lines = record.get("lines")
+                if number not in by_number or not isinstance(lines, list) or len(lines) > 64 or any(not hash2(line) for line in lines):
+                    raise ValueError("BAD_RESPONSE_LINES")
+                by_number[number]["response_lines"] = lines
+                by_number[number]["_line_events"] += 1
+            elif event == "binding_facts":
+                if record_schema != 4 or set(record) != {"schema", "event", "seq", "request", "facts"}:
+                    raise ValueError("BAD_BINDING_FACTS")
+                number = record.get("request")
+                facts = record.get("facts")
+                if number not in by_number or not isinstance(facts, list) or len(facts) > 128:
+                    raise ValueError("BAD_BINDING_FACTS")
+                for fact in facts:
+                    if not isinstance(fact, dict) or set(fact) != {"location", "value_sha256", "length", "alphabet", "canonical"}:
+                        raise ValueError("BAD_BINDING_FACTS")
+                    if not isinstance(fact["location"], str) or len(fact["location"]) > 128 or not hash2(fact["value_sha256"]):
+                        raise ValueError("BAD_BINDING_FACTS")
+                    if type(fact["canonical"]) is not bool:
+                        raise ValueError("BAD_BINDING_FACTS")
+                    if type(fact["length"]) is not int or not 0 <= fact["length"] <= 65536 or fact["alphabet"] not in {"hex", "alnum", "other"}:
+                        raise ValueError("BAD_BINDING_FACTS")
+                by_number[number]["binding_facts"].extend(facts)
+                by_number[number]["_binding_events"] += 1
             elif event == "error":
                 if set(record) != ERROR_FIELDS or not isinstance(record.get("error"), str) or type(record.get("post_seal")) is not bool:
                     raise ValueError("BAD_ERROR")
@@ -247,6 +303,11 @@ def parse_schema2_details(text, kind):
                     raise ValueError("BAD_SEAL")
                 if record.get("role") != kind or record.get("request_count") != len(requests) or record.get("config_sha256") != config_sha256:
                     raise ValueError("SEAL_COUNT")
+                if record_schema in {3, 4} and any(
+                    item["_occurrence_events"] != 2 or item["_line_events"] != 1
+                    or record_schema == 4 and item["_binding_events"] != 2 for item in requests
+                ):
+                    raise ValueError("MISSING_SCHEMA_EVENTS")
                 sealed = True
             elif event == "overflow":
                 if set(record) != {"schema", "event", "seq"}:
@@ -257,6 +318,17 @@ def parse_schema2_details(text, kind):
         except (ValueError, TypeError, json.JSONDecodeError):
             error = True
             event_count += 0
+    if record_schema in {3, 4} and (
+        not requests or any(
+            item["_occurrence_events"] != 2 or item["_line_events"] != 1
+            or record_schema == 4 and item["_binding_events"] != 2 for item in requests
+        )
+    ):
+        error = True
+    for item in requests:
+        item.pop("_occurrence_events", None)
+        item.pop("_line_events", None)
+        item.pop("_binding_events", None)
     return {
         "requests": requests,
         "error": error,

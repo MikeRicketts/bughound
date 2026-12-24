@@ -18,7 +18,7 @@ from urllib.parse import quote
 from witness_log import (
     demux_docker_log, evidence_ack_matches, parse_canary_log_details, parse_witness_log_details,
 )
-from proof_manifest import arm_config, canonical, parse_json, single_query_details, validate_frozen
+from proof_manifest import arm_config, canonical, manifest_details, parse_json, validate_frozen
 
 API_VERSION = "v1.57"
 REGISTRY = json.loads(Path("/opt/bughunter/cases.json").read_text(encoding="utf-8"))
@@ -38,6 +38,7 @@ FINAL_SNAPSHOT = None
 FINALIZATION_ERROR = None
 WITNESS_ACK = None
 CANARY_ACK = None
+ROUND_AUTH_HASH = None
 MAX_LOG_BYTES = 256 * 1024
 MAX_FACTS_BYTES = 1024 * 1024
 
@@ -58,8 +59,9 @@ select_images_and_names()
 
 
 def clear_execution_state():
-    global PROOF_NONCE, FINAL_PENDING, FINAL_SNAPSHOT, FINALIZATION_ERROR, WITNESS_ACK, CANARY_ACK
+    global PROOF_NONCE, FINAL_PENDING, FINAL_SNAPSHOT, FINALIZATION_ERROR, WITNESS_ACK, CANARY_ACK, ROUND_AUTH_HASH
     PROOF_NONCE = None
+    ROUND_AUTH_HASH = None
     FINAL_PENDING = False
     FINAL_SNAPSHOT = None
     FINALIZATION_ERROR = None
@@ -298,13 +300,26 @@ class Docker:
         finally:
             sock.close()
 
-    def seed(self, secret):
+    def seed(self, secret, credentials=None):
         if not re.fullmatch(r"[a-f0-9]{64}", secret):
             raise ValueError("BAD_SECRET")
         program = CASE.get("seed_program")
         if not program:
             raise ValueError("SEED_FAILED")
-        input_data = json.dumps({"secret": secret}, separators=(",", ":")).encode("utf-8")
+        input_value = {"secret": secret}
+        if CASE.get("auth"):
+            if not isinstance(credentials, dict) or set(credentials) != {"attacker", "victim"}:
+                raise ValueError("BAD_CREDENTIALS")
+            for role, username_key in (("attacker", "attacker_username"), ("victim", "victim_username")):
+                person = credentials[role]
+                if not isinstance(person, dict) or set(person) != {"username", "password"}:
+                    raise ValueError("BAD_CREDENTIALS")
+                if person["username"] != CASE["auth"][username_key] or not isinstance(person["password"], str) or not 16 <= len(person["password"]) <= 128:
+                    raise ValueError("BAD_CREDENTIALS")
+            input_value["credentials"] = credentials
+        elif credentials is not None:
+            raise ValueError("BAD_CREDENTIALS")
+        input_data = json.dumps(input_value, separators=(",", ":")).encode("utf-8")
         self.exec_with_input(NAMES["app"], ["python3", program], input_data)
 
     def control(self, role, action, config=None):
@@ -333,7 +348,8 @@ class Docker:
             return ack
         raise ValueError("CONTROL_FAILED")
 
-    def start(self, secret=None):
+    def start(self, secret=None, credentials=None):
+        global ROUND_AUTH_HASH
         clear_execution_state()
         started = int(time.time())
         try:
@@ -342,7 +358,9 @@ class Docker:
                     raise ValueError("TARGET_ALREADY_RUNNING")
                 self.create("app", started)
                 self.wait_app_ready()
-                self.seed(secret or "")
+                self.seed(secret or "", credentials)
+                if CASE.get("auth"):
+                    ROUND_AUTH_HASH = hashlib.sha256(canonical(credentials["attacker"])).hexdigest()
                 for role in ("canary", "witness", "probe"):
                     self.create(role, started)
             else:
@@ -396,7 +414,7 @@ class Docker:
         self.remove(NAMES["probe"])
         self.create("probe", int(time.time()))
 
-    def run_proof(self, script, sha256, payload, route, field, mode, stop_after=False, versioned=False):
+    def run_proof(self, script, sha256, payload, route, field, mode, stop_after=False, versioned=False, attacker=None):
         global PROOF_NONCE, FINAL_PENDING, FINAL_SNAPSHOT, FINALIZATION_ERROR, WITNESS_ACK
         PROOF_NONCE = None
         if stop_after:
@@ -409,11 +427,11 @@ class Docker:
             frozen_bytes = open(frozen_path, "rb").read()
             frozen_script = os.path.join(FROZEN_DIR, f"{sha256}.py")
             script_content = open(frozen_script, "rb").read()
-            bundle = validate_frozen(frozen_bytes, script_content, sha256, CASE["proof_family"])
+            bundle = validate_frozen(frozen_bytes, script_content, sha256, CASE["proof_family"], case=CASE)
             if bundle["script"] != script or (bundle.get("schema") == 2) != versioned:
                 raise ValueError("FROZEN_CONTENT_MISMATCH")
             if bundle.get("schema") == 2:
-                route, field = single_query_details(bundle)
+                route, field = manifest_details(bundle, case=CASE)
             elif bundle["route"] != route or bundle["payload_field"] != field:
                 raise ValueError("FROZEN_CONTENT_MISMATCH")
             template = CASE["control_payload"] if mode == "control" else bundle["payload"]
@@ -429,17 +447,30 @@ class Docker:
         if state is None or not state["State"]["Running"]:
             raise ValueError("TARGET_NOT_RUNNING")
         try:
+            if bundle.get("executor") == "python-auth-sequence-v1":
+                if not isinstance(attacker, dict) or set(attacker) != {"username", "password"}:
+                    raise ValueError("BAD_CREDENTIALS")
+                if ROUND_AUTH_HASH is None or hashlib.sha256(canonical(attacker)).hexdigest() != ROUND_AUTH_HASH:
+                    raise ValueError("BAD_CREDENTIALS")
+            elif attacker is not None:
+                raise ValueError("BAD_CREDENTIALS")
             if CASE["bug_type"] != "none":
                 WITNESS_ACK = self.control(
-                    "witness", "arm", arm_config(bundle, CASE, mode, payload, PROOF_NONCE)
+                    "witness", "arm", arm_config(bundle, CASE, mode, payload, PROOF_NONCE, attacker)
                 )
+            environment = [f"BUGHUNTER_PAYLOAD={payload}"]
+            if bundle.get("executor") == "python-auth-sequence-v1":
+                environment.extend([
+                    f"BUGHUNTER_ATTACKER_USERNAME={attacker['username']}",
+                    f"BUGHUNTER_ATTACKER_PASSWORD={attacker['password']}",
+                ])
             body = self.request("POST", f"/containers/{quote(NAMES['probe'])}/exec", {
                 "AttachStdout": True,
                 "AttachStderr": True,
                 "Tty": False,
                 "Cmd": ["python3", f"{FROZEN_DIR}/{sha256}.py"],
                 "WorkingDir": "/tmp",
-                "Env": [f"BUGHUNTER_PAYLOAD={payload}"],
+                "Env": environment,
             })
             exec_id = json.loads(body)["Id"]
             try:
@@ -657,25 +688,29 @@ class Handler(BaseHTTPRequestHandler):
             if action == "run_proof":
                 full = {"action", "case_id", "script", "sha256", "payload", "route", "payload_field", "mode", "stop_witness"}
                 manifest = {"action", "case_id", "script", "sha256", "payload", "mode", "stop_witness"}
+                auth_manifest = manifest | {"attacker"}
                 legacy = {"action", "case_id", "script", "sha256"}
-                if set(request) not in (full, manifest, legacy):
+                if set(request) not in (full, manifest, auth_manifest, legacy):
                     raise ValueError("UNKNOWN_FIELD")
             elif action in {"start", "reset"} and case["bug_type"] != "none":
-                if set(request) != {"action", "case_id", "secret"}:
+                allowed = {"action", "case_id", "secret"}
+                if case.get("auth"):
+                    allowed.add("credentials")
+                if set(request) != allowed:
                     raise ValueError("UNKNOWN_FIELD")
             elif set(request) != {"action", "case_id"}:
                 raise ValueError("UNKNOWN_FIELD")
             with manager_lock:
                 activate_case(case_id)
                 if action == "start":
-                    docker.start(request.get("secret"))
+                    docker.start(request.get("secret"), request.get("credentials"))
                     result = {"started": True}
                 elif action == "stop":
                     docker.stop()
                     result = {"stopped": True}
                 elif action == "reset":
                     docker.stop()
-                    docker.start(request.get("secret"))
+                    docker.start(request.get("secret"), request.get("credentials"))
                     result = facts()
                 elif action == "check":
                     result = facts()
@@ -685,7 +720,8 @@ class Handler(BaseHTTPRequestHandler):
                     payload = request.get("payload", "")
                     route = request.get("route", "/")
                     field = request.get("payload_field", "")
-                    versioned_request = set(request) == manifest
+                    versioned_request = set(request) in (manifest, auth_manifest)
+                    attacker = request.get("attacker")
                     mode = request.get("mode", "draft")
                     stop_after = request.get("stop_witness", False)
                     if not isinstance(script, str) or len(script.encode("utf-8")) > 65536:
@@ -704,7 +740,7 @@ class Handler(BaseHTTPRequestHandler):
                     if not isinstance(mode, str) or mode not in {"attack", "control", "draft"} or not isinstance(stop_after, bool):
                         raise ValueError("BAD_PROOF")
                     output = docker.run_proof(
-                        script, sha256, payload, route, field, mode, stop_after, versioned_request
+                        script, sha256, payload, route, field, mode, stop_after, versioned_request, attacker
                     )
                     result = {"sha256": sha256, "output": output}
             self.send_json(200, result)
@@ -717,9 +753,9 @@ class Handler(BaseHTTPRequestHandler):
             known = {
                 "UNKNOWN_ACTION", "UNKNOWN_CASE", "UNKNOWN_FIELD", "BAD_REQUEST", "BAD_PROOF", "BAD_SECRET",
                 "FROZEN_CONTENT_MISMATCH", "TARGET_NOT_RUNNING", "TARGET_NOT_READY", "TARGET_ALREADY_RUNNING",
-                "SEED_FAILED", "PROBE_ERROR",
+                "SEED_FAILED", "PROBE_ERROR", "BAD_CREDENTIALS",
             }
-            detail = "" if code in {"BAD_SECRET", "SEED_FAILED"} else str(error)[:4096]
+            detail = "" if code in {"BAD_SECRET", "SEED_FAILED", "BAD_CREDENTIALS"} else str(error)[:4096]
             self.send_json(400, {"error": code if code in known else "BAD_REQUEST", "detail": detail})
         except Exception as error:
             print(f"manager error: {type(error).__name__}: {error}", flush=True)

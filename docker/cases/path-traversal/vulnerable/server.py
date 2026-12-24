@@ -2,7 +2,7 @@
 """Tiny intentionally vulnerable path-traversal target."""
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, unquote
 
 BASE = Path("/tmp/bughunter-public")
 BASE.mkdir(mode=0o700, exist_ok=True)
@@ -25,6 +25,9 @@ class Handler(BaseHTTPRequestHandler):
         if route == "/health":
             self.reply(200, b"ready\n")
             return
+        if route.startswith("/download-path/"):
+            self.download(unquote(route.removeprefix("/download-path/")))
+            return
         if route != "/download":
             self.reply(404, b"not found\n")
             return
@@ -38,6 +41,40 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(404, b"not found\n")
             return
         self.reply(200, body)
+
+    def download(self, value):
+        candidate = BASE / value
+        if candidate.is_dir():
+            candidate = candidate / "bughunter-private/secret.txt"
+        try:
+            body = candidate.read_bytes()
+        except OSError:
+            self.reply(404, b"not found\n")
+            return
+        self.reply(200, body)
+
+    def do_POST(self):
+        import json
+        if self.path != "/download":
+            self.reply(404, b"not found\n")
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if length < 0 or length > 65536:
+                raise ValueError("bad length")
+            body = self.rfile.read(length)
+            if self.headers.get("Content-Type") == "application/x-www-form-urlencoded":
+                values = parse_qs(body.decode("ascii"), keep_blank_values=True).get("file", [])
+            elif self.headers.get("Content-Type") == "application/json":
+                values = [json.loads(body)["file"]]
+            else:
+                raise ValueError("bad content type")
+            if len(values) != 1 or not isinstance(values[0], str):
+                raise ValueError("one file required")
+        except (ValueError, UnicodeError, json.JSONDecodeError, KeyError):
+            self.reply(400, b"one file required\n")
+            return
+        self.download(values[0])
 
 
 ThreadingHTTPServer.allow_reuse_address = True

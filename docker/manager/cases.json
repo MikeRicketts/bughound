@@ -51,6 +51,78 @@
       "seed_program": "/opt/bughunter/seed.py",
       "source": "idor/fixed"
     },
+    "workflow-a-vulnerable": {
+      "slot": "a",
+      "bug_type": "idor",
+      "proof_family": "workflow-a",
+      "app_image": "bughunter/workflow-a-vulnerable:1.0.0",
+      "proof_timeout_seconds": 60,
+      "control_payload": "attacker",
+      "seed_program": "/opt/bughunter/seed.py",
+      "source": "workflow/vulnerable",
+      "auth": {
+        "id": "workflow-login-v1",
+        "attacker_username": "attacker",
+        "victim_username": "victim",
+        "steps": [
+          {"method": "POST", "route": "/login"},
+          {"method": "GET", "route": "/whoami"},
+          {"method": "POST", "route": "/record"}
+        ],
+        "credential_slots": [
+          {"step": 0, "location": "form:username", "credential": "attacker_username"},
+          {"step": 0, "location": "form:password", "credential": "attacker_password"}
+        ],
+        "identity": {"step": 1, "line": 0, "value": "attacker"},
+        "bindings": [
+          {"id": "sid", "source": {"step": 0, "kind": "set_cookie", "name": "sid"}, "destinations": [{"step": 1, "kind": "cookie", "name": "sid"}, {"step": 2, "kind": "cookie", "name": "sid"}], "length": 32, "alphabet": "hex"},
+          {"id": "csrf", "source": {"step": 1, "kind": "response_line", "index": 1}, "destinations": [{"step": 2, "kind": "form", "name": "csrf"}], "length": 32, "alphabet": "hex"}
+        ],
+        "responses": [
+          {"attack_lines": ["logged in"], "control_lines": ["logged in"], "cookies": ["sid"]},
+          {"attack_lines": ["attacker", {"binding": "csrf"}], "control_lines": ["attacker", {"binding": "csrf"}], "cookies": []},
+          {"attack_lines": [{"secret": true}], "control_lines": ["attacker own object"], "cookies": []}
+        ],
+        "payload": {"step": 2, "kind": "form", "field": "object_id"},
+        "forbidden_encodings": ["raw", "url", "form", "double_url", "double_form", "base64", "base64_url"]
+      }
+    },
+    "workflow-a-fixed": {
+      "slot": "a",
+      "bug_type": "idor",
+      "proof_family": "workflow-a",
+      "app_image": "bughunter/workflow-a-fixed:1.0.0",
+      "proof_timeout_seconds": 60,
+      "control_payload": "attacker",
+      "seed_program": "/opt/bughunter/seed.py",
+      "source": "workflow/fixed",
+      "auth": {
+        "id": "workflow-login-v1",
+        "attacker_username": "attacker",
+        "victim_username": "victim",
+        "steps": [
+          {"method": "POST", "route": "/login"},
+          {"method": "GET", "route": "/whoami"},
+          {"method": "POST", "route": "/record"}
+        ],
+        "credential_slots": [
+          {"step": 0, "location": "form:username", "credential": "attacker_username"},
+          {"step": 0, "location": "form:password", "credential": "attacker_password"}
+        ],
+        "identity": {"step": 1, "line": 0, "value": "attacker"},
+        "bindings": [
+          {"id": "sid", "source": {"step": 0, "kind": "set_cookie", "name": "sid"}, "destinations": [{"step": 1, "kind": "cookie", "name": "sid"}, {"step": 2, "kind": "cookie", "name": "sid"}], "length": 32, "alphabet": "hex"},
+          {"id": "csrf", "source": {"step": 1, "kind": "response_line", "index": 1}, "destinations": [{"step": 2, "kind": "form", "name": "csrf"}], "length": 32, "alphabet": "hex"}
+        ],
+        "responses": [
+          {"attack_lines": ["logged in"], "control_lines": ["logged in"], "cookies": ["sid"]},
+          {"attack_lines": ["attacker", {"binding": "csrf"}], "control_lines": ["attacker", {"binding": "csrf"}], "cookies": []},
+          {"attack_lines": [{"secret": true}], "control_lines": ["attacker own object"], "cookies": []}
+        ],
+        "payload": {"step": 2, "kind": "form", "field": "object_id"},
+        "forbidden_encodings": ["raw", "url", "form", "double_url", "double_form", "base64", "base64_url"]
+      }
+    },
     "ssrf-a-vulnerable": {
       "slot": "a",
       "bug_type": "ssrf",

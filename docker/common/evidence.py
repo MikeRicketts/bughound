@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Shared bounded evidence log and manager-only Unix control protocol."""
+import base64
 import hashlib
 import json
 import os
@@ -8,6 +9,7 @@ import re
 import socket
 import threading
 import time
+from urllib.parse import quote, quote_plus
 
 SOCKET_PATH = "/tmp/bughunter-evidence.sock"
 MAX_CONTROL_BYTES = 65536
@@ -15,7 +17,7 @@ MAX_LOG_BYTES = 256 * 1024
 HASH = re.compile(r"[a-f0-9]{64}\Z")
 CONFIG_FIELDS = {"schema", "proof_family", "executor", "mode", "payload_sha256", "nonce_sha256"}
 FAMILY = re.compile(r"[a-z0-9][a-z0-9-]{0,63}\Z")
-EXECUTORS = {"legacy-python-v1", "python-single-get-query-v1"}
+EXECUTORS = {"legacy-python-v1", "python-single-get-query-v1", "python-single-request-v2", "python-sequence-v1", "python-auth-sequence-v1"}
 
 
 def canonical_config(config):
@@ -25,7 +27,7 @@ def canonical_config(config):
 
 
 def validate_config(config):
-    if not isinstance(config, dict) or set(config) != CONFIG_FIELDS:
+    if not isinstance(config, dict) or not CONFIG_FIELDS.issubset(config):
         raise ValueError("BAD_CONFIG")
     if type(config.get("schema")) is not int or config["schema"] != 1:
         raise ValueError("BAD_CONFIG")
@@ -40,12 +42,44 @@ def validate_config(config):
         value = config[key]
         if value is not None and (not isinstance(value, str) or HASH.fullmatch(value) is None):
             raise ValueError("BAD_CONFIG")
+    extra = set(config) - CONFIG_FIELDS
+    if config["executor"] in {"python-sequence-v1", "python-auth-sequence-v1"}:
+        expected_extra = {"evidence_schema", "forbidden"}
+        if config["executor"] == "python-auth-sequence-v1":
+            expected_extra |= {"policy_sha256", "attacker_sha256"}
+        if extra != expected_extra or type(config["evidence_schema"]) is not int:
+            raise ValueError("BAD_CONFIG")
+        expected_schema = 4 if config["executor"] == "python-auth-sequence-v1" else 3
+        if config["evidence_schema"] != expected_schema:
+            raise ValueError("BAD_CONFIG")
+        if config["executor"] == "python-auth-sequence-v1" and (
+            HASH.fullmatch(config["policy_sha256"]) is None or HASH.fullmatch(config["attacker_sha256"]) is None
+        ):
+            raise ValueError("BAD_CONFIG")
+        forbidden = config["forbidden"]
+        if not isinstance(forbidden, list) or not 1 <= len(forbidden) <= 2:
+            raise ValueError("BAD_CONFIG")
+        ids = set()
+        total = 0
+        for item in forbidden:
+            if not isinstance(item, dict) or set(item) != {"id", "value"}:
+                raise ValueError("BAD_CONFIG")
+            if item["id"] not in {"payload", "nonce"} or item["id"] in ids or not isinstance(item["value"], str) or not item["value"]:
+                raise ValueError("BAD_CONFIG")
+            ids.add(item["id"])
+            total += len(item["value"].encode("utf-8"))
+        if total > 16448:
+            raise ValueError("BAD_CONFIG")
+    elif extra:
+        raise ValueError("BAD_CONFIG")
 
 
 class EvidenceLog:
     def __init__(self, role, require_arm=False, output=None, max_bytes=MAX_LOG_BYTES):
         import sys
         self.role = role
+        self.schema = 2
+        self.forbidden = []
         self.require_arm = require_arm
         self.output = output or sys.stdout
         self.max_bytes = max_bytes
@@ -67,7 +101,7 @@ class EvidenceLog:
         if self.overflow:
             return
         self.seq += 1
-        record = {"schema": 2, "event": event, "seq": self.seq, **fields}
+        record = {"schema": self.schema, "event": event, "seq": self.seq, **fields}
         line = json.dumps(record, separators=(",", ":"), sort_keys=True).encode("utf-8") + b"\n"
         if event == "error":
             self.error_state = True
@@ -76,7 +110,7 @@ class EvidenceLog:
             self.error_state = True
             self.seq += 1
             line = json.dumps(
-                {"schema": 2, "event": "overflow", "seq": self.seq}, separators=(",", ":"), sort_keys=True
+                {"schema": self.schema, "event": "overflow", "seq": self.seq}, separators=(",", ":"), sort_keys=True
             ).encode("utf-8") + b"\n"
         self.output.write(line.decode("utf-8"))
         self.output.flush()
@@ -109,6 +143,9 @@ class EvidenceLog:
                 if digest != self.config_sha256:
                     raise ValueError("CONFIG_MISMATCH")
                 return self._ack_locked(True)
+            if config.get("evidence_schema") in {3, 4}:
+                self.schema = config["evidence_schema"]
+                self.forbidden = config["forbidden"]
             self.config_sha256 = digest
             self.armed = True
             self.started = True
@@ -141,6 +178,57 @@ class EvidenceLog:
             if self.pending:
                 self.pending = 0
             self.condition.notify_all()
+
+    def occurrence_patterns(self):
+        patterns = []
+        for item in self.forbidden:
+            raw = item["value"].encode("utf-8")
+            forms = {
+                "raw": raw,
+                "url": quote(item["value"], safe="").encode("ascii"),
+                "form": quote_plus(item["value"]).encode("ascii"),
+                "double_url": quote(quote(item["value"], safe=""), safe="").encode("ascii"),
+                "double_form": quote_plus(quote_plus(item["value"])).encode("ascii"),
+                "base64": base64.b64encode(raw),
+                "base64_url": base64.urlsafe_b64encode(raw),
+            }
+            for encoding, value in forms.items():
+                if encoding != "raw" and value == raw:
+                    continue
+                patterns.append((item["id"], encoding, value))
+        return patterns
+
+    def occurrences(self, request, raw_parts, structured_parts):
+        matches = []
+        for location, content in list(raw_parts) + list(structured_parts):
+            if not isinstance(location, str) or len(location) > 128 or not isinstance(content, bytes):
+                self.error("occurrence_error")
+                continue
+            for identifier, encoding, needle in self.occurrence_patterns():
+                count = content.count(needle)
+                if count:
+                    matches.append({"id": identifier, "encoding": encoding, "location": location, "count": count})
+        if len(matches) > 32:
+            self.error("occurrence_overflow")
+            matches = []
+        self.emit("occurrences", request=request, matches=matches)
+
+    def response_lines(self, request, body):
+        raw_lines = body.split(b"\n")
+        if raw_lines and raw_lines[-1] == b"":
+            raw_lines.pop()
+        if len(raw_lines) > 64 or sum(len(line) for line in raw_lines) > 65536 or any(len(line) > 4096 for line in raw_lines):
+            self.error("response_line_overflow")
+            lines = []
+        else:
+            lines = [hashlib.sha256(line[:-1] if line.endswith(b"\r") else line).hexdigest() for line in raw_lines]
+        self.emit("response_lines", request=request, lines=lines)
+
+    def binding_facts(self, request, facts):
+        if not isinstance(facts, list) or len(facts) > 128:
+            self.error("binding_fact_overflow")
+            facts = []
+        self.emit("binding_facts", request=request, facts=facts)
 
     def _ack_locked(self, ok):
         return {

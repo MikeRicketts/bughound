@@ -3,9 +3,12 @@
 **Status:** draft 6, 2026-12-23 (Kimi is now the main hunter). This is a separate design from `BLUEPRINT.md` and `BLUEPRINT-v1.6.md`.
 **[VERIFY]** marks a fact to check before relying on it.
 
-**Current status:** The container foundation is done and tested. The
-reading-only model trial passed: 4 of 5 known bugs found, 2 needed (Section 5.2).
-No bug has been proven by running it yet. Next is the rest of Milestone 1b.
+**Current status:** The container foundation and owned multi-request proof stages
+3.1–3.6 are implemented and tested. The reading-only model trial passed: 4 of 5
+known bugs found, 2 needed (Section 5.2). Owned vulnerable/fixed practice bugs have
+been executed and reproduced, including form/path and authenticated sequences. No
+hunter or real-target exploit has run; SQL injection and deserialization remain for
+a separately approved stage.
 
 ## 1. Goal
 

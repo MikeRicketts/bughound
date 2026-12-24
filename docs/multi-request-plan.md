@@ -8,11 +8,11 @@ commits and early-stop conditions. Never push.
 
 - [x] Stage 3.1 — Frozen execution contract
 - [x] Stage 3.2 — Complete, sequential, sealed evidence
-- [ ] Stage 3.3 — Form, JSON and URL-path payloads
-- [ ] Stage 3.4 — Bounded ordered sequences
-- [ ] Stage 3.5 — Verifier-owned login and exact state bindings
-- [ ] Stage 3.6 — Owned end-to-end pair and regression
-- [ ] Final reviewer pass over the whole Stage 3.1–3.6 commit range
+- [x] Stage 3.3 — Form, JSON and URL-path payloads
+- [x] Stage 3.4 — Bounded ordered sequences
+- [x] Stage 3.5 — Verifier-owned login and exact state bindings
+- [x] Stage 3.6 — Owned end-to-end pair and regression
+- [x] Final reviewer pass over the whole Stage 3.1–3.6 commit range
 
 ### Round-three fixes awaiting reviewer verification
 
@@ -20,12 +20,14 @@ These five items were added after the third plan-review round and were initially
 **NOT YET REVIEWED**. Each applicable stage explicitly asks the reviewer to check
 them; checked items below now have that review.
 
-- [ ] R3-1 — Compare parsed binding hashes with all run secrets and case-owned
+- [x] R3-1 — Compare parsed binding hashes with all run secrets and case-owned
   encodings; reject secret contamination without giving secrets to the witness.
-- [ ] R3-2 — Require an exact case-owned attacker-own-object control response
-  schema/content template, not marker presence alone.
-- [ ] R3-3 — Add verifier-owned attacker-credential slots at exact login
+  Reviewed in Stage 3.5.
+- [x] R3-2 — Require an exact case-owned attacker-own-object control response
+  schema/content template, not marker presence alone. Reviewed in Stage 3.5.
+- [x] R3-3 — Add verifier-owned attacker-credential slots at exact login
   locations; reject missing, extra, misplaced, cross-round or victim credentials.
+  Reviewed in Stage 3.5.
 - [x] R3-4 — Serialize and quiesce canary evidence across sealing; concurrent or
   post-seal requests must fail closed rather than disappear. Reviewed in Stage 3.2.
 - [x] R3-5 — Keep seal/ack and token provisioning inside existing fixed manager

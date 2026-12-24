@@ -10,7 +10,7 @@ import threading
 from email.message import Message
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import unquote_to_bytes
+from urllib.parse import quote_plus, unquote_to_bytes
 
 from evidence import ControlServer, EvidenceLog
 
@@ -205,7 +205,7 @@ def parse_set_cookie(header):
     attributes = []
     names = set()
     parts = header.split(";")[1:]
-    if len(parts) > 16:
+    if len(parts) > 8:
         raise ValueError("COOKIE_LIMIT")
     for part in parts:
         raw_name, equals, raw_value = part.strip().partition("=")
@@ -221,6 +221,39 @@ def parse_set_cookie(header):
             value = ""
         attributes.append({"name": attribute, "value_sha256": value_hash(str(value).encode("utf-8"))})
     return {"name": name, "value_sha256": value_hash(morsel.value.encode("utf-8")), "attributes": attributes}
+
+
+def binding_fact(location, value, canonical=True):
+    if re.fullmatch(b"[0-9a-f]+", value):
+        alphabet = "hex"
+    elif re.fullmatch(b"[A-Za-z0-9]+", value):
+        alphabet = "alnum"
+    else:
+        alphabet = "other"
+    return {
+        "location": location, "value_sha256": value_hash(value),
+        "length": len(value), "alphabet": alphabet, "canonical": canonical,
+    }
+
+
+def occurrence_json_values(body):
+    value = json.loads(body)
+    records = []
+
+    def walk(item, pointer):
+        if isinstance(item, dict):
+            for key, child in item.items():
+                walk(child, pointer + "/" + key.replace("~", "~0").replace("/", "~1"))
+        elif isinstance(item, list):
+            for index, child in enumerate(item):
+                walk(child, pointer + "/" + str(index))
+        elif isinstance(item, str):
+            records.append((pointer, item.encode("utf-8")))
+        else:
+            records.append((pointer, json.dumps(item, separators=(",", ":")).encode("utf-8")))
+
+    walk(value, "")
+    return records
 
 
 def legacy_query(query):
@@ -335,6 +368,39 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, UnicodeError, CookieError, KeyError, RecursionError):
             EVIDENCE.error("parse_error")
         EVIDENCE.emit("received", request=self.request_number, **record)
+        if EVIDENCE.schema in {3, 4}:
+            target = getattr(self, "path", "") or ""
+            raw_parts = [("target", target.encode("utf-8"))]
+            structured = []
+            try:
+                route, separator, query = target.partition("?")
+                for index, raw in enumerate(route.split("/")):
+                    decoded, _ = decoded_value(raw)
+                    structured.append((f"path:{index}", decoded))
+                if separator:
+                    for segment in query.split("&"):
+                        raw_name, _, raw_value = segment.partition("=")
+                        _, name = decoded_value(raw_name, plus=True)
+                        decoded, _ = decoded_value(raw_value, plus=True)
+                        structured.append((f"query:{name}", decoded))
+                raw_parts.append(("headers", "\r\n".join(f"{name}:{value}" for name, value in self.headers.items()).encode("latin-1")))
+            except (ValueError, UnicodeError):
+                EVIDENCE.error("occurrence_error")
+            EVIDENCE.occurrences(self.request_number, raw_parts, structured)
+        if EVIDENCE.schema == 4:
+            canonical_by_location = {}
+            facts = []
+            for raw_cookie in self.headers.get_all("Cookie") or []:
+                jar = SimpleCookie()
+                try:
+                    jar.load(raw_cookie)
+                    for name, morsel in jar.items():
+                        canonical = len(jar) == 1 and raw_cookie == f"{name}={morsel.value}"
+                        facts.append(binding_fact(f"cookie:{name}", morsel.value.encode("utf-8"), canonical))
+                except CookieError:
+                    EVIDENCE.error("binding_fact_error")
+            facts.extend(binding_fact(location, value) for location, value in structured)
+            EVIDENCE.binding_facts(self.request_number, facts)
 
     def write_completed(self, status, request_body, response_body=b"", response_headers=None):
         if not self.received:
@@ -365,6 +431,8 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("UNSUPPORTED_BODY")
             names = set()
             for name, value in response_headers:
+                if len(response_records) >= 16:
+                    raise ValueError("RESPONSE_HEADER_LIMIT")
                 lowered = name.lower()
                 if lowered in names and lowered != "set-cookie":
                     raise ValueError("AMBIGUOUS_RESPONSE_HEADER")
@@ -373,6 +441,8 @@ class Handler(BaseHTTPRequestHandler):
             for name, value in response_headers:
                 if name.lower() == "set-cookie":
                     cookies.append(parse_set_cookie(value))
+            if len(cookies) > 4:
+                raise ValueError("RESPONSE_COOKIE_LIMIT")
             cookie_names = [item["name"] for item in cookies]
             if len(cookie_names) != len(set(cookie_names)):
                 raise ValueError("AMBIGUOUS_SET_COOKIE")
@@ -385,6 +455,40 @@ class Handler(BaseHTTPRequestHandler):
             response_headers=response_records, set_cookies=cookies,
             content_type=content_type, form=form, json=json_values,
         )
+        if EVIDENCE.schema in {3, 4}:
+            structured = []
+            canonical_by_location = {}
+            try:
+                if content_type == "application/x-www-form-urlencoded":
+                    for segment in request_body.decode("ascii").split("&"):
+                        raw_name, _, raw_value = segment.partition("=")
+                        _, name = decoded_value(raw_name, plus=True)
+                        decoded, _ = decoded_value(raw_value, plus=True)
+                        structured.append((f"form:{name}", decoded))
+                        canonical_by_location[f"form:{name}"] = segment == f"{quote_plus(name)}={quote_plus(decoded.decode('utf-8'))}"
+                elif content_type == "application/json":
+                    structured = [(f"json:{pointer}", value) for pointer, value in occurrence_json_values(request_body)]
+            except (ValueError, UnicodeError, json.JSONDecodeError, RecursionError):
+                EVIDENCE.error("occurrence_error")
+            EVIDENCE.occurrences(self.request_number, [("body", request_body)], structured)
+        if EVIDENCE.schema == 4:
+            facts = [binding_fact(location, value, canonical_by_location.get(location, True)) for location, value in structured]
+            for name, value in response_headers:
+                if name.lower() == "set-cookie":
+                    jar = SimpleCookie()
+                    try:
+                        jar.load(value)
+                        for cookie_name, morsel in jar.items():
+                            facts.append(binding_fact(f"set_cookie:{cookie_name}", morsel.value.encode("utf-8")))
+                    except CookieError:
+                        EVIDENCE.error("binding_fact_error")
+            for index, line in enumerate(response_body.split(b"\n")):
+                if index == len(response_body.split(b"\n")) - 1 and line == b"":
+                    continue
+                facts.append(binding_fact(f"response_line:{index}", line[:-1] if line.endswith(b"\r") else line))
+            EVIDENCE.binding_facts(self.request_number, facts)
+        if EVIDENCE.schema in {3, 4}:
+            EVIDENCE.response_lines(self.request_number, response_body)
 
     def reply(self, status, response_body, response_headers, request_body):
         self.write_completed(status, request_body, response_body, response_headers)

@@ -199,7 +199,7 @@ class ManifestValidationTests(unittest.TestCase):
             manifest.validate_bundle(bundle, "path-a")
 
     def test_reserved_headers_and_bad_limits_fail(self):
-        for name in ["Host", "Content-Length", "Connection", "Transfer-Encoding", "Accept-Encoding"]:
+        for name in ["Host", "Content-Length", "Connection", "Transfer-Encoding", "Accept-Encoding", "TE", "Trailer", "Upgrade", "Keep-Alive", "Proxy-Authorization"]:
             bundle = make_bundle()
             bundle["manifest"]["steps"][0]["headers"][0]["name"] = name
             with self.subTest(name=name), self.assertRaises(ValueError):

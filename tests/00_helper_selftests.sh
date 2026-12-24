@@ -17,6 +17,12 @@ expect_success "versioned proof-manifest and observed-traffic unit tests" \
   bash -c 'cd "$1" && python3 -m unittest -v tests/test_proof_manifest.py' _ "$ROOT"
 expect_success "sealed schema-two evidence and structured-value unit tests" \
   bash -c 'cd "$1" && python3 -m unittest -v tests/test_evidence.py' _ "$ROOT"
+expect_success "structured form JSON and path payload unit tests" \
+  bash -c 'cd "$1" && python3 -m unittest -v tests/test_structured_payloads.py' _ "$ROOT"
+expect_success "ordered sequence and occurrence-evidence unit tests" \
+  bash -c 'cd "$1" && python3 -m unittest -v tests/test_sequences.py' _ "$ROOT"
+expect_success "authenticated policy and exact-binding unit tests" \
+  bash -c 'cd "$1" && python3 -m unittest -v tests/test_auth.py' _ "$ROOT"
 expect_exit "an unknown diagnostics subcommand is usage error 64, never blocked" 64 \
   python3 "$DIAG_SOURCE" not-implemented
 

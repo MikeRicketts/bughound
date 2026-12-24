@@ -247,6 +247,20 @@ services:
       dockerfile: docker/cases/command/fixed/Dockerfile
     image: bughunter/command-injection-a-fixed:1.0.0
 
+  workflow-a-vulnerable-app:
+    profiles: [proof-cases]
+    build:
+      context: ..
+      dockerfile: docker/cases/workflow/vulnerable/Dockerfile
+    image: bughunter/workflow-a-vulnerable:1.0.0
+
+  workflow-a-fixed-app:
+    profiles: [proof-cases]
+    build:
+      context: ..
+      dockerfile: docker/cases/workflow/fixed/Dockerfile
+    image: bughunter/workflow-a-fixed:1.0.0
+
   fetch:
     <<: *python-defaults
     build:

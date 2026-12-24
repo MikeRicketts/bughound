@@ -60,7 +60,7 @@ def command_problem(execution, mode, prefix):
     return None
 
 
-def execution_problem(execution, mode, round_number, all_secrets, route, field, bug_type="path_traversal"):
+def execution_problem(execution, mode, round_number, all_secrets, route, field, bug_type="path_traversal", query_payload=True, check_route=True):
     prefix = f"ROUND_{round_number}_{mode.upper()}"
     error = execution.get("error")
     if error:
@@ -94,8 +94,10 @@ def execution_problem(execution, mode, round_number, all_secrets, route, field, 
     if mode == "control" and any(other and other in output for other in all_secrets):
         return f"{prefix}_NOT_SILENT"
     route_hash = hashlib.sha256(route.encode("utf-8")).hexdigest()
-    if record.get("route") != route and record.get("route_sha256") != route_hash:
+    if check_route and record.get("route") != route and record.get("route_sha256") != route_hash:
         return f"{prefix}_ROUTE_MISMATCH"
+    if not query_payload:
+        return None
     indexes = payload_parts(record, field)
     if len(indexes) != 1:
         return f"{prefix}_PAYLOAD_FIELD_COUNT"
@@ -171,7 +173,160 @@ def manifest_request_problem(execution, step, selected_query, prefix):
     return None
 
 
+def v2_request_problem(execution, expected, prefix, record_index=0):
+    record = execution["facts"]["witness_requests"][record_index]
+    for key in (
+        "method", "route_sha256", "path_segments", "query", "form", "json",
+        "content_type", "body_length", "body_sha256", "response_status",
+    ):
+        if record.get(key) != expected[key]:
+            return f"{prefix}_MANIFEST_{key.upper()}"
+    if record.get("headers") != expected["headers"]:
+        return f"{prefix}_MANIFEST_HEADERS"
+    return None
+
+
+def evaluate_v2_rounds(rounds, case, frozen):
+    from proof_manifest import expected_request
+    all_secrets = [execution["secret"] for pair in rounds for execution in (pair["attack"], pair["control"])]
+    for round_number, pair in enumerate(rounds, 1):
+        for mode in ("attack", "control"):
+            execution = pair[mode]
+            prefix = f"ROUND_{round_number}_{mode.upper()}"
+            try:
+                expected = expected_request(frozen, execution["payload"])
+            except (TypeError, ValueError, UnicodeError):
+                return "LEAD", f"{prefix}_INVALID_REQUEST"
+            problem = execution_problem(
+                execution, mode, round_number, all_secrets, expected["route"], expected["field"],
+                case.get("bug_type", "path_traversal"), query_payload=False, check_route=False,
+            )
+            if problem:
+                return "LEAD", problem
+            problem = v2_request_problem(execution, expected, prefix)
+            if problem:
+                return "LEAD", problem
+    return "REPRODUCED", "ALL_CHECKS_PASSED"
+
+
+def sequence_occurrence_problem(records, selector, expected, prefix, allowed_occurrences=None):
+    allowed_occurrences = allowed_occurrences or set()
+    kind = selector["kind"]
+    selected_index = selector["step"]
+    location = f"{kind}:{expected[selected_index]['field']}"
+    found = False
+    for index, record in enumerate(records):
+        for match in record.get("occurrences", []):
+            if (index, match["location"], match["id"], match["encoding"]) in allowed_occurrences:
+                continue
+            if index != selected_index:
+                return f"{prefix}_FORBIDDEN_OCCURRENCE"
+            if match["count"] != 1:
+                return f"{prefix}_FORBIDDEN_OCCURRENCE"
+            if match["location"] == location:
+                if match["encoding"] != "raw":
+                    return f"{prefix}_NONCANONICAL_OCCURRENCE"
+                if match["id"] == "payload":
+                    found = True
+                continue
+            if match["location"] not in {"target", "body"}:
+                return f"{prefix}_FORBIDDEN_OCCURRENCE"
+            if match["location"] == "target" and kind not in {"query", "path"}:
+                return f"{prefix}_FORBIDDEN_OCCURRENCE"
+            if match["location"] == "body" and kind not in {"form", "json"}:
+                return f"{prefix}_FORBIDDEN_OCCURRENCE"
+            allowed = {"raw", "url", "form"} if kind in {"query", "path", "form"} else {"raw"}
+            if match["encoding"] not in allowed:
+                return f"{prefix}_NONCANONICAL_OCCURRENCE"
+    if not found:
+        return f"{prefix}_SELECTOR_PAYLOAD_MISSING"
+    return None
+
+
+def sequence_secret_problem(execution, mode, selector, all_secrets, prefix):
+    records = execution["facts"]["witness_requests"]
+    secret_hashes = {hashlib.sha256(secret.encode("utf-8")).hexdigest() for secret in all_secrets}
+    if mode == "control":
+        for record in records:
+            if secret_hashes.intersection(record.get("response_lines", [])):
+                return f"{prefix}_NOT_SILENT"
+        return None
+    current = hashlib.sha256(execution["secret"].encode("utf-8")).hexdigest()
+    for index, record in enumerate(records):
+        lines = set(record.get("response_lines", []))
+        if index == selector["step"]:
+            if current not in lines:
+                return f"{prefix}_SELECTOR_SECRET_MISSING"
+        elif current in lines:
+            return f"{prefix}_SECRET_OUTSIDE_SELECTOR"
+    return None
+
+
+def evaluate_sequence_rounds(rounds, case, frozen):
+    from proof_manifest import expected_sequence
+    selector = frozen["manifest"]["payload_selector"]
+    bug_type = case.get("bug_type", "path_traversal")
+    all_secrets = [execution["secret"] for pair in rounds for execution in (pair["attack"], pair["control"])]
+    for round_number, pair in enumerate(rounds, 1):
+        for mode in ("attack", "control"):
+            execution = pair[mode]
+            prefix = f"ROUND_{round_number}_{mode.upper()}"
+            if execution.get("error"):
+                return "LEAD", f"{prefix}_{execution['error']}"
+            facts = execution.get("facts") or {}
+            if facts.get("witness_log_error"):
+                return "LEAD", f"{prefix}_WITNESS_LOG_ERROR"
+            records = facts.get("witness_requests")
+            try:
+                expected = expected_sequence(frozen, execution["payload"])
+            except (TypeError, ValueError, UnicodeError):
+                return "LEAD", f"{prefix}_INVALID_REQUEST"
+            if not isinstance(records, list) or len(records) != len(expected):
+                return "LEAD", f"{prefix}_REQUEST_COUNT"
+            for index, record in enumerate(records):
+                if not record.get("complete") or record.get("incomplete"):
+                    return "LEAD", f"{prefix}_INCOMPLETE_REQUEST"
+                problem = v2_request_problem(execution, expected[index], prefix, index)
+                if problem:
+                    return "LEAD", problem
+            problem = sequence_occurrence_problem(records, selector, expected, prefix)
+            if problem:
+                return "LEAD", problem
+            if mode == "control":
+                problem = sequence_secret_problem(execution, mode, selector, all_secrets, prefix)
+                if problem:
+                    return "LEAD", problem
+            output = execution.get("output") or ""
+            if bug_type in {"path_traversal", "idor"}:
+                if mode == "attack":
+                    if execution["secret"] not in output:
+                        return "LEAD", f"{prefix}_SECRET_MISSING"
+                    problem = sequence_secret_problem(execution, mode, selector, all_secrets, prefix)
+                    if problem:
+                        return "LEAD", problem
+            elif bug_type == "ssrf":
+                problem = ssrf_problem(execution, mode, prefix)
+                if problem:
+                    return "LEAD", problem
+            elif bug_type == "command_injection":
+                problem = command_problem(execution, mode, prefix)
+                if problem:
+                    return "LEAD", problem
+            else:
+                return "LEAD", f"{prefix}_UNSUPPORTED_BUG_TYPE"
+            if mode == "control" and any(secret and secret in output for secret in all_secrets):
+                return "LEAD", f"{prefix}_NOT_SILENT"
+    return "REPRODUCED", "ALL_CHECKS_PASSED"
+
+
 def evaluate_manifest_rounds(rounds, case, frozen):
+    if frozen.get("executor") == "python-auth-sequence-v1":
+        from auth_proof import evaluate_auth_rounds
+        return evaluate_auth_rounds(rounds, case, frozen)
+    if frozen.get("executor") == "python-sequence-v1":
+        return evaluate_sequence_rounds(rounds, case, frozen)
+    if frozen.get("executor") == "python-single-request-v2":
+        return evaluate_v2_rounds(rounds, case, frozen)
     step = frozen["manifest"]["steps"][0]
     route = step["route"]
     field = step["query"][frozen["manifest"]["payload_selector"]["query"]]["name"]

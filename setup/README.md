@@ -406,14 +406,15 @@ reviewed stop/start cycle that recreates proof state starts a new hunt. The fina
 draft-limit test intentionally exhausts the current hunt; use that normal cycle
 (e.g. `setup/repeat.sh`) before another full-suite run.
 
-## Open item: single-request witness
+## Current witness/proof capabilities
 
-The witness currently supports only single-request proofs. Real apps that need a
-login, POST body, or several requests are not supported yet. Each request has
-numbered `received` and `completed` JSON lines; manager aggregates them into a
-list and marks an unmatched received record incomplete. Records contain response
-status and hashed metadata, including ordered raw-query-segment hashes, never
-response bodies or raw query values.
+Owned proofs support query, form and JSON bodies, one-segment URL-path values, and
+bounded ordered requests. The workflow pair proves login, cookie/CSRF bindings and
+three requests; URL-path proof coverage is in `21_structured_payloads.sh`. Finals
+seal complete logs, stop witness/app, and quiesce the running canary. Records contain
+response status and hashed metadata, never plaintext response bodies or raw values.
+These are owned practice-app results; general real-target authentication remains
+case-owned and untested.
 
 ## Open item: model-download network
 

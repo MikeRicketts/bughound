@@ -17,7 +17,12 @@ current operator instructions take precedence and stages require approval.
 - Owned vulnerable/fixed pairs now cover path traversal, IDOR, SSRF and command
   injection. Finals use four fresh executions, unique secrets/nonces, stopped
   witnesses, strict request matching and type-specific evidence. Each new pair's
-  real matrix audits all 16 container IDs and has 59 passing assertions.
+  real matrix audits all 16 container IDs and has 59 passing assertions. The owned
+  authenticated workflow matrix has 77 passing assertions and both vulnerable/fixed
+  finals audit all 16 IDs.
+- The multi-request full run passed 25 test files, with 0 failed and 0 not run. Its
+  log is `runs/isolation/20261224T130309Z.log`, SHA-256
+  `7c13522799ffa74737bb58be16ca204564416f4aba6476f09a8464d1d4aa2cfe`.
 - Wrong file, line and quoted-code citations are returned once for correction and
   become a lead on the second bad citation. Verifier-owned persistent draft
   budgets enforce 15 per hypothesis and 40 per hunt across verifier restarts.
@@ -50,9 +55,11 @@ Trial syntax is in `trial/README.md`. Never open, list or search
 when the real trial is approved.
 ## Open items
 SQL injection, unsafe deserialization, report files (`report.md`/`leads.md`),
-and automatic fixed-version scoring are deliberately left for later. The witness
-supports only single-request proofs. Real apps that need a login, a POST body, or
-several requests are not supported yet. The draft-limit test intentionally
+and automatic fixed-version scoring are deliberately left for later. Owned proofs
+support query/form/JSON/path selectors and bounded ordered sequences. The workflow
+pair covers login, form/CSRF and three requests; URL-path coverage is in the
+structured-payload matrix. Real-target authentication remains case-owned and no
+real target has been tested. The draft-limit test intentionally
 exhausts its hunt; use the reviewed stop/start proof-state recreation before
 another full-suite run. Model-download networking and real builder behavior are
 unresolved. Only slot `a` exists; `b`/`c` are reserved. `.wslconfig` is not
