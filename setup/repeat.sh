@@ -33,7 +33,7 @@ fi
 printf 'PASS: stop removed containers/networks and auth/proof volumes; ollama_models was retained\n'
 
 LAN_IP="$LAN_IP" "$ROOT/setup/preflight.sh"
-docker compose --env-file "$ROOT/setup/versions.env" -f "$ROOT/docker/compose.yaml" build --no-cache
+docker compose --env-file "$ROOT/setup/versions.env" -f "$ROOT/docker/compose.yaml" --profile proof-cases build --no-cache
 "$ROOT/setup/start.sh"
 
 containers=(

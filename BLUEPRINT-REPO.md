@@ -77,7 +77,7 @@ One Python package, standard library first, no agent framework.
 
 | Module | Job |
 |---|---|
-| `cli.py` | Commands: `snapshot`, `map`, `hunt`, `prove`, `report`, `score` |
+| `cli.py` | Commands: `snapshot`, `map`, `hunt`, `prove`, `report`, `score`, `cost` |
 | `snapshot.py` | Make a clean copy at one commit |
 | `manager.py` | Runs in its own container; starts, resets and destroys target containers on request |
 | `verify.py` | Runs in the verifier container; freezes a proof script, generates fresh secrets, runs it, owns the verdict |
@@ -203,7 +203,7 @@ Windows 11
 
 **Target container settings.** Non-root, all capabilities dropped, `no-new-privileges`, read-only filesystem with a small temporary folder where the app allows it, and limits on CPU, memory, processes and time. No host folders and no published ports. Record any exception an app needs. Run these containers under gVisor if it works on this WSL kernel; its docs do not mention WSL2. **[VERIFY]**
 
-**Building is the riskiest step**, because install scripts from the target run with internet access. The builder has no secrets, the operator reads the Dockerfile first, and the firewall blocks the local network and Windows.
+**Building is the riskiest step**, because install scripts from the target could run with internet access. `setup/build_app.py` separates the two: packages are downloaded with scripts turned off, and any code the build needs runs afterwards with no network. The target's own Dockerfile is never used, no step has secrets, and the firewall blocks the local network and Windows.
 
 ### 3.6 WSL2 setup
 
@@ -336,7 +336,7 @@ These are direct API prices. The reading trial ran through Ollama Cloud, and its
 Prices per 1M tokens (input / cached / output):
 
 - DeepSeek: $0.30 / $0.006 / $1.20 at peak, half that off-peak
-- Kimi: $2.00 / $0.20 / $10.00. **[VERIFY]** This comes from Artificial Analysis; Moonshot's own price table did not load.
+- Kimi: $2.00 / $0.20 / $10.00, checked on OpenRouter's price list on 2026-12-24 for Moonshot, Fireworks, Together and Baseten. Requests refuse any host that charges more.
 
 ### 5.5 Saving time and money
 
@@ -351,23 +351,17 @@ Prices per 1M tokens (input / cached / output):
 | Provider | Model ID | Must know |
 |---|---|---|
 | DeepSeek | `deepseek-flash` | Tool calls work with thinking on. Every later request must include the earlier `reasoning_content`, or the API returns an error. The name is a moving alias, so log the version returned. |
-| Moonshot | `kimi-k3.1-pro` at `https://api.moonshot.ai/v1` | Thinking cannot be turned off; `reasoning_effort` is `low`, `high` or `max`. Leave out temperature and similar settings. Return assistant messages unchanged. |
+| OpenRouter | `moonshotai/kimi-k3.1-pro` at `https://openrouter.ai/api/v1` | Used because there is no Moonshot account. Limited to four named hosts that may not keep or train on our data. Reports the real cost of each request. Thinking cannot be turned off; `reasoning_effort` is `low`, `high` or `max`. Leave out temperature and similar settings. Return assistant messages unchanged. |
 | Z.ai (backup) | `glm-5.4` | Reasoning is always on. |
 | Ollama | `muse-glimmer-1.5:30b`, `gpt-oss:20b`, `qwen4:35b-a3b` | Set the context length explicitly. |
 
-Roles live in `config.yaml`, so swapping a model never needs a code change:
+Roles, prices and caps live in `hunter/config.json`, so swapping a model never needs a code change. It is JSON because the standard library cannot read YAML. `llm.py` enforces it:
 
-```yaml
-roles:
-  map:       {provider: ollama,   model: "muse-glimmer-1.5:30b", effort: low, num_ctx: 16384}
-  map_small: {provider: ollama,   model: "gpt-oss:20b", effort: low, num_ctx: 16384}   # under 22 GB free
-  hunt:      {provider: moonshot, model: kimi-k3.1-pro,  effort: high}
-  second_look: {provider: deepseek, model: deepseek-flash, effort: high, enabled: false}
-  escalate:  {provider: moonshot, model: kimi-k3.1-pro,  effort: high}
-  challenge: {provider: deepseek, model: deepseek-flash, effort: high, if_same_author: {provider: moonshot, model: kimi-k3.1-pro}}
-  report:    {provider: ollama,   model: "muse-glimmer-1.5:30b", effort: low, num_ctx: 16384}
-caps_usd: {hunt: 3.00, second_look: 0.50, escalate: 1.20, challenge: 0.30}
-```
+- The worst-case cost is saved to a ledger before each request is sent, so a crash or restart cannot reset the count.
+- Every stage also has a request limit, which stops a loop even when each request is cheap.
+- The same tool call four times in a row, or two calls alternating, stops the run before another request is paid for.
+- A cloud model without a price, or set up as a free local model, is refused.
+- **[VERIFY]** on the first live call: the `max_tokens` and `reasoning_effort` field names, the current prices, and that cached tokens are reported.
 
 ### 5.7 One more model worth considering
 
@@ -478,7 +472,7 @@ Five cases is a weak filter: even a tool with only a 20% chance of finding each 
 ```text
 hunter/                  the modules in Section 3
 prompts/                 map.md, hunt.md, escalate.md, challenge.md, report.md
-config.yaml              model roles, prices, limits
+hunter/config.json       model roles, prices, limits
 docker/                  one Dockerfile per container we write (agent, egress, manager, verifier, ollama), plus compose.yaml
 setup/                   distro setup script, firewall rules, isolation tests
 bench/
@@ -488,7 +482,7 @@ tests/
 runs/<id>/               transcript, findings, proofs, cost, reports (gitignored)
 ```
 
-Python 3.11 or newer, inside containers on WSL2. Runtime dependencies: `requests`, `PyYAML`, `jsonschema`.
+Python 3.11 or newer, inside containers on WSL2. No runtime dependencies outside the standard library so far.
 
 ## 10. Sources
 

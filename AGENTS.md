@@ -5,8 +5,8 @@ human reviews and privately submits results. `BLUEPRINT-REPO.md` is the design;
 current operator instructions take precedence and stages require approval.
 ## Finished and tested
 - Container foundation is isolated and fail-closed. Targets use `runsc`; only
-  manager has the Docker socket, only Ollama has the GPU, and only agent has fake
-  model API keys. No model is downloaded.
+  manager has the Docker socket, only Ollama has the GPU, and only agent has
+  model API keys, which are fake unless the operator loads real ones. No model is downloaded.
 - The Stage 3 full run passed 19 test files, with 0 failed and 0 not run. Its log
   is `runs/isolation/20261224T040840Z.log`, SHA-256
   `948bbba7c140eef5cc7aa867f3f62e914c6d354152ef47db7101c3719a5ad6ff`.
@@ -23,6 +23,10 @@ current operator instructions take precedence and stages require approval.
 - The multi-request full run passed 25 test files, with 0 failed and 0 not run. Its
   log is `runs/isolation/20261224T130309Z.log`, SHA-256
   `7c13522799ffa74737bb58be16ca204564416f4aba6476f09a8464d1d4aa2cfe`.
+- The full run for the `real-a` work passed 26 test files, with 0 failed and 0 not run.
+  Its log is `runs/isolation/20261224T191017Z.log`, SHA-256
+  `e0a72fd5dbd4d2f60ae8b75973c021b7ae72818d8155ab36135ee5501781f8a2`. Its containers were
+  built from `4c238cc`, so it does not cover later container changes.
 - Wrong file, line and quoted-code citations are returned once for correction and
   become a lead on the second bad citation. Verifier-owned persistent draft
   budgets enforce 15 per hypothesis and 40 per hunt across verifier restarts.
@@ -31,11 +35,15 @@ current operator instructions take precedence and stages require approval.
   target isolation, passed 112 network and 49 hardening assertions plus three
   normal smoke requests, and was removed. No bug testing or hunter ran. Source,
   identity, host paths and target-specific smoke configuration stayed out of git.
+## Who does what
+Read `docs/work-split.md` before starting. It says which work belongs to Claude Code,
+which belongs to the other agent, and what each is waiting for.
 ## Not built and next step
-Stage 3 is the current review boundary. No hunter, mapping, hunting/escalation,
-real-target exploits, report files, automatic fixed-version scoring, or later
-milestones are built. SQL-injection and deserialization pairs remain for a later
-approved Milestone 1b stage; do not start them or the hunter early.
+The snapshot, route listing, model client, file tools, conversation loop, reports and
+scoring exist and are unit tested; no real model has been called yet. The app builder
+works on three apps. The bug-finding part of the hunter, escalation, challenge step, SQL-injection and
+deserialization pairs, and any proof on a real app do not exist. The next steps for
+each agent are in `docs/work-split.md`; each still needs operator approval.
 ## Commands
 Run from `/home/mr/bughunter`. Lifecycle commands use the reviewed restricted
 root helper; agents do not invoke sudo or change system settings.
@@ -55,19 +63,25 @@ firewall files are unchanged from commit `f184f99`; any needed change requires a
 operator stop. If start.sh reports `FIREWALL MISSING`, stop and report it without a
 workaround. Never use resets in a real hunt or raise/bypass draft limits to save
 resets.
+Waiting for long commands: the full suite takes over 30 minutes. Start it once as a
+background command with a timeout of at least 60 minutes, then end your turn. You
+are notified when it finishes. Never read its log in a loop: every check is a paid
+model request. `.opencode/plugins/tool-loop-guard` enforces this; do not disable it
+or raise its limits without operator approval.
+If a suite run is interrupted, remove its leftover `bughunter-<case>-app`, `-probe`,
+`-witness` and `-canary` containers by exact name before `./setup/start.sh`;
+otherwise the proof volume stays in use and startup fails.
 Trial syntax is in `trial/README.md`. Never open, list or search
 `/home/mr/trial-cases/`; use only the exact case path supplied by the operator
 when the real trial is approved.
 ## Open items
-SQL injection, unsafe deserialization, report files (`report.md`/`leads.md`),
-and automatic fixed-version scoring are deliberately left for later. Owned proofs
-support query/form/JSON/path selectors and bounded ordered sequences. The workflow
+Owned proofs support query/form/JSON/path selectors and bounded ordered sequences. The workflow
 pair covers login, form/CSRF and three requests; URL-path coverage is in the
 structured-payload matrix. Real-target authentication remains case-owned; only
 the `real-a` setup and normal smoke ran, with no exploit testing. The draft-limit test intentionally
 exhausts its hunt; use the reviewed stop/start proof-state recreation before
-another full-suite run. Model-download networking is unresolved. The `real-a`
-build does not establish a general builder for unfamiliar repos. Only slot `a`
+another full-suite run. Model-download networking is unresolved. `setup/build_app.py`
+builds other apps, but only already approved ones may be used. Only slot `a`
 exists; `b`/`c` are reserved. `.wslconfig` is not
 applied. Fresh-distro provisioning is untested. The operator-approved `real-a` setup-only
 snapshot is the sole exception to Docker-group removal; `mr` remains in that

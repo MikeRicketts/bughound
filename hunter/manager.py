@@ -15,6 +15,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import quote
 
+import app_log
 from witness_log import (
     demux_docker_log, evidence_ack_matches, parse_canary_log_details, parse_witness_log_details,
 )
@@ -39,6 +40,7 @@ FINALIZATION_ERROR = None
 WITNESS_ACK = None
 CANARY_ACK = None
 ROUND_AUTH_HASH = None
+ROUND_VALUES = ()  # Planted this round; never returned in an app log.
 MAX_LOG_BYTES = 256 * 1024
 MAX_FACTS_BYTES = 1024 * 1024
 
@@ -59,9 +61,10 @@ select_images_and_names()
 
 
 def clear_execution_state():
-    global PROOF_NONCE, FINAL_PENDING, FINAL_SNAPSHOT, FINALIZATION_ERROR, WITNESS_ACK, CANARY_ACK, ROUND_AUTH_HASH
+    global PROOF_NONCE, FINAL_PENDING, FINAL_SNAPSHOT, FINALIZATION_ERROR, WITNESS_ACK, CANARY_ACK, ROUND_AUTH_HASH, ROUND_VALUES
     PROOF_NONCE = None
     ROUND_AUTH_HASH = None
+    ROUND_VALUES = ()
     FINAL_PENDING = False
     FINAL_SNAPSHOT = None
     FINALIZATION_ERROR = None
@@ -301,6 +304,7 @@ class Docker:
             sock.close()
 
     def seed(self, secret, credentials=None):
+        global ROUND_VALUES
         if not re.fullmatch(r"[a-f0-9]{64}", secret):
             raise ValueError("BAD_SECRET")
         program = CASE.get("seed_program")
@@ -319,6 +323,7 @@ class Docker:
             input_value["credentials"] = credentials
         elif credentials is not None:
             raise ValueError("BAD_CREDENTIALS")
+        ROUND_VALUES = (secret, *(person["password"] for person in (credentials or {}).values()))
         input_data = json.dumps(input_value, separators=(",", ":")).encode("utf-8")
         self.exec_with_input(NAMES["app"], ["python3", program], input_data)
 
@@ -409,6 +414,23 @@ class Docker:
         if offset == 0:
             output.extend(data[:65536])
         return bytes(output[:65536]).decode("utf-8", "replace")
+
+    def app_log(self):
+        state = self.inspect(NAMES["app"])
+        if state is None:
+            raise ValueError("TARGET_NOT_RUNNING")
+        connection = UnixConnection(10)
+        try:
+            connection.request(
+                "GET", f"/{API_VERSION}/containers/{quote(NAMES['app'])}/logs?stdout=true&stderr=true"
+            )
+            response = connection.getresponse()
+            if response.status >= 400:
+                raise DockerError(response.status, response.read(4096))
+            text, truncated = app_log.tail(response, ROUND_VALUES)
+        finally:
+            connection.close()
+        return {"log": text, "truncated": truncated, "app_running": bool(state["State"]["Running"])}
 
     def replace_probe(self):
         self.remove(NAMES["probe"])
@@ -677,7 +699,7 @@ class Handler(BaseHTTPRequestHandler):
             action = request.get("action")
             if not isinstance(action, str):
                 raise ValueError("BAD_REQUEST")
-            if action not in {"start", "run_proof", "check", "reset", "stop"}:
+            if action not in {"start", "run_proof", "check", "reset", "stop", "logs"}:
                 raise ValueError("UNKNOWN_ACTION")
             case_id = request.get("case_id")
             if not isinstance(case_id, str):
@@ -701,6 +723,11 @@ class Handler(BaseHTTPRequestHandler):
             elif set(request) != {"action", "case_id"}:
                 raise ValueError("UNKNOWN_FIELD")
             with manager_lock:
+                # Checked before activate_case, which would stop the current case.
+                if action == "logs" and case_id != CASE_ID:
+                    raise ValueError("CASE_NOT_ACTIVE")
+                if action == "logs" and FINAL_PENDING:
+                    raise ValueError("FINAL_IN_PROGRESS")
                 activate_case(case_id)
                 if action == "start":
                     docker.start(request.get("secret"), request.get("credentials"))
@@ -714,6 +741,8 @@ class Handler(BaseHTTPRequestHandler):
                     result = facts()
                 elif action == "check":
                     result = facts()
+                elif action == "logs":
+                    result = docker.app_log()
                 else:
                     script = request["script"]
                     sha256 = request["sha256"]
@@ -753,7 +782,7 @@ class Handler(BaseHTTPRequestHandler):
             known = {
                 "UNKNOWN_ACTION", "UNKNOWN_CASE", "UNKNOWN_FIELD", "BAD_REQUEST", "BAD_PROOF", "BAD_SECRET",
                 "FROZEN_CONTENT_MISMATCH", "TARGET_NOT_RUNNING", "TARGET_NOT_READY", "TARGET_ALREADY_RUNNING",
-                "SEED_FAILED", "PROBE_ERROR", "BAD_CREDENTIALS",
+                "SEED_FAILED", "PROBE_ERROR", "BAD_CREDENTIALS", "CASE_NOT_ACTIVE", "FINAL_IN_PROGRESS", "BAD_LOG",
             }
             detail = "" if code in {"BAD_SECRET", "SEED_FAILED", "BAD_CREDENTIALS"} else str(error)[:4096]
             self.send_json(400, {"error": code if code in known else "BAD_REQUEST", "detail": detail})

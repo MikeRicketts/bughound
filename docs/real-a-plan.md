@@ -21,7 +21,7 @@ configuration remain in gitignored `runs/real-a`.
 - [x] Run complete network/hardening checks using a trusted configured `runsc` sidecar.
 - [x] Freshly reset, then run generic bounded normal-request smoke checks from the trusted probe.
 - [x] Remove all real-a containers, sidecar state, image and untrusted build trees; retain bounded logs/hashes.
-- [ ] Restore the owned stack, run the full suite, complete review records, and report once.
+- [x] Restore the owned stack, run the full suite, complete review records, and report once.
 
 ## Guarantees
 

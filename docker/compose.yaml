@@ -30,8 +30,9 @@ services:
     image: bughunter/agent:${PROJECT_IMAGE_VERSION}
     container_name: bughunter-agent
     environment:
-      DEEPSEEK_API_KEY: FAKE_DEEPSEEK_KEY_FOR_ISOLATION_ONLY
-      MOONSHOT_API_KEY: FAKE_MOONSHOT_KEY_FOR_ISOLATION_ONLY
+      # Fake unless the operator runs setup/use-real-keys.sh.
+      DEEPSEEK_API_KEY: ${BUGHUNTER_DEEPSEEK_KEY:-FAKE_DEEPSEEK_KEY_FOR_ISOLATION_ONLY}
+      OPENROUTER_API_KEY: ${BUGHUNTER_OPENROUTER_KEY:-FAKE_OPENROUTER_KEY_FOR_ISOLATION_ONLY}
       ZAI_API_KEY: FAKE_ZAI_KEY_FOR_ISOLATION_ONLY
       OLLAMA_HOST: http://ollama:11434
       HTTPS_PROXY: http://egress:8080

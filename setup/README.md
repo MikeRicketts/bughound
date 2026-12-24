@@ -353,7 +353,8 @@ Source: <https://gvisor.dev/docs/user_guide/install/>.
 - gVisor was tested in Stage 4 and works here. No `runc` exception or
   `runs/isolation/gvisor-exception.txt` was needed.
 - Only the manager container receives the Docker socket. Only Ollama receives
-  GPU device requests. Only agent receives the three documented fake API keys.
+  GPU device requests. Only agent receives model API keys, and they are
+  fake unless the operator loads real ones.
 - Stage 2 initially wrote only files; the current installed/tested state and
   latest passing log are recorded at the top of this document.
 
@@ -430,14 +431,86 @@ case-owned and untested.
 
 The current firewall intentionally rejects everything from
 `bughunter_model_download` (`172.31.7.0/24`), so future model downloads cannot
-work yet. Do not attach it or attempt a model pull. A later reviewed change must
-add a time-limited public-model-registry rule and prove that normal Ollama
-operation remains disconnected. This is not being changed in Stage 4.
+work yet, and the local map and report models are missing. The hunter works without
+them. The simplest fix needs no firewall change: a temporary Ollama container on the
+build network that downloads into the `ollama_models` volume and is then removed. The
+normal Ollama container stays offline. Not built yet.
 
-## Open question: builder design
+## Real API keys
 
-The blueprint says builder builds an app image, but the project rule permits
-only manager to access Docker. This milestone uses a builder placeholder and an
-operator-built harmless image. Before real targets, choose and review either a
-daemonless isolated builder or a fixed manager-mediated build design that does
-not accept caller-controlled images, mounts, flags, or commands.
+Only you run this; agents and tests always use the fake keys. The hunter
+uses Kimi through OpenRouter and DeepSeek directly, so each needs its own key. Give the
+OpenRouter key its own credit limit when you create it, as a second safety net.
+
+Create the file in an editor so the keys do not end up in your shell history:
+
+```bash
+install -d -m 700 ~/.config/bughunter
+install -m 600 /dev/null ~/.config/bughunter/keys.env
+nano ~/.config/bughunter/keys.env
+```
+
+```text
+DEEPSEEK_API_KEY=your key
+OPENROUTER_API_KEY=your key
+```
+
+Then load them, and take them away again when you are done:
+
+```bash
+./setup/use-real-keys.sh
+./setup/use-real-keys.sh off
+```
+
+Never `export` the keys. They go only to the agent container, where anyone who can use
+Docker as `mr` can read them. `start.sh` also returns to the fake keys, and the test
+suite refuses to run while real ones are loaded.
+
+## Building a real app
+
+`setup/build_app.py` turns a snapshot into the image that the `real-a` case uses. It
+handles one app at a time, and works with npm, Yarn 1 and pip apps.
+
+```bash
+python3 hunter/cli.py snapshot /path/to/repo runs/apps/NAME
+python3 setup/build_app.py runs/apps/NAME/app.json
+./setup/real-a.sh start && ./setup/real-a.sh isolate && ./setup/real-a.sh smoke
+./setup/real-a.sh cleanup
+```
+
+You write `app.json`. It stays in the uncommitted `runs/` folder:
+
+```json
+{
+  "start": ["node", "server.js", "--port", "8080"],
+  "build": [["npm", "run", "build"]],
+  "env": {"DATABASE_URL": "sqlite:////tmp/app.db"},
+  "smoke": [{"path": "/", "status": 200}]
+}
+```
+
+| Setting | Meaning |
+|---|---|
+| `start` | Required. The app must listen on `0.0.0.0:8080` and write only to `/tmp`. |
+| `build` | Commands that need the app's own code. Often not needed. |
+| `dev` | `true` also installs development packages, which builds often need |
+| `directory` | The app's folder, if it is not the top one |
+| `install` | `npm`, `yarn` or `pip`. Found from the lockfile if left out. |
+| `requirements`, `packages` | For Python: another requirements file, or a list of packages |
+| `env` | Practice values only, never real keys |
+| `proof_files` | A folder of setup and check programs for a proof, copied to `/opt/bughunter` |
+| `smoke` | Normal requests that show the app works. Replaces `runs/real-a/smoke.json`. |
+
+**Why it works in two steps.** Install scripts are the usual way a bad package
+attacks a build. The download step has internet but turns those scripts off and
+mounts its folders so nothing in them can run. The build step can run code but has no
+network. The app's own Dockerfile and `.npmrc` are never used.
+
+**Tested on 2026-12-24** with a small Flask app (pip), a small TypeScript app with a
+build step (npm) and `real-a` (Yarn). Each started, passed 49 hardening and 112 network
+checks, and answered its normal requests.
+
+**Not supported yet:** pnpm, Yarn 2 or later, Python packages without a ready-made
+wheel, packages that download files while installing, and apps that need a separate
+database. For Node packages with native code, try `["npm", "rebuild"]` as a build
+step.

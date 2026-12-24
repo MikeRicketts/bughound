@@ -56,7 +56,7 @@ expect_manager_accept "verifier check is accepted" \
   '{"action":"check","case_id":"hello-world-a"}'
 
 # Unknown cases must be distinguished from generic malformed-request failures.
-for action in start check reset stop; do
+for action in start check reset stop logs; do
   expect_manager_reject "$action refuses an unknown case ID" UNKNOWN_CASE \
     "{\"action\":\"$action\",\"case_id\":\"not-approved\"}"
 done
@@ -69,7 +69,7 @@ for field in image command mounts flags privileged network extra; do
   expect_manager_reject "start rejects extra option $field" UNKNOWN_FIELD \
     "{\"action\":\"start\",\"case_id\":\"hello-world-a\",\"$field\":\"attacker-controlled\"}"
 done
-for action in check reset stop; do
+for action in check reset stop logs; do
   expect_manager_reject "$action rejects every unknown field" UNKNOWN_FIELD \
     "{\"action\":\"$action\",\"case_id\":\"hello-world-a\",\"extra\":true}"
 done
@@ -126,6 +126,12 @@ if [[ "$COMMAND_OUTPUT" != *"hello world"* && "$COMMAND_OUTPUT" != *'"response_b
 else
   fail "witness facts contain no response bodies or raw query values"
 fi
+
+expect_output_contains "logs returns what the app printed" CONTROLLED_WITNESS_VALUE \
+  manager_request '{"action":"logs","case_id":"hello-world-a"}'
+expect_manager_reject "logs refuses a case that is not the current one" CASE_NOT_ACTIVE \
+  '{"action":"logs","case_id":"path-traversal-a-fixed"}'
+expect_success "a refused logs request leaves the current app running" wait_for_app
 
 # run_proof's accepted path is exercised end-to-end by 07_verifier_boundary.sh.
 printf 'INFO: run_proof accepted path is exercised by 07_verifier_boundary.sh.\n'

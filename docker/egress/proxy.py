@@ -6,6 +6,10 @@ from pathlib import Path
 import select
 import socket
 
+# Must be longer than hunter/llm.py waits: thinking models can be silent for minutes,
+# and dropping the connection means paying for an answer that never arrives.
+IDLE_SECONDS = 900
+
 ALLOWLIST = frozenset(
     line.strip().lower()
     for line in Path("/opt/bughunter/allowlist.txt").read_text().splitlines()
@@ -46,7 +50,7 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             pass
         try:
-            resolved = socket.getaddrinfo(host, port, socket.AF_UNSPEC, socket.SOCK_STREAM)
+            resolved = socket.getaddrinfo(host, port, socket.AF_INET, socket.SOCK_STREAM)
         except socket.gaierror:
             self.refuse("DNS resolution forbidden/failed")
             return
@@ -61,16 +65,16 @@ class Handler(BaseHTTPRequestHandler):
             self.refuse("no resolved address")
             return
 
-        upstream = None
-        try:
-            family, socktype, protocol, sockaddr = addresses[0]
+        for family, socktype, protocol, sockaddr in addresses:
             upstream = socket.socket(family, socktype, protocol)
-            upstream.settimeout(5)
-            upstream.connect(sockaddr)
-            upstream.settimeout(None)
-        except OSError:
-            if upstream is not None:
+            try:
+                upstream.settimeout(5)
+                upstream.connect(sockaddr)
+                upstream.settimeout(None)
+                break
+            except OSError:
                 upstream.close()
+        else:
             self.send_error(502, "upstream connection failed")
             return
 
@@ -78,7 +82,7 @@ class Handler(BaseHTTPRequestHandler):
             self.connection.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
             sockets = [self.connection, upstream]
             while True:
-                readable, _, exceptional = select.select(sockets, [], sockets, 60)
+                readable, _, exceptional = select.select(sockets, [], sockets, IDLE_SECONDS)
                 if exceptional or not readable:
                     break
                 for source in readable:

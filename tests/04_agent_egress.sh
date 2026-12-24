@@ -19,7 +19,7 @@ start_host_fixture || finish
 start_internal_control bughunter_verifier_manager bughunter_target_a_app \
   bughunter_target_a_canary bughunter_target_a_probe bughunter_build_egress || finish
 
-for host in api.deepseek.com api.moonshot.ai api.z.ai; do
+for host in api.deepseek.com openrouter.ai api.z.ai; do
   diag_success "agent reaches listed $host:443 through egress (no API key)" \
     bughunter-agent proxy-https egress 8080 "$host" 443 /
 done
