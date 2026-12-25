@@ -33,7 +33,7 @@ DOWNLOAD_SECONDS = 900
 BUILD_SECONDS = 1200
 CONTAINER = "bughunter-app-builder"
 FIELDS = {"case", "source", "directory", "install", "requirements", "packages", "dev",
-          "build", "start", "env", "smoke", "proof_files", "workspaces", "base"}
+          "build", "start", "env", "smoke", "proof_files", "workspaces", "base", "python"}
 INSTALLERS = {
     "npm": ("NODE_IMAGE", ["registry.npmjs.org"]),
     "yarn": ("NODE_IMAGE", ["registry.yarnpkg.com", "registry.npmjs.org"]),
@@ -41,6 +41,7 @@ INSTALLERS = {
 }
 # Some apps need system libraries that no package installer has. For those, "install": "image"
 # starts from the image their developers publish, pinned so it cannot change.
+PYTHONS = {"3.11": "PYTHON_IMAGE", "3.12": "PYTHON_3_12_IMAGE", "3.13": "PYTHON_3_13_IMAGE", "3.14": "PYTHON_3_14_IMAGE"}
 PINNED = re.compile(r"[a-z0-9]+([._/-]+[a-z0-9]+)*:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}@sha256:[0-9a-f]{64}")
 # tests/11_target_hardening.sh expects the last three on every real app.
 BASE_ENV = {"HOME": "/tmp", "PORT": "8080", "HOST": "0.0.0.0", "NODE_ENV": "production",
@@ -105,6 +106,8 @@ def load_config(path):
         raise BuildError(f"install must be one of: {', '.join(INSTALLERS)}, image")
     elif "base" in config:
         raise BuildError("base only works with install \"image\"")
+    if "python" in config and (config["install"] != "pip" or config["python"] not in PYTHONS):
+        raise BuildError(f"python must be one of {', '.join(PYTHONS)}, as text, and only works with install \"pip\"")
     if "workspaces" in config:
         if config["install"] != "npm" or config["directory"] != ".":
             raise BuildError("workspaces only work with npm, in the app's top folder")
@@ -427,7 +430,7 @@ def build(path, trying=False):
         image = config["base"]
     else:
         variable, registries = INSTALLERS[config["install"]]
-        image = base_images()[variable]
+        image = base_images()[PYTHONS[config["python"]] if "python" in config else variable]
     # Building our own images does not leave their base image behind to run from.
     if docker("image", "inspect", image, check=False, capture_output=True).returncode:
         print(f"Fetch the pinned base image {image}", flush=True)

@@ -11,6 +11,7 @@ are swapped, and the other user's logins, listed in "other", can never be among 
 
     python3 start.py            start, set up, then serve
     python3 start.py --check    start, set up, plant a test secret, run the checks, print the result
+    python3 start.py --ask      the same, then send the requests in the file BUGHUNTER_REQUESTS and print each answer
 
 Standard library only. accounts.json is data: nothing in it is run except the start command.
 """
@@ -204,9 +205,26 @@ def run(port, steps, names, part):
             raise SetupError(f"{what}: the answer {'does not contain' if step['secret'] else 'contains'} the secret: {body[:600]}")
 
 
-def start_app(config):
+def ask(port, asked, names):
+    """Send a reviewer's requests in order and print what came back. Any status is an answer."""
+    for number, step in enumerate(asked["requests"], 1):
+        try:
+            status, headers, body = send(port, step, names)
+            answer = {"status": status, "headers": [[name, value[:300]] for name, value in headers if name.lower() in ("location", "content-type", "set-cookie")], "body": body[:1500], "length": len(body)}
+            for name, source in step.get("save", {}).items():
+                names[name] = pick(source, status, headers, body)
+                if names[name] in (None, ""):
+                    del names[name]
+                    answer["not_saved"] = name
+        except Exception as error:  # One bad request must not hide the other answers.
+            answer = {"error": f"{type(error).__name__}: {error}"[:300]}
+        # The app's own output is mixed in, so each answer starts with a word that only the caller knows.
+        print(f"\n{asked['mark']}{json.dumps({'request': number, **answer})}", flush=True)
+
+
+def start_app(config, names=()):
     port = config.get("port", 8081)
-    app = subprocess.Popen(config["start"], cwd=config.get("directory", "/app"), env={**os.environ, "HOST": "127.0.0.1", "PORT": str(port), **config.get("env", {})}, stdin=subprocess.DEVNULL)
+    app = subprocess.Popen(config["start"], cwd=config.get("directory", "/app"), env={**os.environ, "HOST": "127.0.0.1", "PORT": str(port), **{name.upper(): names[name] for name in names}, **config.get("env", {})}, stdin=subprocess.DEVNULL)
     ends = time.monotonic() + float(os.environ.get("BUGHUNTER_READY_SECONDS", "60"))
     while True:
         if app.poll() is not None:
@@ -304,11 +322,11 @@ def listen(server, work, *details):
 
 
 def main():
-    checking, app = sys.argv[1:] == ["--check"], None
+    checking, app = sys.argv[1:] in (["--check"], ["--ask"]), None
     try:
         config, began = load(os.environ.get("BUGHUNTER_ACCOUNTS", FOLDER / "accounts.json")), time.monotonic()
-        app, port = start_app(config)
         names = {"password_a": PASSWORD_A, "password_b": "Bb1-" + secrets.token_hex(12), "password_admin": "Cc1-" + secrets.token_hex(12)}
+        app, port = start_app(config, names)  # An app without a sign-up page creates its accounts in the start command.
         run(port, config["steps"], names, "steps")
         if checking:
             if time.monotonic() - began > START_SECONDS:
@@ -317,6 +335,8 @@ def main():
             run(port, config["plant"], names, "plant")
             run(port, config["checks"], names, "checks")
             print(json.dumps({"ok": True, "saved": sorted(name for name in names if NAME.fullmatch(name))}), flush=True)
+            if sys.argv[1] == "--ask":
+                ask(port, json.loads(Path(os.environ["BUGHUNTER_REQUESTS"]).read_text(encoding="utf-8")), names)
             app.kill()
             return 0
     except (SetupError, OSError, ValueError, re.error) as error:

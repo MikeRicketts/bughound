@@ -7,8 +7,10 @@ import json
 from pathlib import Path
 import sys
 
+import challenge
 import combine
 import coverage
+import group
 import hunt
 import prepare
 import llm
@@ -43,6 +45,13 @@ def main(arguments=None):
     item = commands.add_parser("prepare", help="work out how to start an app with two accounts; setup/auto_setup.py runs this in the agent container")
     item.add_argument("snapshot")
     item.add_argument("run", help="folder for the transcript")
+    item = commands.add_parser("challenge", help="look for what is wrong with each finding; setup/second_opinion.py runs this in the agent container")
+    item.add_argument("snapshot")
+    item.add_argument("run", help="folder for the transcripts")
+    item.add_argument("claims", help="JSON file with findings, about and role")
+    item = commands.add_parser("group", help="name the findings that one fix would solve; setup/second_opinion.py runs this in the agent container")
+    item.add_argument("run", help="folder for the transcript")
+    item.add_argument("claims", help="JSON file with findings")
     item = commands.add_parser("areas", help="write one hunt config for each area of the app")
     item.add_argument("snapshot")
     item.add_argument("config", help="hunt config whose cases and notes every area shares")
@@ -75,9 +84,18 @@ def main(arguments=None):
             print(f"Wrote {len(found)} different findings to {options.folder}/all.md; {sum(bool(f.get('known')) for f in found)} may be known already")
         elif options.command == "known":
             details = json.loads((Path(options.snapshot) / "snapshot.json").read_text(encoding="utf-8"))
-            known = combine.fetch_known(details["repo"])
+            known = {**combine.fetch_known(details["repo"]), **combine.fetch_project(details["repo"], details.get("commit"))}
             Path(options.file).write_text(json.dumps(known) + "\n", encoding="utf-8")
             print(f"Saved {len(known['items'])} public items of {known['repo']}" + ("" if known["complete"] else "; there are older ones"))
+            newer, policy = known["newer"], known["policy"]
+            print("Newest code: " + ("not known" if newer is None else "this copy is the newest" if not newer["commits"] else f"{newer['commits']} commits after this copy, {len(newer['files'])} files changed. Take a newer copy before you spend money on it"))
+            print("Private reports: " + {True: "accepted on GitHub", False: "not switched on", None: "not known"}[known["private_reports"]])
+            if policy:
+                rules = Path(options.file).with_suffix(".policy.md")
+                rules.write_text(policy["text"], encoding="utf-8")
+                print(f"Reporting rules: saved {policy['path']} as {rules}")
+            else:
+                print("Reporting rules: none found")
         elif options.command == "score":
             print(score.render(score.load_results(options.results)), end="")
         elif options.command == "cost":
@@ -109,6 +127,13 @@ def main(arguments=None):
             return 0 if summary["finished"] else 3
         elif options.command == "prepare":
             return 0 if prepare.run(llm.Client(Path(options.run) / "cost.jsonl"), options.snapshot, options.run) else 3
+        elif options.command == "challenge":
+            claims = json.loads(Path(options.claims).read_text(encoding="utf-8"))
+            verdicts, summary = challenge.run(llm.Client(Path(options.run) / "cost.jsonl"), options.snapshot, options.run, claims["findings"], claims["about"], claims["role"], challenge.outside())
+            print(json.dumps({"summary": summary, "verdicts": verdicts}), flush=True)
+        elif options.command == "group":
+            groups, summary = group.run(llm.Client(Path(options.run) / "cost.jsonl"), options.run, json.loads(Path(options.claims).read_text(encoding="utf-8"))["findings"])
+            print(json.dumps({"summary": summary, "groups": groups}), flush=True)
         elif options.command == "areas":
             config = hunt.load_config(options.config)
             entries = hunt.entry_points(options.snapshot)["entry_points"]
@@ -116,7 +141,7 @@ def main(arguments=None):
             for number, part in enumerate(coverage.split(entries), 1):
                 area = {"name": f"area-{number:02}", **part}
                 target = Path(options.folder) / f"{area['name']}.json"
-                target.write_text(json.dumps({"cases": config["cases"], "notes": config["notes"], "area": area}, indent=1) + "\n", encoding="utf-8")
+                target.write_text(json.dumps({**({"role": config["role"]} if "role" in config else {}), "cases": config["cases"], "notes": config["notes"], "area": area}, indent=1) + "\n", encoding="utf-8")
                 print(f"{target}: {len(coverage.in_area(entries, area))} entry points in {', '.join(area['files'])}" + (" lines {}-{}".format(*area["lines"]) if "lines" in area else ""))
     except (snapshot.SnapshotError, report.ReportError, score.ScoreError, llm.LLMError, OSError, ValueError) as error:
         print(f"Error: {error}", file=sys.stderr)

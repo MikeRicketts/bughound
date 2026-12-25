@@ -1,0 +1,135 @@
+"""The second opinion, with a scripted model and no containers. Nothing leaves this machine."""
+import io
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / "hunter"), str(ROOT / "setup"), str(ROOT / "tests")]
+import challenge
+import combine
+import llm
+import second_opinion
+import snapshot
+from test_loop import call, reply
+
+LINE = {"file": "app.py", "line": 2, "code": "check(user)"}
+
+
+def finding(number, **more):
+    return {"id": f"f{number}", "title": f"Bug {number}", "type": "login", "state": "LEAD", "severity": "critical", "confidence": "high", "entry_point": "GET /", "attacker_needs": "a",
+            "impact": "i", "trace": [LINE], "hunts": ["one"], "also": [], "model": "deepseek-flash", **more}
+
+
+class ChallengeTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        (self.root / "repo").mkdir()
+        (self.root / "repo/app.py").write_text("def page(user):\ncheck(user)\n")
+        snapshot.create(self.root / "repo", self.root / "snap")
+        self.files = challenge.FileTools(self.root / "snap")
+        self.answer = {"ok": True, "text": "status 401"}
+
+    def review(self, count=2):
+        return challenge.Review(self.files, [finding(n) for n in range(count)], lambda requests: self.answer)
+
+    def refused(self, words, function, *arguments, **named):
+        with self.assertRaisesRegex(challenge.ToolError, words):
+            function(*arguments, **named)
+
+    def test_wrong_needs_a_test_or_the_exact_line(self):
+        review = self.review()
+        self.refused("wrong needs", review.judge, 1, "wrong", "I doubt it", "none")
+        self.refused("does not say that", review.judge, 1, "wrong", "stopped", "none", [{**LINE, "code": "invented()"}])
+        self.assertIn("claim 2", review.judge(1, "wrong", "stopped", "none", [dict(LINE)]))
+        self.refused("wrong needs", review.judge, 2, "wrong", "tested claim 1 only", "none")
+        review.try_requests(2, [{"path": "/"}])
+        self.assertIn("Finish now", review.judge(2, "wrong", "refused", "none"))
+
+    def test_a_copy_that_did_not_answer_is_not_a_test(self):
+        review, self.answer = self.review(1), {"ok": False, "text": "crashed"}
+        self.assertEqual(review.try_requests(1, [{"path": "/"}]), "crashed")
+        self.refused("wrong needs", review.judge, 1, "wrong", "it crashed", "none")
+
+    def test_tests_and_requests_are_limited(self):
+        review = self.review(1)
+        self.refused("send 1 to", review.try_requests, 1, [{"path": "/"}] * 16)
+        for _ in range(challenge.TESTS_PER_FINDING):
+            review.try_requests(1, [{"path": "/"}])
+        self.refused("judge it now", review.try_requests, 1, [{"path": "/"}])
+        self.refused("no claim", review.judge, 5, "holds", "r", "low")
+
+    def talk(self, replies, findings, about, answers=()):
+        replies, sent, config = list(replies), io.StringIO(), llm.load_config()
+        client, asked = llm.Client(self.root / "cost.jsonl", config, sleep=lambda _: None), []
+
+        def send(url, data, headers):
+            asked.append(json.loads(data))
+            return replies.pop(0)
+        live = challenge.outside(sent, io.StringIO("".join(json.dumps(a) + "\n" for a in answers)))
+        with mock.patch.dict("os.environ", {"DEEPSEEK_API_KEY": "FAKE", "OPENROUTER_API_KEY": "FAKE"}), mock.patch.object(client, "_send", send):
+            return *challenge.run(client, self.root / "snap", self.root / "run", findings, about, live=live), asked, sent.getvalue()
+
+    def test_another_model_tests_and_judges_every_finding(self):
+        judge = [call("judge", n, claim=n + 1, verdict="holds", reason="r", severity="low") for n in range(4)]
+        verdicts, summary, asked, sent = self.talk(
+            [reply(calls=[call("try_requests", claim=1, requests=[{"path": "/admin"}])]), reply(calls=judge), reply("Done."), reply(calls=judge[:1]), reply("Done.")],
+            [finding(n) for n in range(5)], {"notes": "Two users.", "names": ["TOKEN_A"]}, [{"ok": True, "text": "status 401"}])
+        self.assertEqual([v["verdict"] for v in verdicts], ["holds"] * 5)
+        self.assertEqual((len(verdicts[0]["tests"]), len(verdicts[1]["tests"])), (1, 0))
+        self.assertEqual({body["model"] for body in asked}, {"moonshotai/kimi-k3.1-pro"})
+        self.assertIn("${NAME}", asked[0]["messages"][0]["content"])
+        self.assertEqual(json.loads(sent), {"requests": [{"path": "/admin"}]})
+
+    def test_without_a_copy_there_is_nothing_to_test_with(self):
+        verdicts, _, asked, _ = self.talk([reply(calls=[call("judge", claim=1, verdict="unsure", reason="r", severity="low")]), reply("Done.")], [finding(1)], None)
+        self.assertEqual(verdicts[0]["verdict"], "unsure")
+        self.assertNotIn("try_requests", json.dumps(asked[0]["tools"]))
+
+    def test_wrong_findings_go_last_but_never_a_proven_one(self):
+        verdict = lambda kind, severity: {"verdict": kind, "severity": severity, "reason": "because", "tests": [], "trace": [], "model": "m"}
+        data = {"target": {}, "findings": [finding(1), finding(2, severity="low"), finding(3), finding(4, state="REPRODUCED")]}
+        combine.add_opinions(data, [verdict("wrong", "none"), verdict("holds", "medium"), None, verdict("wrong", "none")])
+        self.assertEqual([f["id"] for f in data["findings"]], ["f4", "f3", "f2", "f1"])
+        text = combine.render(data)
+        self.assertLess(text.index("Bug 2"), text.index("# Probably wrong"))
+        self.assertLess(text.index("# Probably wrong"), text.index("## 4. Bug 1"))
+        self.assertEqual(text.count("# Probably wrong"), 1)
+
+    def test_only_the_recognised_public_issue_stays(self):
+        known = [{"kind": "issue", "id": f"#{n}", "title": f"Issue {n}", "state": "open", "date": "2026-01-01", "url": "u", "shared": ["x"]} for n in (1, 2)]
+        review = challenge.Review(self.files, [finding(1, known=known)])
+        self.assertIn('"id": "#2"', challenge.opening(review.findings)[1]["content"])
+        self.refused("must be one of", review.judge, 1, "holds", "r", "low", known_as="#9")
+        for answer, left in (("#2", ["#2"]), ("", [])):
+            review.judge(1, "holds", "r", "low", known_as=answer)
+            self.assertEqual([item["id"] for item in combine.maybe_known({**review.findings[0], "challenge": review.verdicts[1]})], left)
+        self.assertEqual(len(combine.maybe_known(review.findings[0])), 2)
+
+    def test_a_model_never_reviews_itself_under_another_name(self):
+        config = json.loads((ROOT / "hunter/config.json").read_text())
+        for name in ("deepseek-flash", "deepseek/deepseek-v4.1-flash-1214"):
+            self.assertEqual(challenge.role_for([finding(1, model=name)], config), "challenge_other")
+        self.assertEqual(challenge.role_for([finding(1, model="moonshotai/kimi-k3.1-pro")], config), "challenge")
+
+    def test_only_serious_findings_without_an_opinion_are_checked(self):
+        findings = [finding(1, severity="high", challenge={"verdict": "holds"}), finding(2, severity="medium"), finding(3, severity="low")]
+        self.assertEqual(second_opinion.waiting(findings), [1])
+        self.assertEqual(second_opinion.waiting(findings, everything=True), [1, 2])
+
+    def test_only_marked_lines_count_as_answers(self):
+        def tail(command, seconds, data, stop, size):
+            mark = json.loads(data)["requests"]["mark"]
+            return 0, f'{{"request": 1, "status": 200}}\nlog\n{mark}{{"request": 1, "status": 401}}\n'
+        with mock.patch.object(second_opinion.auto_setup, "tail", tail):
+            self.assertEqual(second_opinion.answers({}, [{"path": "/"}]), {"ok": True, "text": '{"request": 1, "status": 401}'})
+            self.assertFalse(second_opinion.answers({}, [{"path": "/"}, {"path": "/"}])["ok"])
+
+
+if __name__ == "__main__":
+    unittest.main()

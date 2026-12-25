@@ -194,6 +194,22 @@ def repeated(bundle):
     return None
 
 
+def check_trace(files, trace):
+    """Every step must quote its line exactly."""
+    if not trace:
+        raise ToolError("trace needs at least one step")
+    for step in trace:
+        if not isinstance(step, dict) or set(step) != {"file", "line", "code"} or type(step["line"]) is not int:
+            raise ToolError("each trace step needs file, line and code")
+        try:
+            lines = (files.text(files.resolve(str(step["file"]))) or "").splitlines()
+        except OSError:
+            raise ToolError(f"{step['file']} cannot be read") from None
+        if not 1 <= step["line"] <= len(lines) or lines[step["line"] - 1].strip() != str(step["code"]).strip():
+            raise ToolError(f"{step['file']}:{step['line']} does not say that; read the file and copy the line exactly")
+        step["code"] = lines[step["line"] - 1]
+
+
 class ProofTools:
     def __init__(self, cases, files, folder, target=None, send=verifier, model=None):
         """cases maps each bug type this app can be tested for to its approved case ID."""
@@ -311,20 +327,6 @@ class ProofTools:
         state = "" if reply["app_running"] else "The app has stopped.\n"
         return state + ("[start cut]\n" if reply["truncated"] else "") + (reply["log"] or "The app printed nothing.")
 
-    def _check_trace(self, trace):
-        if not trace:
-            raise ToolError("trace needs at least one step")
-        for step in trace:
-            if not isinstance(step, dict) or set(step) != {"file", "line", "code"} or type(step["line"]) is not int:
-                raise ToolError("each trace step needs file, line and code")
-            try:
-                lines = (self.files.text(self.files.resolve(str(step["file"]))) or "").splitlines()
-            except OSError:
-                raise ToolError(f"{step['file']} cannot be read") from None
-            if not 1 <= step["line"] <= len(lines) or lines[step["line"] - 1].strip() != str(step["code"]).strip():
-                raise ToolError(f"{step['file']}:{step['line']} does not say that; read the file and copy the line exactly")
-            step["code"] = lines[step["line"] - 1]
-
     def record_finding(self, idea, bug_type, title, entry_point, attacker_needs, impact, trace, confidence, missing="", fix="",
                        summary="", severity="", reproduce=()):
         self._idea(idea)
@@ -334,7 +336,7 @@ class ProofTools:
             raise ToolError(f"severity must be one of: {', '.join(SEVERITIES)}")
         if not isinstance(reproduce, (list, tuple)) or not all(isinstance(step, str) for step in reproduce):
             raise ToolError("reproduce must be a list of sentences")
-        self._check_trace(trace)
+        check_trace(self.files, trace)
         old = next((item for item in self.data["findings"] if item["id"] == idea), None)
         if old and old["state"] == "REPRODUCED":
             raise ToolError("this finding is already reproduced; use a new idea name for a different bug")

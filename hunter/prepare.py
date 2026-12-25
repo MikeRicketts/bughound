@@ -58,7 +58,7 @@ def run(client, snapshot, folder, send=sys.stdout, answers=sys.stdin):
     attempts = Attempts(send, answers)
     start = [{"role": "system", "content": PROMPT.read_text(encoding="utf-8")},
              {"role": "user", "content": "Set up this project. Start with its README, then how it starts, signs people up and signs them in."}]
-    summary = loop.run(client, "setup", start, [*FileTools(snapshot).tools(), *attempts.tools()], folder, max_turns=60, missing=attempts.missing)
+    summary = loop.run(client, "setup", start, [*FileTools(snapshot).tools(), *attempts.tools()], folder, max_turns=90, missing=attempts.missing)
     summary["result"] = attempts.done or summary["stopped"]
     print(json.dumps({"summary": summary}), file=send, flush=True)
     return attempts.done == "passed"

@@ -1,0 +1,144 @@
+"""A second opinion: another conversation tries to show that each finding is wrong.
+
+The reviewer reads the code and, if the app was set up by setup/auto_setup.py, sends requests to a
+throwaway copy without a network. It never deletes or proves a finding. A bug that the verifier
+reproduced stays reproduced, and a "wrong" needs a test or an exact line of code behind it.
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import sys
+
+import loop
+from llm import LLMError
+from prove import check_trace
+from tools import FileTools, Tool, ToolError
+
+PROMPT = Path(__file__).resolve().parents[1] / "prompts/challenge.md"
+VERDICTS = ("holds", "wrong", "unsure")
+SEVERITIES = ("critical", "high", "medium", "low", "none")
+GROUP = 4  # Findings per conversation: enough to share the reading, few enough to keep apart.
+TESTS_PER_FINDING, MAX_REQUESTS, MAX_BYTES = 4, 15, 30_000
+SHOWN = ("title", "type", "entry_point", "attacker_needs", "impact", "summary", "trace", "reproduce", "missing", "severity")
+LIVE = """You can test. `try_requests` starts a fresh copy of the app, creates the practice accounts, sends your requests in order and shows the answers. Nothing is kept between calls. Test a claim whenever a few requests can settle it, and include a request that should work, so that a refusal means something. The copy is set up like this:
+
+{notes}
+
+Unlike the first reviewer, you may use every saved login: {names}. Write them as `${{NAME}}`. `save` works as in this example, and `method`, `path`, `headers`, and `json` or `form` are the other fields:
+
+```json
+{{"method": "POST", "path": "/api/login", "json": {{"username": "x", "password": "Practice-pass-A1"}}, "save": {{"SECOND_LOGIN": "json:token"}}}}
+```
+
+`save` takes `json:a.b.0`, `cookie:NAME`, `cookies`, `header:NAME` or `match:PATTERN`. Paths are sent exactly as written."""
+READING = "You cannot run the app here. Judge from the code, and answer `unsure` when only a running copy can decide."
+
+
+class Review:
+    def __init__(self, files, findings, live=None):
+        self.files, self.findings, self.live = files, findings, live
+        self.verdicts, self.tests = {}, {}
+
+    def _number(self, claim):
+        if not 1 <= claim <= len(self.findings):
+            raise ToolError(f"there is no claim {claim}")
+        return claim
+
+    def try_requests(self, claim, requests):
+        self._number(claim)
+        if len(self.tests.get(claim, [])) >= TESTS_PER_FINDING:
+            raise ToolError(f"claim {claim} has had its {TESTS_PER_FINDING} tests; judge it now")
+        if not 1 <= len(requests) <= MAX_REQUESTS or not all(isinstance(step, dict) for step in requests) or len(json.dumps(requests)) > MAX_BYTES:
+            raise ToolError(f"send 1 to {MAX_REQUESTS} requests, each an object")
+        answer = self.live(requests)
+        # A copy that did not start, or refused the list, has tested nothing.
+        if answer["ok"]:
+            self.tests.setdefault(claim, []).append({"requests": requests, "answers": answer["text"]})
+        return answer["text"]
+
+    def judge(self, claim, verdict, reason, severity, trace=None, known_as=""):
+        self._number(claim)
+        if verdict not in VERDICTS or severity not in SEVERITIES:
+            raise ToolError(f"verdict must be one of {', '.join(VERDICTS)}, and severity one of {', '.join(SEVERITIES)}")
+        options = [item["id"] for item in self.findings[claim - 1].get("known", [])]
+        if known_as and known_as not in options:
+            raise ToolError(f"known_as must be one of the listed items: {', '.join(options) or 'there are none'}")
+        if not reason.strip():
+            raise ToolError("give the reason")
+        if trace:
+            check_trace(self.files, trace)
+        if verdict == "wrong" and not trace and not self.tests.get(claim):
+            raise ToolError("wrong needs a test with try_requests, or the exact line that stops it in trace. Otherwise the answer is unsure")
+        self.verdicts[claim] = {"verdict": verdict, "reason": reason[:3000], "severity": severity, "trace": trace or [], "tests": self.tests.get(claim, []), "known_as": known_as}
+        left = self.missing()
+        return "Saved. " + (left or "All claims are judged. Finish now.")
+
+    def missing(self):
+        left = [str(n) for n in range(1, len(self.findings) + 1) if n not in self.verdicts]
+        return f"Still to judge: claim {', '.join(left)}." if left else None
+
+    def tools(self):
+        claim = {"type": "integer", "description": "Number of the claim"}
+        found = [Tool("judge", "Save your verdict on one claim. A second call for the same claim replaces it.", self.judge,
+                      {"claim": claim, "verdict": {"type": "string", "enum": list(VERDICTS)}, "reason": {"type": "string", "description": "What you checked, and which step fails if one does. Plain and short"},
+                       "severity": {"type": "string", "enum": list(SEVERITIES)},
+                       "known_as": {"type": "string", "description": "ID from maybe_known, only if its title clearly describes this same problem"},
+                       "trace": {"type": "array", "description": "The lines that decide it", "items": {"type": "object", "properties": {
+                           "file": {"type": "string"}, "line": {"type": "integer"}, "code": {"type": "string"}}, "required": ["file", "line", "code"]}}},
+                      ("claim", "verdict", "reason", "severity"))]
+        if self.live:
+            found.append(Tool("try_requests", "Send requests to a fresh copy of the app and see the answers.", self.try_requests,
+                              {"claim": claim, "requests": {"type": "array", "items": {"type": "object"}}}, ("claim", "requests")))
+        return found
+
+
+def outside(send=sys.stdout, answers=sys.stdin):
+    """setup/second_opinion.py, outside this container, runs the requests. One JSON line each way."""
+    def live(requests):
+        print(json.dumps({"requests": requests}), file=send, flush=True)
+        reply = answers.readline()
+        if not reply:
+            raise LLMError("the program outside this container stopped answering")
+        return json.loads(reply)
+    return live
+
+
+def shown(finding):
+    known = [{key: item[key] for key in ("id", "kind", "title", "state", "date")} for item in finding.get("known", [])]
+    return {**{key: finding[key] for key in SHOWN if finding.get(key)}, **({"maybe_known": known} if known else {})}
+
+
+def opening(findings, about=None):
+    testing = LIVE.format(notes=about["notes"], names=", ".join(about["names"])) if about else READING
+    claims = "\n\n".join(f"## Claim {number}\n\n{json.dumps(shown(f), indent=1)}" for number, f in enumerate(findings, 1))
+    return [{"role": "system", "content": PROMPT.read_text(encoding="utf-8").replace("{testing}", testing)},
+            {"role": "user", "content": loop.UNTRUSTED + claims}]
+
+
+def family(model):
+    """The same model has another name at each provider."""
+    return (model or "").rsplit("/", 1)[-1].split("-")[0]
+
+
+def role_for(findings, config):
+    """Not the model that made the claims, if there is a choice."""
+    return "challenge_other" if any(family(f.get("model")) == family(config["roles"]["challenge"]["model"]) for f in findings) else "challenge"
+
+
+def run(client, snapshot, folder, findings, about=None, role=None, live=None):
+    """Returns one verdict for each finding, or None where the reviewer did not get to it."""
+    files, verdicts, summaries = FileTools(snapshot), [], []
+    for start in range(0, len(findings), GROUP):
+        group = findings[start:start + GROUP]
+        name = role or role_for(group, client.config)
+        review = Review(files, group, live if about else None)
+        summary = loop.run(client, name, opening(group, about), [*files.tools(), *review.tools()], Path(folder) / f"group-{start // GROUP + 1}",
+                           max_turns=15 + 12 * len(group), missing=review.missing)
+        summaries.append(summary)
+        verdicts += [{**review.verdicts[n], "model": client.config["roles"][name]["model"]} if n in review.verdicts else None for n in range(1, len(group) + 1)]
+        if summary["stopped"] == "cost limit":
+            break
+    verdicts += [None] * (len(findings) - len(verdicts))
+    return verdicts, {"usd": summaries[-1]["usd"], "turns": sum(s["turns"] for s in summaries), "seconds": round(sum(s["seconds"] for s in summaries), 1),
+                      "stopped": [s["stopped"] for s in summaries]}

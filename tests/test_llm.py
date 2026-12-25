@@ -76,6 +76,7 @@ class ClientTests(unittest.TestCase):
         self.assertNotIn("temperature", self.server.seen[0][2])
 
     def test_openrouter_is_limited_to_named_hosts_and_our_price(self):
+        self.config["roles"]["challenge"].update(provider="deepseek", model="deepseek-flash")
         client = self.client()
         for _ in range(2):
             client.chat("hunt", [{"role": "user", "content": "hello"}])
@@ -133,7 +134,7 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(len(self.server.seen), 1)
 
     def test_both_challenge_models_share_one_cap(self):
-        self.client().ledger.reserve("challenge", 0.29, 0.30, 20)
+        self.client().ledger.reserve("challenge", 1.99, 2.00, 150)
         with self.assertRaises(llm.BudgetError):
             self.ask("challenge_other")
 

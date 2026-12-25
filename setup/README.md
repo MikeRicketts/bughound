@@ -440,7 +440,7 @@ normal Ollama container stays offline. Not built yet.
 ## Real API keys
 
 Only you run this; agents and tests always use the fake keys. The hunter
-uses Kimi through OpenRouter and DeepSeek directly, so each needs its own key. Give the
+uses Kimi and DeepSeek through OpenRouter. A key for DeepSeek itself is only needed for the second look. Give the
 OpenRouter key its own credit limit when you create it, as a second safety net.
 
 Create the file in an editor so the keys do not end up in your shell history:
@@ -559,9 +559,31 @@ python3 hunter/cli.py combine runs/APP-all runs/hunts/APP-* --known runs/APP-kno
 ```
 
 The first command downloads the project's newest public issues, pull requests and advisories.
-Nothing about a finding is sent; the comparison happens here. The second merges findings that
+Nothing about a finding is sent; the comparison happens here. It also says how many
+commits the project made after our copy, and saves its rules for reporting next to the list. Run it
+before a paid hunt, and take a newer copy if there is one. A finding in a file that changed since is
+marked "may be fixed". Show a bug again on the newest code, with live settings (debug off, a real web
+server), before you report it. The second merges findings that
 describe the same bug, ranks them, and marks what may be known already. It can miss a
 duplicate, so search by hand before reporting anything.
+
+### A second opinion
+
+```bash
+./setup/use-real-keys.sh
+python3 setup/second_opinion.py runs/snapshots/APP runs/APP-all --app APP
+./setup/use-real-keys.sh off
+```
+
+Another model tries to show that each finding on the list is wrong. With `--app`, it can send
+requests to a throwaway copy made from an automatic setup, in a container without a network. It
+may only call a finding wrong with such a test, or with the exact line of code that stops it.
+Those go to the end of the list with the reason. Nothing is deleted, and a proven bug stays
+proven. The cap is $2 per run, and a second run goes
+on with what is left. Findings rated low are skipped unless you add `--all`. Before the first check, a
+cheap model folds findings that one fix would solve into one; the others are kept inside it. On its first real list, 11 findings
+from one app, it agreed with all three answers already known from testing by hand, in 4 minutes for
+$0.28. It rated one other finding too high, from harm it had only read about.
 
 ### Reports
 
@@ -645,7 +667,8 @@ the hunter does not. The result in `runs/apps/NAME/` looks like a setup made by 
 shared case `project-access`, so a new project needs no change to this repo. It covers Python apps
 that run without a separate database server. On the first real app it passed twice, each time on the
 second try, in about 2 minutes and for about $0.05. A planted leak in that copy was `REPRODUCED`.
-One app does not show how often it works. Load the real keys first, and unload them afterwards.
+The next two apps failed, because they
+need Python 3.12. The app can now ask for Python 3.11 to 3.14. Load the real keys first, and unload them afterwards.
 
 **What to put in the practice data.** The `seed` program decides what an `idor` proof can show.
 Besides the victim's private records, add records whose access has ended, with the secret in

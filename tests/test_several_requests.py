@@ -264,6 +264,11 @@ class CoverageTests(AreaBase):
         with mock.patch("builtins.print"):
             self.assertEqual(cli.main(["areas", str(self.root / "snap"), str(config), str(self.root / "areas")]), 0)
         made = [hunt.load_config(path) for path in sorted((self.root / "areas").iterdir())]
+        reading = self.root / "reading.json"
+        reading.write_text(json.dumps({"cases": {}, "notes": "", "role": "read_cheap"}), encoding="utf-8")
+        with mock.patch("builtins.print"):
+            self.assertEqual(cli.main(["areas", str(self.root / "snap"), str(reading), str(self.root / "cheap")]), 0)
+        self.assertEqual({hunt.load_config(path)["role"] for path in (self.root / "cheap").iterdir()}, {"read_cheap"})
         self.assertEqual([item["area"]["files"] for item in made], [["a.js", "b.js"]])
 
     def go(self, turns, **options):

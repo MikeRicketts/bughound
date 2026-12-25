@@ -5,6 +5,7 @@ advisories are downloaded as a whole, and compared here.
 """
 from __future__ import annotations
 
+import base64
 from collections import Counter
 import json
 from pathlib import Path
@@ -14,7 +15,8 @@ import urllib.request
 
 import report
 
-LEVELS = {"critical": 0, "high": 1, "medium": 2, "low": 3}
+LEVELS = {"critical": 0, "high": 1, "medium": 2, "low": 3, "none": 5}
+OPINION = {"holds": 0, None: 1, "unsure": 2}
 SURE = {"high": 0, "medium": 1, "low": 2}
 MAX_PAGES = 10  # Of 100 items each. GitHub allows 60 requests an hour without an account.
 MAX_REPLY = 32 * 1024 * 1024
@@ -51,6 +53,26 @@ def fetch_known(url, get=_get, pages=MAX_PAGES):
     except (urllib.error.URLError, OSError, ValueError, KeyError, TypeError) as error:
         raise report.ReportError(f"GitHub could not be read: {error}") from error
     return {"repo": name, "complete": complete, "items": items}
+
+
+def fetch_project(url, commit, get=_get):
+    """How the project wants bugs reported, and what it changed after our copy. None means that GitHub did not say."""
+    name = repo_name(url)
+
+    def ask(path):
+        try:
+            return get(f"/repos/{name}/{path}")
+        except (urllib.error.URLError, OSError, ValueError):
+            return None
+    policy = None
+    for path in (".github/SECURITY.md", "SECURITY.md", "docs/SECURITY.md"):
+        if isinstance(found := ask(f"contents/{path}"), dict) and found.get("content"):
+            policy = {"path": path, "text": base64.b64decode(found["content"]).decode("utf-8", "replace")[:50_000]}
+            break
+    newer = ask(f"compare/{commit}...HEAD") if re.fullmatch(r"[0-9a-f]{40}", commit or "") else None
+    private = ask("private-vulnerability-reporting")
+    return {"policy": policy, "private_reports": private.get("enabled") if isinstance(private, dict) else None,
+            "newer": {"commits": newer["ahead_by"], "files": sorted({name for item in newer.get("files", []) for name in (item["filename"], item.get("previous_filename")) if name})} if isinstance(newer, dict) and "ahead_by" in newer else None}
 
 
 def terms(finding):
@@ -103,8 +125,24 @@ def same(one, other):
     return shared >= (min(2, shorter) if one["type"] == other["type"] else 2) and shared * 2 >= shorter
 
 
+def severity(finding):
+    """The second opinion's, if there is one: the first reviewer tends to rate its own finding too high."""
+    return (finding.get("challenge") or finding).get("severity")
+
+
+def maybe_known(finding):
+    """All loose matches, or only the one that the second opinion recognised."""
+    items, opinion = finding.get("known", []), finding.get("challenge")
+    return items if not opinion or "known_as" not in opinion else [item for item in items if item["id"] == opinion["known_as"]]
+
+
+def doubted(finding):
+    """The second opinion says it is wrong. A proof on a running copy outweighs that."""
+    return finding["state"] != "REPRODUCED" and (finding.get("challenge") or {}).get("verdict") == "wrong"
+
+
 def rank(finding):
-    return (finding["state"] != "REPRODUCED", LEVELS.get(finding.get("severity"), 4), SURE.get(finding.get("confidence"), 3), -len(finding["hunts"]), finding["title"])
+    return (finding["state"] != "REPRODUCED", doubted(finding), LEVELS.get(severity(finding), 4), OPINION.get((finding.get("challenge") or {}).get("verdict"), 1), SURE.get(finding.get("confidence"), 3), -len(finding["hunts"]), finding["title"])
 
 
 def combine(runs):
@@ -129,24 +167,37 @@ def combine(runs):
     return {"target": target or {}, "findings": sorted(merged, key=rank)}
 
 
-def render(data, known=None):
-    text, found = report.text, data["findings"]
+def render(data):
+    text, found, known = report.text, data["findings"], data.get("checked")
     proven = sum(f["state"] == "REPRODUCED" for f in found)
     lines = ["# Everything found in this project", "", "Private. Only bugs marked **proven** were shown on a running copy. The rest come from reading the code and can be wrong.", "",
              *report._source(data), f"- **Found:** {proven} proven, {len(found) - proven} unproven"]
     if known:
-        lines.append(f"- **Checked against:** {len(known['items'])} public issues, pull requests and advisories" + ("" if known["complete"] else ". Older ones were not checked"))
+        lines.append(f"- **Checked against:** {known['items']} public issues, pull requests and advisories" + ("" if known["complete"] else ". Older ones were not checked"))
+        if known.get("newer") is not None:
+            lines.append(f"- **Newest code:** {known['newer']} commits after this copy" + (". Show a bug again on the newest code before you report it" if known["newer"] else ""))
+        if known.get("policy"):
+            lines.append(f"- **Reporting rules:** the project has some, in {text(known['policy'])}. Read them before you write a report")
     else:
         lines.append("- **Duplicates:** not checked")
+    if any(f.get("challenge") for f in found):
+        lines.append(f"- **Second opinion:** {sum(bool(f.get('challenge')) for f in found)} checked, {sum(map(doubted, found))} probably wrong and listed last")
     for number, finding in enumerate(found, 1):
+        if doubted(finding) and not doubted(found[number - 2] if number > 1 else {"state": "LEAD"}):
+            lines += ["", "# Probably wrong", "", "A second reviewer showed a step that fails. Check the reason before you drop one."]
         lines += ["", f"## {number}. {text(finding['title'])}", "",
-                  f"- **State:** {'proven' if finding['state'] == 'REPRODUCED' else 'unproven'}; severity {text(finding.get('severity') or 'not given')}, confidence {text(finding.get('confidence') or 'not given')}",
+                  f"- **State:** {'proven' if finding['state'] == 'REPRODUCED' else 'unproven'}; severity {text(severity(finding) or 'not given')}, confidence {text(finding.get('confidence') or 'not given')}",
                   f"- **Type:** {text(finding['type'])}", f"- **Where:** {text(finding['entry_point'])}", f"- **An attacker needs:** {text(finding['attacker_needs'])}",
                   f"- **Harm:** {text(finding['impact'])}", f"- **Seen by:** {', '.join(map(text, finding['hunts']))}"]
+        if finding.get("challenge"):
+            opinion = finding["challenge"]
+            lines.append(f"- **Second opinion:** {text(opinion['verdict'])}, {'tested on a running copy' if opinion['tests'] else 'from reading only'}, by {text(opinion['model'])}. {text(opinion['reason'])}")
         if finding.get("missing"):
             lines.append(f"- **Still to show:** {text(finding['missing'])}")
         lines += [f"- **Similar, probably the same bug:** {text(title)}" for title in finding["also"]]
-        lines += [f"- **May be known:** {item['kind']} {text(item['id'])} ({text(item['state'])}, {text(item['date'])}): {text(item['title'])}. Shares {', '.join(map(text, item['shared']))}" for item in finding.get("known", [])]
+        lines += [f"- **May be known:** {item['kind']} {text(item['id'])} ({text(item['state'])}, {text(item['date'])}): {text(item['title'])}. Shares {', '.join(map(text, item['shared']))}" for item in maybe_known(finding)]
+        if finding.get("changed"):
+            lines.append(f"- **May be fixed:** the project changed {', '.join(map(text, finding['changed']))} after this copy")
         lines += ["", "Code: " + "; ".join(f"{text(step['file'])}:{text(step['line'])}" for step in finding["trace"])]
     return "\n".join(lines) + "\n"
 
@@ -156,8 +207,24 @@ def write(runs, folder, known=None):
     if known and data["findings"]:
         for finding, items in zip(data["findings"], look_up(data["findings"], known)):
             finding["known"] = items
+        data["checked"] = {"items": len(known["items"]), "complete": known["complete"], "newer": (known.get("newer") or {}).get("commits"), "policy": (known.get("policy") or {}).get("path")}
+        changed = set((known.get("newer") or {}).get("files", []))
+        for finding in data["findings"]:
+            finding["changed"] = sorted({str(step["file"]) for step in finding["trace"]} & changed)
+    save(data, folder)
+    return data
+
+
+def add_opinions(data, verdicts):
+    """Put the second opinions next to their findings and sort again."""
+    for finding, verdict in zip(data["findings"], verdicts, strict=True):
+        if verdict:
+            finding["challenge"] = verdict
+    data["findings"].sort(key=rank)
+
+
+def save(data, folder):
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "all.json").write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-    (folder / "all.md").write_text(render(data, known), encoding="utf-8")
-    return data
+    (folder / "all.md").write_text(render(data), encoding="utf-8")

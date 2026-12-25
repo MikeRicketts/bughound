@@ -18,6 +18,7 @@ import json
 from pathlib import Path
 
 from prove import MAX_DRAFTS
+from prove import check_trace
 from tools import Tool, ToolError
 
 SKIP = {"middleware", "controller"}  # These hold routes; they are not requests themselves.
@@ -157,7 +158,7 @@ class Coverage:
         if min(len(doubt.strip()), len(attack.strip())) < 20:
             raise ToolError("give the doubt and the attack in full sentences")
         step = {"file": file, "line": line, "code": code}
-        self.proofs._check_trace([step])
+        check_trace(self.proofs.files, [step])
         if any((item["file"], item["line"]) == (file, line) for item in self.suspicions):
             raise ToolError("this line was already written down; look for something else")
         self.suspicions.append({"number": len(self.suspicions) + 1, "by": self._round(), **step, "doubt": doubt, "attack": attack})
@@ -178,7 +179,7 @@ class Coverage:
                 raise ToolError("blocked needs blocked_by: the line that stops it")
             if (blocked_by.get("file"), blocked_by.get("line")) == (item["file"], item["line"]):
                 raise ToolError("blocked_by must be another line than the suspicion itself")
-            self.proofs._check_trace([blocked_by])
+            check_trace(self.proofs.files, [blocked_by])
             settled["blocked_by"] = blocked_by
         elif result == "tested" and idea not in self.proofs.data["drafts"]:
             raise ToolError("tested needs the name of an idea that run_proof has already run")
@@ -264,7 +265,7 @@ class Coverage:
             record["idea"] = idea
         else:
             step = {"file": file, "line": line, "code": code}
-            self.proofs._check_trace([step])
+            check_trace(self.proofs.files, [step])
             record["check"] = step
         self.closed[str(number)] = record
         self.save()
@@ -279,7 +280,7 @@ class Coverage:
         if min(len(condition.strip()), len(attempt.strip())) < 20:
             raise ToolError("give the condition and the attempt in full sentences")
         rule = {"file": file, "line": line, "code": code}
-        self.proofs._check_trace([rule])
+        check_trace(self.proofs.files, [rule])
         record = {**rule, "condition": condition, "attempt": attempt}
         if idea:
             if self.proofs.data["drafts"].get(idea, [None, None])[1] not in self._new():
@@ -288,7 +289,7 @@ class Coverage:
         elif blocked_by:
             if (blocked_by.get("file"), blocked_by.get("line")) == (file, line):
                 raise ToolError("blocked_by must be another line than the rule itself")
-            self.proofs._check_trace([blocked_by])
+            check_trace(self.proofs.files, [blocked_by])
             record["blocked_by"] = blocked_by
         else:
             raise ToolError("give the idea you tested it with, or the line that blocks every attempt")

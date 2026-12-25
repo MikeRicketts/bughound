@@ -95,6 +95,29 @@ class CombineTests(unittest.TestCase):
             with self.subTest(bad), self.assertRaises(report.ReportError):
                 combine.repo_name(bad)
 
+    def test_newer_code_and_reporting_rules_are_shown(self):
+        import base64
+        import urllib.error
+
+        def get(path):
+            if path.endswith("compare/" + "a" * 40 + "...HEAD"):
+                return {"ahead_by": 2, "files": [{"filename": "new.py", "previous_filename": "app.py"}]}
+            if path.endswith("contents/SECURITY.md"):
+                return {"content": base64.b64encode(b"One bug per report.").decode()}
+            raise urllib.error.HTTPError(path, 404, "missing", {}, None)
+        project = combine.fetch_project(TARGET["repo"], "a" * 40, get)
+        self.assertEqual(project, {"policy": {"path": "SECURITY.md", "text": "One bug per report."}, "private_reports": None, "newer": {"commits": 2, "files": ["app.py", "new.py"]}})
+        self.assertIsNone(combine.fetch_project(TARGET["repo"], "main; x", get)["newer"])
+        run = self.run_folder("one", finding("Leak", [10]))
+        where = finding("Leak", [10])["trace"][0]["file"]
+        data = combine.write([run], self.root / "all", {"items": [], "complete": True, **project, "newer": {"commits": 2, "files": [where]}})
+        text = (self.root / "all/all.md").read_text()
+        self.assertEqual(data["findings"][0]["changed"], [where])
+        for words in ("2 commits after this copy", "May be fixed", "Reporting rules"):
+            self.assertIn(words, text)
+        combine.write([run], self.root / "old", {"items": [], "complete": True})
+        self.assertNotIn("May be fixed", (self.root / "old/all.md").read_text())
+
     def test_the_command_writes_one_safe_list(self):
         one = self.run_folder("one", finding("Notes <script> leak", [10]))
         (self.root / "known.json").write_text(json.dumps({"repo": "example/notes", "complete": False, "items": [self.item(7, "note_store [link](http://x)", state="open")]}))

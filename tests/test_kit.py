@@ -105,6 +105,13 @@ class KitTests(unittest.TestCase):
         done = self.check()
         self.assertEqual((done.returncode, json.loads(done.stdout)["ok"]), (0, True), done.stderr)
 
+    def test_an_app_without_sign_up_gets_the_passwords_when_it_starts(self):
+        self.config["steps"] = [step for step in self.config["steps"] if step["path"] != "/join"]
+        self.assertIn("answered 401", self.check().stderr)
+        text = (self.root / "app.py").read_text()
+        (self.root / "app.py").write_text(text.replace("class App", "import os; users.update(A=os.environ['PASSWORD_A'], B=os.environ['PASSWORD_B'])\nclass App", 1))
+        self.assertEqual(self.check().returncode, 0)
+
     def test_a_setup_that_shows_the_secret_to_the_hunter_is_refused(self):
         self.config["start"][-1] = "leaky"
         done = self.check()
@@ -133,6 +140,15 @@ class KitTests(unittest.TestCase):
                 done = self.check()
                 self.assertEqual(done.returncode, 1)
                 self.assertIn(words, done.stderr)
+
+    def test_a_reviewer_gets_an_answer_to_every_request(self):
+        requests = [{"path": "/notes/${NOTE_B}", "headers": {"X-Key": "${TOKEN_A}"}}, {"nonsense": 1},
+                    {"path": "/login", "json": {"name": "A", "password": "{password_a}"}, "save": {"AGAIN": "json:result.keys.0"}}, {"path": "//notes/1?x=/../", "headers": {"X-Key": "${AGAIN}"}}]
+        (self.root / "requests.json").write_text(json.dumps({"mark": "MARK", "requests": requests}))
+        done = subprocess.run([sys.executable, str(KIT / "start.py"), "--ask"], env={**self.environment(), "BUGHUNTER_REQUESTS": str(self.root / "requests.json")}, capture_output=True, text=True, timeout=30)
+        found = [json.loads(line[4:]) for line in done.stdout.splitlines() if line.startswith("MARK")]
+        self.assertEqual((done.returncode, [item.get("status") for item in found]), (0, [403, None, 200, 200]), done.stderr)
+        self.assertIn("error", found[1])
 
     def test_the_hunter_gets_its_own_login_and_never_the_other_one(self):
         self.serve()

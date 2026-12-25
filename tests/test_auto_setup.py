@@ -67,6 +67,19 @@ class AutoSetupTests(unittest.TestCase):
         self.assertIn("no such package", first["text"])
         self.assertTrue(self.tried((0, ""), (0, ""))["ok"])
 
+    def test_mistakes_that_never_ran_do_not_cost_a_try_but_have_a_limit(self):
+        for number in range(1, auto_setup.MAX_CHECKS + 1):
+            answer = self.tried(app={"nonsense": 1})
+            self.assertEqual(answer["left"], 3 if number < auto_setup.MAX_CHECKS else 0)
+        self.assertEqual(self.ran, [])
+
+    def test_the_python_version_is_one_of_the_pinned_images(self):
+        self.assertIn("python must be one of", self.tried(app={"python": "2.7"})["text"])
+        self.assertTrue(self.tried((0, ""), (0, ""), app={"python": "3.13"})["ok"])
+        images = auto_setup.build_app.base_images()
+        for version, name in auto_setup.build_app.PYTHONS.items():
+            self.assertRegex(images[name], rf"^python:{version}\.[0-9]+-slim-trixie@sha256:[0-9a-f]{{64}}$")
+
     def test_bad_suggestions_never_reach_docker(self):
         for app, accounts, words in (({"base": "evil:1"}, ACCOUNTS, "app may only have"), ({"install": "image"}, ACCOUNTS, "app may only have"),
                                      ({"proof_files": "/"}, ACCOUNTS, "app may only have"), ({"directory": "../.."}, ACCOUNTS, "directory must be"),
@@ -94,7 +107,7 @@ class AutoSetupTests(unittest.TestCase):
         config = llm.load_config()
         config["roles"]["setup"].update(cap_usd=5)
         client = llm.Client(self.root / "cost.jsonl", config, sleep=lambda _: None)
-        with mock.patch.dict("os.environ", {"DEEPSEEK_API_KEY": "FAKE"}), mock.patch.object(client, "_send", lambda *_: replies.pop(0)):
+        with mock.patch.dict("os.environ", {"OPENROUTER_API_KEY": "FAKE"}), mock.patch.object(client, "_send", lambda *_: replies.pop(0)):
             passed = prepare.run(client, self.root / "snap", self.root / "run", sent, io.StringIO("".join(json.dumps(a) + "\n" for a in answers)))
         return passed, [json.loads(line) for line in sent.getvalue().splitlines()]
 

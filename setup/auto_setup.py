@@ -29,17 +29,17 @@ ROOT = Path(__file__).resolve().parent.parent
 AGENT, CHECK = "bughunter-agent", "bughunter-setup-check"
 CLI = "/opt/bughunter/hunter/cli.py"
 CASE = "project-access"
-MAX_TRIES = 8
+MAX_TRIES, MAX_CHECKS = 8, 16  # Tries that were built, and suggestions in total.
 CHECK_SECONDS, BUILD_SECONDS = 150, 1500
 MAX_LINE, SHOWN = 100_000, 5000
-APP_FIELDS = {"packages", "requirements", "directory", "build"}
+APP_FIELDS = {"packages", "requirements", "directory", "build", "python"}
 
 spec = importlib.util.spec_from_file_location("kit_start", ROOT / "docker/kit/start.py")
 kit = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(kit)
 
 
-def tail(command, seconds, data=None, stop=None):
+def tail(command, seconds, data=None, stop=None, size=SHOWN):
     """Run a command and keep only the end of its output, however much there is."""
     process = subprocess.Popen(command, stdin=subprocess.PIPE if data is not None else subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     late = threading.Event()
@@ -60,7 +60,7 @@ def tail(command, seconds, data=None, stop=None):
             except BrokenPipeError:
                 pass
         while part := process.stdout.read1(65536):
-            kept = (kept + part)[-SHOWN:]
+            kept = (kept + part)[-size:]
         code = process.wait()
         process.stdout.close()
     finally:
@@ -69,14 +69,14 @@ def tail(command, seconds, data=None, stop=None):
     return (1, text + f"\nStopped after {seconds} seconds.") if late.is_set() else (code, text)
 
 
-def check_command(image):
+def check_command(image, asking=False):
     """The limits hunter/manager.py gives a heavy app, but with no network at all."""
-    copy = ('import os, sys; open("/tmp/accounts.json", "w").write(sys.stdin.read()); '
-            'os.execvp("python3", ["python3", "/opt/bughunter/start.py", "--check"])')
+    copy = ('import json, os, sys; sent = json.load(sys.stdin); [open(f"/tmp/{name}.json", "w").write(json.dumps(sent[name])) for name in sent]; '
+            f'os.execvp("python3", ["python3", "/opt/bughunter/start.py", "{"--ask" if asking else "--check"}"])')
     return ["docker", "run", "--rm", "-i", "--pull=never", "--name", CHECK, "--runtime", "runsc", "--network", "none", "--log-driver", "none",
             "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true", "--user", f"{build_app.UID}:{build_app.UID}",
             "--tmpfs", "/tmp:rw,noexec,nosuid,size=67108864", "--init", "--memory", "536870912", "--cpus", "2", "--pids-limit", "64",
-            "--env", "BUGHUNTER_ACCOUNTS=/tmp/accounts.json", image, "python3", "-c", copy]
+            "--env", "BUGHUNTER_ACCOUNTS=/tmp/accounts.json", "--env", "BUGHUNTER_REQUESTS=/tmp/requests.json", image, "python3", "-c", copy]
 
 
 def hunt_notes(accounts, notes):
@@ -96,16 +96,22 @@ For `idor`, the secret was saved by user B with: {planted}. Your account must no
 Nobody knows whether this version has a bug. Reporting nothing is a good result if you find nothing. Data that the code shares on purpose is not a bug."""
 
 
+def copy_kit(folder):
+    for name in ("start.py", "seed.py"):
+        shutil.copyfile(ROOT / "docker/kit" / name, folder / "proof" / name)
+
+
 class Setup:
     def __init__(self, snapshot, folder, tries=MAX_TRIES):
         self.source, self.folder, self.left = (snapshot / "source").resolve(strict=True), folder, tries
-        self.number, self.built = 0, None
+        self.number, self.built, self.used = 0, None, True
         shutil.rmtree(folder / "tries", ignore_errors=True)
         (folder / "tries").mkdir(parents=True)
         (folder / "proof").mkdir(exist_ok=True)
 
     def attempt(self, message):
         """Try one suggestion. Returns (passed, text for the model)."""
+        self.used = False  # A mistake that is found before anything runs does not cost a try.
         app, accounts, notes = message.get("app"), message.get("accounts"), message.get("notes")
         if not isinstance(app, dict) or not isinstance(accounts, dict) or not isinstance(notes, str):
             return False, "app and accounts must be objects, and notes must be text."
@@ -115,21 +121,20 @@ class Setup:
         saved.write_text(json.dumps(accounts, indent=1) + "\n", encoding="utf-8")
         config = {"case": CASE, "source": str(self.source), "install": "pip", **app, "start": ["python3", "/opt/bughunter/start.py"], "proof_files": "proof"}
         (self.folder / "app.json").write_text(json.dumps(config, indent=1) + "\n", encoding="utf-8")
-        for name in ("start.py", "seed.py"):
-            shutil.copyfile(ROOT / "docker/kit" / name, self.folder / "proof" / name)
+        copy_kit(self.folder)
         try:
             kit.load(saved)
             build_app.load_config(self.folder / "app.json")
         except (kit.SetupError, build_app.BuildError, OSError, ValueError, TypeError, KeyError, AttributeError) as error:
             return False, f"Not tried: {error}"
-        key = json.dumps(app, sort_keys=True)
+        self.used, key = True, json.dumps(app, sort_keys=True)
         if self.built != key:
             self.built = None
             code, text = tail([sys.executable, str(ROOT / "setup/build_app.py"), str(self.folder / "app.json"), "--try"], BUILD_SECONDS)
             if code:
                 return False, f"The install failed:\n{text}"
             self.built = key
-        code, text = tail(check_command(build_app.TRY_IMAGE), CHECK_SECONDS, json.dumps(accounts).encode(), ["docker", "rm", "-f", CHECK])
+        code, text = tail(check_command(build_app.TRY_IMAGE), CHECK_SECONDS, json.dumps({"accounts": accounts}).encode(), ["docker", "rm", "-f", CHECK])
         if code:
             return False, f"It was installed, but the setup failed. The end of the output:\n{text}"
         (self.folder / "hunt.json").write_text(json.dumps({"cases": {"idor": CASE}, "notes": hunt_notes(accounts, notes)}, indent=1) + "\n", encoding="utf-8")
@@ -137,8 +142,8 @@ class Setup:
 
     def answer(self, message):
         self.number += 1
-        self.left -= 1
         ok, text = self.attempt(message)
+        self.left = 0 if self.number >= MAX_CHECKS else self.left - self.used
         (self.folder / f"tries/{self.number}.json").write_text(json.dumps({**message, "ok": ok, "answer": text}, indent=1) + "\n", encoding="utf-8")
         print(f"Try {self.number}: {'passed' if ok else text.strip().splitlines()[-1][:200]}", flush=True)
         return {"ok": ok, "text": text, "left": self.left}
