@@ -41,10 +41,19 @@ current operator instructions take precedence and stages require approval.
 - The run at `b05f74c` covers the fuller draft report: 28 passed, 0 failed, 0 not run. Its
   log is `runs/isolation/20261224T225833Z.log`, SHA-256
   `a3cf132cec15e5c555ccadad04382817b583c28e4d8d185915de34aa9f39183d`.
+- The run at `5fcbb40` covers everything up to building from a pinned published image and the
+  `real-d` cases: 28 passed, 0 failed, 0 not run. Its log is
+  `runs/isolation/20261225T020756Z.log`, SHA-256
+  `1e4141cc79372d2059ac69df745564c12e895c1cb0c6bb4ea296733b44fc8ac2`. Only the case list has
+  changed since.
 - A known, already fixed bug in `real-a` was proved through the real verifier (case
   `real-a-proof`): `REPRODUCED` twice. The same request with a normal address, which the
-  app refuses, gave a `LEAD`. The attack was written by hand, not found by a model. The
-  fixed version of the app has not been tested yet.
+  app refuses, gave a `LEAD`. That attack was written by hand. A
+  hunt later found and proved the same bug by itself.
+- Hunts so far, all with Kimi K3.1 Pro: the known bug was proved in `real-a`, `real-b`,
+  `real-c` and `real-d`, with no false proof on the fixed versions. The fixed `real-c` still
+  has a second, separate bug, which was proved in both versions. The notes named the bug type
+  and what the secret or test address was. The fifth known-bug app is not set up.
 - Wrong file, line and quoted-code citations are returned once for correction and
   become a lead on the second bad citation. Verifier-owned persistent draft
   budgets enforce 15 per hypothesis and 40 per hunt across verifier restarts.

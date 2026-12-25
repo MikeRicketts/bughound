@@ -119,5 +119,22 @@ class ManagerLogsTests(unittest.TestCase):
         self.assertEqual(self.ask()[1]["error"], "TARGET_NOT_RUNNING")
 
 
+class HeavyCaseTests(unittest.TestCase):
+    def test_only_the_app_of_a_marked_case_gets_more(self):
+        with tempfile.TemporaryDirectory() as folder:
+            manager = load_manager(Path(folder))
+            for case, app in ((CASE, (500000000, 268435456)), ("real-b-proof", (2000000000, 536870912))):
+                manager.CASE_ID, manager.CASE = case, manager.CASES[case]
+                manager.select_images_and_names()
+                for role in ("app", "probe", "witness", "canary"):
+                    real = manager.Docker()
+                    real.request = mock.Mock()
+                    real.create(role, 0)
+                    made = next(call.args[2]["HostConfig"] for call in real.request.call_args_list if "/containers/create" in call.args[1])
+                    self.assertEqual((made["NanoCPUs"], made["Memory"]), app if role == "app" else (500000000, 268435456))
+                    self.assertEqual((made["PidsLimit"], made["ReadonlyRootfs"], made["CapDrop"], made["Runtime"]),
+                                     (64, True, ["ALL"], manager.TARGET_RUNTIME))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -520,6 +520,7 @@ You write `app.json`. It stays in the uncommitted `runs/` folder:
 | `directory` | The app's folder, if it is not the top one |
 | `install` | `npm`, `yarn` or `pip`. Found from the lockfile if left out. |
 | `workspaces` | For npm: the linked package folders the app needs. These may be installed without a lockfile, so versions can differ between builds. |
+| `base` | With `"install": "image"`: start from the image the app's developers publish, pinned as `name:tag@sha256:...`. For Python apps that need system libraries. Nothing else is downloaded, and the app's source from the snapshot is put in `/app`. |
 | `requirements`, `packages` | For Python: another requirements file, or a list of packages |
 | `env` | Practice values only, never real keys |
 | `proof_files` | A folder of setup and check programs for a proof, copied to `/opt/bughunter` |
@@ -527,7 +528,8 @@ You write `app.json`. It stays in the uncommitted `runs/` folder:
 
 **Proof cases.** A case such as `real-a-proof` in `docker/manager/cases.json` has a bug
 type, a harmless `control_payload`, and `control_status` if the app answers that request
-with another status. Set `"case"` in the config file to build for it. `proof_files` must
+with another status. `"heavy": true` gives a large app 2 processor cores, 512 MB and 20
+seconds to start, instead of half a core, 256 MB and 10 seconds. Set `"case"` in the config file to build for it. `proof_files` must
 contain `seed.py`; it may also hold the app's practice settings. The builder also puts the
 source in the `bughunter_case_sources` volume, which the verifier reads to check citations,
 so start the project's containers first.

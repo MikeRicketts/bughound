@@ -68,6 +68,20 @@ class BuildAppTest(unittest.TestCase):
             with self.assertRaises(b.BuildError, msg=str(bad)):
                 self.config(**bad)
 
+    def test_a_published_image_must_be_pinned_and_downloads_nothing(self):
+        pinned = "example/server:1.2.3@sha256:" + "a" * 64
+        config = self.config(install="image", base=pinned, start=["python3", "server.py"])
+        text = b.dockerfile(config, config["base"])
+        self.assertTrue(text.startswith(f"FROM {pinned}\n"))
+        self.assertIn("USER 10001:10001", text)
+        self.assertNotIn("RUN", text)
+        self.assertNotIn("PATH=", text)  # The image keeps its own.
+        for bad in ({"install": "image"}, {"install": "image", "base": "example/server:latest"},
+                    {"install": "image", "base": pinned + "\nRUN x"}, {"install": "image", "base": pinned, "build": [["make"]]},
+                    {"install": "pip", "base": pinned}):
+            with self.assertRaises(b.BuildError):
+                self.config(start=["x"], **bad)
+
     def test_only_registered_real_apps_can_be_built(self):
         self.assertEqual(b.image_for("real-a"), "bughunter/real-a:1.0.0")
         for case in ("path-traversal-a-vulnerable", "hello-world-a", "nope"):

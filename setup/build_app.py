@@ -30,12 +30,15 @@ DOWNLOAD_SECONDS = 900
 BUILD_SECONDS = 1200
 CONTAINER = "bughunter-app-builder"
 FIELDS = {"case", "source", "directory", "install", "requirements", "packages", "dev",
-          "build", "start", "env", "smoke", "proof_files", "workspaces"}
+          "build", "start", "env", "smoke", "proof_files", "workspaces", "base"}
 INSTALLERS = {
     "npm": ("NODE_IMAGE", ["registry.npmjs.org"]),
     "yarn": ("NODE_IMAGE", ["registry.yarnpkg.com", "registry.npmjs.org"]),
     "pip": ("PYTHON_IMAGE", ["pypi.org", "files.pythonhosted.org"]),
 }
+# Some apps need system libraries that no package installer has. For those, "install": "image"
+# starts from the image their developers publish, pinned so it cannot change.
+PINNED = re.compile(r"[a-z0-9]+([._/-]+[a-z0-9]+)*:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}@sha256:[0-9a-f]{64}")
 # tests/11_target_hardening.sh expects the last three on every real app.
 BASE_ENV = {"HOME": "/tmp", "PORT": "8080", "HOST": "0.0.0.0", "NODE_ENV": "production",
             "NPM_CONFIG_CACHE": "/tmp/npm", "NPM_CONFIG_UPDATE_NOTIFIER": "false"}
@@ -88,8 +91,16 @@ def load_config(path):
             raise BuildError("proof_files must be a folder")
     config.update(source=source, directory=directory.as_posix(), env=env)
     config["install"] = config.get("install") or detect(source / directory)
-    if config["install"] not in INSTALLERS:
-        raise BuildError(f"install must be one of: {', '.join(INSTALLERS)}")
+    if config["install"] == "image":
+        if not isinstance(config.get("base"), str) or not PINNED.fullmatch(config["base"]):
+            raise BuildError("base must be a pinned image, such as name:tag@sha256:...")
+        extra = {"build", "dev", "packages", "requirements", "workspaces"} & set(config)
+        if extra:
+            raise BuildError(f"install \"image\" does not use: {', '.join(sorted(extra))}")
+    elif config["install"] not in INSTALLERS:
+        raise BuildError(f"install must be one of: {', '.join(INSTALLERS)}, image")
+    elif "base" in config:
+        raise BuildError("base only works with install \"image\"")
     if "workspaces" in config:
         if config["install"] != "npm" or config["directory"] != ".":
             raise BuildError("workspaces only work with npm, in the app's top folder")
@@ -352,7 +363,7 @@ def dockerfile(config, image):
         env.update(PYTHONDONTWRITEBYTECODE="1", PYTHONUNBUFFERED="1",
                    PATH="/deps/bin:/usr/local/bin:/usr/bin:/bin")
     env.update(config["env"])
-    health = json.dumps(HEALTH["python" if config["install"] == "pip" else "node"])
+    health = json.dumps(HEALTH["python" if config["install"] in ("pip", "image") else "node"])
     # json.dumps gives Docker's quoting, except that Docker also expands "$".
     lines = [f"FROM {image}"]
     lines += [f"ENV {k}={json.dumps(v, ensure_ascii=False).replace('$', chr(92) + '$')}" for k, v in env.items()]
@@ -375,22 +386,9 @@ def stop_neighbours():
     return stopped
 
 
-def build(path):
-    config = load_config(path)
-    case = config.get("case", "real-a")
-    tag = image_for(case)
-    variable, registries = INSTALLERS[config["install"]]
-    image = base_images()[variable]
-    # Building our own images does not leave their base image behind to run from.
-    if docker("image", "inspect", image, check=False, capture_output=True).returncode:
-        print(f"Fetch the pinned base image {image}", flush=True)
-        docker("pull", "--quiet", image)
-    out = Path(path).resolve().parent / "build"
-    out.mkdir(exist_ok=True)
+def download(config, image, registries, out):
+    """Returns the folder that was filled, saved in packages.tar."""
     files, command, produced = install_plan(config)
-    prefix = produced if produced in ("deps", "app") else posixpath.normpath(
-        posixpath.join("app", config["directory"], "node_modules"))
-
     with Archive(out / "manifest.tar") as archive:
         for name, content in files.items():
             archive.data(name, content)
@@ -406,10 +404,35 @@ def build(path):
     finally:
         if stopped:
             docker("start", *stopped, stdout=subprocess.DEVNULL)
+    return produced
+
+
+def build(path):
+    config = load_config(path)
+    case = config.get("case", "real-a")
+    tag = image_for(case)
+    published = config["install"] == "image"
+    if published:
+        image = config["base"]
+    else:
+        variable, registries = INSTALLERS[config["install"]]
+        image = base_images()[variable]
+    # Building our own images does not leave their base image behind to run from.
+    if docker("image", "inspect", image, check=False, capture_output=True).returncode:
+        print(f"Fetch the pinned base image {image}", flush=True)
+        docker("pull", "--quiet", image)
+    out = Path(path).resolve().parent / "build"
+    out.mkdir(exist_ok=True)
+    produced = None
+    if not published:
+        produced = download(config, image, registries, out)
+    prefix = produced if produced in ("deps", "app") else posixpath.normpath(
+        posixpath.join("app", config["directory"], "node_modules"))
 
     def add_app(archive, base):
         archive.folder(config["source"], posixpath.join(base, "app"))
-        archive.archive(out / "packages.tar", posixpath.join(base, posixpath.dirname(prefix)))
+        if produced:
+            archive.archive(out / "packages.tar", posixpath.join(base, posixpath.dirname(prefix)))
 
     if config.get("build"):
         print("2. Build (app code runs, no network)", flush=True)

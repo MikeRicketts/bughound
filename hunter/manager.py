@@ -179,6 +179,8 @@ class Docker:
             "witness": "172.31.10.4",
             "canary": "172.31.11.3",
         }[role]
+        # A large app needs more to start in time. Only the operator can mark a case as heavy.
+        heavy = role == "app" and CASE.get("heavy") is True
         host_config = {
             "CapDrop": ["ALL"],
             "SecurityOpt": ["no-new-privileges:true"],
@@ -187,8 +189,8 @@ class Docker:
             "NetworkMode": network,
             "RestartPolicy": {"Name": "no"},
             "Init": True,
-            "NanoCPUs": 500000000,
-            "Memory": 268435456,
+            "NanoCPUs": 2000000000 if heavy else 500000000,
+            "Memory": 536870912 if heavy else 268435456,
             "PidsLimit": 64,
             "Tmpfs": {"/tmp": "rw,noexec,nosuid,size=67108864"},
             "Dns": ["127.0.0.1"],
@@ -238,7 +240,7 @@ class Docker:
         self.request("POST", f"/containers/{quote(name)}/start", {})
 
     def wait_app_ready(self):
-        deadline = time.monotonic() + 10
+        deadline = time.monotonic() + (20 if CASE.get("heavy") is True else 10)
         while time.monotonic() < deadline:
             state = self.inspect(NAMES["app"])
             if state is None or not state["State"]["Running"]:

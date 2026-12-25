@@ -51,7 +51,8 @@
       "proof_timeout_seconds": 60,
       "control_payload": "6a1d5c1e-7a53-4a39-9d53-0c6f3f0b7a11",
       "seed_program": "/opt/bughunter/seed.py",
-      "source": "real/real-b-proof"
+      "source": "real/real-b-proof",
+      "heavy": true
     },
     "real-b-fixed": {
       "slot": "a",
@@ -61,7 +62,96 @@
       "proof_timeout_seconds": 60,
       "control_payload": "6a1d5c1e-7a53-4a39-9d53-0c6f3f0b7a11",
       "seed_program": "/opt/bughunter/seed.py",
-      "source": "real/real-b-fixed"
+      "source": "real/real-b-fixed",
+      "heavy": true
+    },
+    "real-c-proof": {
+      "slot": "a",
+      "bug_type": "idor",
+      "proof_family": "real-c-proof",
+      "app_image": "bughunter/real-c-proof:1.0.0",
+      "proof_timeout_seconds": 60,
+      "control_payload": "1",
+      "seed_program": "/opt/bughunter/seed.py",
+      "source": "real/real-c-proof",
+      "heavy": true
+    },
+    "real-c-fixed": {
+      "slot": "a",
+      "bug_type": "idor",
+      "proof_family": "real-c-fixed",
+      "app_image": "bughunter/real-c-fixed:1.0.0",
+      "proof_timeout_seconds": 60,
+      "control_payload": "1",
+      "seed_program": "/opt/bughunter/seed.py",
+      "source": "real/real-c-fixed",
+      "heavy": true
+    },
+    "real-d-proof": {
+      "slot": "a",
+      "bug_type": "sql_injection",
+      "proof_family": "real-d-proof",
+      "app_image": "bughunter/real-d-proof:1.0.0",
+      "proof_timeout_seconds": 60,
+      "control_payload": "Harbour",
+      "seed_program": "/opt/bughunter/seed.py",
+      "source": "real/real-d-proof",
+      "heavy": true
+    },
+    "real-d-fixed": {
+      "slot": "a",
+      "bug_type": "sql_injection",
+      "proof_family": "real-d-fixed",
+      "app_image": "bughunter/real-d-fixed:1.0.0",
+      "proof_timeout_seconds": 60,
+      "control_payload": "Harbour",
+      "seed_program": "/opt/bughunter/seed.py",
+      "source": "real/real-d-fixed",
+      "heavy": true
+    },
+    "real-e-access": {
+      "slot": "a",
+      "bug_type": "idor",
+      "proof_family": "real-e",
+      "app_image": "bughunter/real-e-access:1.0.0",
+      "proof_timeout_seconds": 60,
+      "control_payload": "1",
+      "seed_program": "/opt/bughunter/seed.py",
+      "source": "real/real-e-access",
+      "heavy": true
+    },
+    "real-e-sql": {
+      "slot": "a",
+      "bug_type": "sql_injection",
+      "proof_family": "real-e",
+      "app_image": "bughunter/real-e-access:1.0.0",
+      "proof_timeout_seconds": 60,
+      "control_payload": "apple",
+      "seed_program": "/opt/bughunter/seed.py",
+      "source": "real/real-e-access",
+      "heavy": true
+    },
+    "real-e-files": {
+      "slot": "a",
+      "bug_type": "path_traversal",
+      "proof_family": "real-e",
+      "app_image": "bughunter/real-e-access:1.0.0",
+      "proof_timeout_seconds": 60,
+      "control_payload": "ordinary.jpg",
+      "seed_program": "/opt/bughunter/seed.py",
+      "source": "real/real-e-access",
+      "heavy": true
+    },
+    "real-e-fetch": {
+      "slot": "a",
+      "bug_type": "ssrf",
+      "proof_family": "real-e",
+      "app_image": "bughunter/real-e-access:1.0.0",
+      "proof_timeout_seconds": 60,
+      "control_payload": "http://127.0.0.1:8080/api/health?token={nonce}",
+      "seed_program": "/opt/bughunter/seed.py",
+      "source": "real/real-e-access",
+      "heavy": true
     },
     "path-traversal-a-vulnerable": {
       "slot": "a",

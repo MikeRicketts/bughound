@@ -153,8 +153,10 @@ Each finding has the Section 3.4 fields, plus:
 - [x] Widen the proof format for real apps (step 3b), except logins and uploads.
 - [x] Prove the known bug in `real-a` (step 4). The attack stays in the uncommitted `runs/`.
 - [x] Put the hunter and its tools in the agent image.
-- [ ] First hunt with a real model, on `real-a`. The operator loads the keys.
+- [x] First hunt with a real model, on `real-a`. The operator loads the keys.
+- [x] Hunt both versions of `real-a` to `real-d`: four known bugs proved, no false
+      `REPRODUCED`. The gate is passed.
 - [x] Docker access for `mr`: kept, with new rules (operator decision, 2026-12-24).
-- [ ] Build the other four known-bug apps. Their names stay out of this repo.
-- [ ] Run and score the five known bugs.
+- [ ] Build the last known-bug app (code execution). Its name stays out of this repo.
+- [ ] Run and score the five known bugs (4 of 5 done, all proved).
 - [ ] After the gate only: model downloads for the local models; see `setup/README.md`.
