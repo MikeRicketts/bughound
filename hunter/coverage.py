@@ -6,12 +6,18 @@ in the area was tested, or the line that makes it safe was quoted and checked.
 Then comes a second pass. The first one mostly sends one direct request per route, which
 misses bugs where the attacker must first make an access rule true. So the model must
 list the rules that grant access and try to meet their conditions itself.
+
+A model also stops as soon as it has done what was asked, even when it still has doubts.
+So it must write down its suspicions before it may test, and settle each one. When it is
+finished, a fresh hunter with no memory of the first one gets the notes and the tries that
+were kept back, and must look for something else.
 """
 from __future__ import annotations
 
 import json
 from pathlib import Path
 
+from prove import MAX_DRAFTS
 from tools import Tool, ToolError
 
 SKIP = {"middleware", "controller"}  # These hold routes; they are not requests themselves.
@@ -20,6 +26,11 @@ AREA_SIZE = 12
 RESULTS = ("tested", "protected", "not_reachable")
 DEFAULT_RULES = 3
 SEVERAL_TESTS = 4  # Tests with several requests that the second pass needs.
+DEFAULT_SUSPICIONS = 6
+OUTCOMES = ("tested", "blocked", "lead")
+FRESH_TRIES = 10  # Kept back from the first hunter.
+FRESH_TESTS, FRESH_SUSPICIONS = 8, 3
+FIRST_TRIES = MAX_DRAFTS - FRESH_TRIES
 SECOND_PASS = """The direct requests are done. Now do a second pass over the same area, because the bugs that are left usually need a step first.
 
 Go back to the code and find the rules that decide whether someone may read or change a record. Include the ones in shared helper files, and conditions inside database queries. Look closely at every OR, and at rules that depend on another record: a share, a membership, a parent, a list of IDs, a name, a token or a default.
@@ -31,8 +42,8 @@ Record each rule with `close_rule`."""
 
 def check_area(area):
     """Raise ValueError unless this is a usable "area" from a hunt config."""
-    if not isinstance(area, dict) or not {"name", "files"} <= set(area) <= {"name", "files", "focus", "min_tests", "min_rules"}:
-        raise ValueError('an area needs "name" and "files", and may have "focus", "min_tests" and "min_rules"')
+    if not isinstance(area, dict) or not {"name", "files"} <= set(area) <= {"name", "files", "focus", "min_tests", "min_rules", "min_suspicions", "fresh"}:
+        raise ValueError('an area needs "name" and "files", and may have "focus", "min_tests", "min_rules", "min_suspicions" and "fresh"')
     if not all(isinstance(area.get(key, ""), str) for key in ("name", "focus")) or not area["name"]:
         raise ValueError("the area's name and focus must be text")
     if not isinstance(area["files"], list) or not area["files"] or not all(isinstance(name, str) for name in area["files"]):
@@ -41,6 +52,10 @@ def check_area(area):
         raise ValueError("min_tests must be a whole number from 1 to 30")
     if type(area.get("min_rules", DEFAULT_RULES)) is not int or not 0 <= area.get("min_rules", DEFAULT_RULES) <= 10:
         raise ValueError("min_rules must be a whole number from 0 to 10; 0 leaves out the second pass")
+    if type(area.get("min_suspicions", DEFAULT_SUSPICIONS)) is not int or not 0 <= area.get("min_suspicions", DEFAULT_SUSPICIONS) <= 15:
+        raise ValueError("min_suspicions must be a whole number from 0 to 15; 0 leaves them out")
+    if type(area.get("fresh", True)) is not bool:
+        raise ValueError("fresh must be true or false; false leaves out the fresh hunter")
     return area
 
 
@@ -74,6 +89,9 @@ class Coverage:
         self.need_rules = area.get("min_rules", DEFAULT_RULES)
         saved = json.loads(self.path.read_text(encoding="utf-8")) if self.path.exists() else {}
         self.closed, self.second = saved.get("closed", {}), saved.get("second_pass")
+        self.need_suspicions = area.get("min_suspicions", DEFAULT_SUSPICIONS)
+        self.suspicions, self.fresh = saved.get("suspicions", []), saved.get("fresh")
+        proofs.gate = self.gate
 
     def describe(self, number):
         entry = self.entries[number - 1]
@@ -96,7 +114,117 @@ class Coverage:
             "idea": {"type": "string", "description": "The idea name of the run_proof you sent for this during the second pass"},
             "blocked_by": {"type": "object", "description": "Only if no test is possible: the line that stops an attacker from meeting the condition",
                            "properties": {"file": words, "line": {"type": "integer"}, "code": words}, "required": ["file", "line", "code"]},
-        }, ("file", "line", "code", "condition", "attempt"))] if self.need_rules else [])
+        }, ("file", "line", "code", "condition", "attempt"))] if self.need_rules else []) + self.suspicion_tools()
+
+    def suspicion_tools(self):
+        words = {"type": "string"}
+        return [Tool("note_suspicion", "Write down one place in the code that might be wrong, before you test it.", self.note, {
+            "file": words, "line": {"type": "integer"}, "code": {"type": "string", "description": "The exact line"},
+            "doubt": {"type": "string", "description": "What the code takes for granted here, and why that might not hold"},
+            "attack": {"type": "string", "description": "What an attacker would send, and what they would gain"},
+        }, ("file", "line", "code", "doubt", "attack")), Tool("settle_suspicion", "Say how one of your suspicions ended.", self.settle, {
+            "number": {"type": "integer", "description": "The number note_suspicion gave it"},
+            "result": {"type": "string", "enum": list(OUTCOMES), "description": "tested: a run_proof answered it. blocked: another line stops it. "
+                       "lead: you could not settle it, and saved it with record_finding"},
+            "reason": {"type": "string", "description": "What happened, in a full sentence"},
+            "idea": {"type": "string", "description": "For tested and lead: the idea name"},
+            "blocked_by": {"type": "object", "description": "For blocked: the line that stops it",
+                           "properties": {"file": words, "line": {"type": "integer"}, "code": words}, "required": ["file", "line", "code"]},
+        }, ("number", "result", "reason"))]
+
+    def _round(self):
+        return "fresh" if self.fresh else "first"
+
+    def _mine(self):
+        return [item for item in self.suspicions if item["by"] == self._round()]
+
+    def _need_noted(self):
+        return FRESH_SUSPICIONS if self.fresh else self.need_suspicions
+
+    def note(self, file, line, code, doubt, attack):
+        if min(len(doubt.strip()), len(attack.strip())) < 20:
+            raise ToolError("give the doubt and the attack in full sentences")
+        step = {"file": file, "line": line, "code": code}
+        self.proofs._check_trace([step])
+        if any((item["file"], item["line"]) == (file, line) for item in self.suspicions):
+            raise ToolError("this line was already written down; look for something else")
+        self.suspicions.append({"number": len(self.suspicions) + 1, "by": self._round(), **step, "doubt": doubt, "attack": attack})
+        self.save()
+        return f"Suspicion {len(self.suspicions)} saved. You have {len(self._mine())} of at least {self._need_noted()}."
+
+    def settle(self, number, result, reason, idea="", blocked_by=None):
+        item = next((item for item in self._mine() if item["number"] == number), None)
+        if item is None:
+            raise ToolError("that is not the number of one of your suspicions")
+        if result not in OUTCOMES:
+            raise ToolError(f"result must be one of: {', '.join(OUTCOMES)}")
+        if len(reason.strip()) < 20:
+            raise ToolError("give the reason in a full sentence")
+        settled = {"result": result, "reason": reason}
+        if result == "blocked":
+            if not isinstance(blocked_by, dict):
+                raise ToolError("blocked needs blocked_by: the line that stops it")
+            if (blocked_by.get("file"), blocked_by.get("line")) == (item["file"], item["line"]):
+                raise ToolError("blocked_by must be another line than the suspicion itself")
+            self.proofs._check_trace([blocked_by])
+            settled["blocked_by"] = blocked_by
+        elif result == "tested" and idea not in self.proofs.data["drafts"]:
+            raise ToolError("tested needs the name of an idea that run_proof has already run")
+        elif result == "lead" and idea not in [finding["id"] for finding in self.proofs.data["findings"]]:
+            raise ToolError("save it with record_finding first, then give that idea name")
+        else:
+            settled["idea"] = idea
+        item["settled"] = settled
+        self.save()
+        return f"Settled. {len(self._unsettled())} of your suspicions are still open."
+
+    def _unsettled(self):
+        return [item for item in self._mine() if "settled" not in item]
+
+    def _open_suspicions(self):
+        """What is left to do about suspicions, as a list of texts."""
+        parts, noted = [], len(self._mine())
+        if noted < self._need_noted() and not self.used_up():
+            parts.append(f"You have written down {noted} suspicions and need at least {self._need_noted()}.")
+        if self._unsettled():
+            parts.append("Settle these suspicions with settle_suspicion:\n" + "\n".join(f"{i['number']}. {i['file']}:{i['line']} {i['doubt'][:200]}" for i in self._unsettled()))
+        return parts
+
+    def used_up(self):
+        """No more tests are possible in this round."""
+        return self.proofs.data["out_of_tests"] or (self.fresh is None and self.area.get("fresh", True) and self.proofs.data["tries"] >= FIRST_TRIES)
+
+    def gate(self):
+        """Why run_proof may not run now, or None."""
+        noted = len(self._mine())
+        if noted < self._need_noted():
+            return (f"read the code first and write down at least {self._need_noted()} suspicions with note_suspicion; you have {noted}. "
+                    "Look for what the code takes for granted, not only for missing checks")
+        if self.used_up() and not self.proofs.data["out_of_tests"]:
+            return "no tries left for you; the others are kept for a fresh hunter. Close what is open and save unproven ideas as leads"
+        return None
+
+    def begin_fresh(self):
+        if self.fresh is None:
+            self.fresh = {"began_at": self.tests()}
+            self.save()
+
+    def notes(self):
+        """What the first hunter did, for the fresh one."""
+        lines = ["Entry points:"]
+        lines += [f"- {item['entry']}: {item['result']}. {item['reason'][:300]}" for _, item in sorted(self.closed.items(), key=lambda pair: int(pair[0]))]
+        lines += ["", "Suspicions:"] + [f"- {i['file']}:{i['line']} {i['doubt'][:300]} Outcome: {i['settled']['result']}. {i['settled']['reason'][:300]}"
+                                        for i in self.suspicions if i["by"] == "first" and "settled" in i]
+        lines += ["", "Access rules:"] + [f"- {where} {rule['attempt'][:300]}" for where, rule in ((self.second or {}).get("rules") or {}).items()]
+        lines += ["", "Findings already saved:"] + [f"- {item['title']} ({item['state']})" for item in self.proofs.data["findings"]]
+        return "\n".join(lines)
+
+    def missing_fresh(self):
+        """What the fresh hunter still has to do, or None."""
+        parts, sent = self._open_suspicions(), self.tests() - self.fresh["began_at"]
+        if sent < FRESH_TESTS and not self.used_up():
+            parts.append(f"You have sent {sent} new tests and need at least {FRESH_TESTS}. Try what nobody has tried yet.")
+        return "\n\n".join(parts) or None
 
     def close(self, number, result, reason, idea="", file="", line=0, code=""):
         if not 1 <= number <= len(self.entries):
@@ -152,7 +280,8 @@ class Coverage:
     def save(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.path.write_text(json.dumps({"area": self.area["name"], "entry_points": len(self.entries), "tests": self.tests(),
-                                         "min_tests": self.need, "closed": self.closed, "second_pass": self.second}, indent=2) + "\n", encoding="utf-8")
+                                         "min_tests": self.need, "closed": self.closed, "second_pass": self.second,
+                                         "suspicions": self.suspicions, "fresh": self.fresh}, indent=2) + "\n", encoding="utf-8")
 
     def tests(self):
         return len(self.proofs.data["tested"])
@@ -166,13 +295,14 @@ class Coverage:
         if self.tests() < self.need:
             parts.append(f"You have sent {self.tests()} different tests and this area needs at least {self.need}. "
                          "Test the assumptions you are least sure of, including checks that look right.")
+        parts += self._open_suspicions()
         if parts or not self.need_rules:
             return "\n\n".join(parts) or None
         began = self.second is None
         if began:
             self.second = {"began_at": self.tests(), "rules": {}}
             self.save()
-        if self.proofs.data["out_of_tests"]:
+        if self.used_up():
             return None  # More work is not possible. The summary says so.
         rules, several = len(self.second["rules"]), self._several()
         if rules >= self.need_rules and several >= SEVERAL_TESTS:
@@ -184,7 +314,16 @@ class Coverage:
         self.save()
         counts = {name: sum(item["result"] == name for item in self.closed.values()) for name in RESULTS}
         return (f"Area {self.area['name']}: {len(self.closed)} of {len(self.entries)} entry points closed "
-                f"({counts['tested']} tested, {counts['protected']} protected, {counts['not_reachable']} not reachable), {self.tests()} different tests sent" + self._second_summary())
+                f"({counts['tested']} tested, {counts['protected']} protected, {counts['not_reachable']} not reachable), {self.tests()} different tests sent" + self._second_summary() + self._fresh_summary())
+
+    def _fresh_summary(self):
+        text = ""
+        if self.suspicions:
+            done = [item["settled"]["result"] for item in self.suspicions if "settled" in item]
+            text = f". Suspicions: {len(self.suspicions)} written down ({done.count('tested')} tested, {done.count('blocked')} blocked, {done.count('lead')} saved as leads, {len(self.suspicions) - len(done)} open)"
+        if self.fresh:
+            return text + f". Fresh hunter: {self.tests() - self.fresh['began_at']} new tests"
+        return text + (". The fresh hunter did not start" if self.area.get("fresh", True) else "")
 
     def _second_summary(self):
         if not self.need_rules:
@@ -192,4 +331,4 @@ class Coverage:
         if self.second is None:
             return ". The second pass did not start"
         return (f". Second pass: {len(self.second['rules'])} access rules checked, {self._several()} new tests with several requests"
-                + (". It ran out of tests" if self.proofs.data["out_of_tests"] else ""))
+                + (". It ran out of tests" if self.proofs.data["out_of_tests"] and not self.fresh else ""))

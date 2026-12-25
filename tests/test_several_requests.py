@@ -91,6 +91,12 @@ class PracticeAppTests(unittest.TestCase):
             with self.subTest(kind=kind, payload=payload):
                 self.assertEqual(self.send(kind, bundle, payload)[2] != SECRET, changed)
 
+    def test_an_edit_with_the_id_in_the_path_sends_its_fixed_body(self):
+        bundle = prove.build("PUT", "/notes/{payload}", "2", json_body={"text": "hello"})
+        for kind, payload, note in (("vulnerable", "2", "hello"), ("vulnerable", "1", SECRET), ("fixed", "2", SECRET)):
+            with self.subTest(kind=kind, payload=payload):
+                self.assertEqual(self.send(kind, bundle, payload)[2], note)
+
     def test_the_operators_check_program_matches_the_seeded_table(self):
         text = (ROOT / "docker/cases/notes/seed.py").read_text()
         self.assertIn("CREATE TABLE notes (id INTEGER PRIMARY KEY, owner TEXT, text TEXT)", text)
@@ -129,7 +135,7 @@ class AreaBase(unittest.TestCase):
         (repo / "a.js").write_text("app.get('/one', f);\napp.put('/two', g);\n")
         (repo / "b.js").write_text("app.use('/x', h);\napp.get('/three', f);\n")
         snapshot.create(repo, self.root / "snap")
-        self.area = {"name": "first", "files": ["a.js"], "min_tests": 2, "min_rules": 0}
+        self.area = {"name": "first", "files": ["a.js"], "min_tests": 2, "min_rules": 0, "min_suspicions": 0, "fresh": False}
         self.replies = []
         self.proofs = prove.ProofTools({"idor": "case-a", "data_change": "case-b", "ssrf": "case-c"}, tools.FileTools(self.root / "snap"), self.root / "run",
                                        send=lambda path, value: self.replies.pop(0))
@@ -233,7 +239,7 @@ class CoverageTests(AreaBase):
 
     def test_bad_areas_are_refused(self):
         for area in ({}, [], {"name": "x"}, {"name": "", "files": ["a"]}, {"name": "x", "files": []}, {"name": "x", "files": "a"}, {"name": "x", "files": ["a"], "min_tests": 0},
-                     {"name": "x", "files": ["a"], "min_tests": True}, {"name": "x", "files": ["a"], "min_rules": 11}, {"name": "x", "files": ["a"], "min_rules": True}, {"name": "x", "files": ["a"], "extra": 1}):
+                     {"name": "x", "files": ["a"], "min_tests": True}, {"name": "x", "files": ["a"], "min_rules": 11}, {"name": "x", "files": ["a"], "min_rules": True}, {"name": "x", "files": ["a"], "min_suspicions": 16}, {"name": "x", "files": ["a"], "fresh": 1}, {"name": "x", "files": ["a"], "extra": 1}):
             with self.subTest(area=area), self.assertRaises(ValueError):
                 coverage.check_area(area)
 
@@ -292,6 +298,107 @@ class CoverageTests(AreaBase):
         self.assertIn("1 access rules checked, 4 new tests", summary["coverage"])
         self.assertEqual(sum("Now do a second pass" in item["message"]["content"] for item in log if item.get("reminder")), 1)
         self.assertIn("Keep about 12", log[1]["message"]["content"])
+
+    def note(self, covered, line, file="a.js"):
+        code = {("a.js", 1): "app.get('/one', f);", ("a.js", 2): "app.put('/two', g);", ("b.js", 1): "app.use('/x', h);", ("b.js", 2): "app.get('/three', f);"}[file, line]
+        return covered.note(file, line, code, "It trusts the ID in the address.", "Send the other user's ID and read it.")
+
+    def test_suspicions_come_before_tests_and_must_be_settled(self):
+        self.area.update(min_suspicions=2, min_tests=1)
+        covered = self.cover()
+        with self.assertRaisesRegex(tools.ToolError, "at least 2 suspicions"):
+            self.draft()
+        self.assertIn("0 suspicions", covered.missing())
+        self.note(covered, 1)
+        for bad in (lambda: self.note(covered, 1), lambda: covered.note("a.js", 2, "nope", "d" * 30, "a" * 30), lambda: covered.note("a.js", 2, "app.put('/two', g);", "short", "a" * 30)):
+            with self.assertRaises(tools.ToolError):
+                bad()
+        self.note(covered, 2)
+        self.draft()
+        for number in (1, 2):
+            covered.close(number, "tested", "Sent the other user's ID and got 404.", idea="x")
+        self.assertIn("1. a.js:1 It trusts", covered.missing())
+        reason, other = "The other user's record was refused.", {"file": "a.js", "line": 2, "code": "app.put('/two', g);"}
+        for bad in (dict(number=3, result="tested", idea="x"), dict(number=1, result="tested", idea="never"), dict(number=1, result="lead", idea="x"), dict(number=1, result="gone"),
+                    dict(number=1, result="blocked"), dict(number=2, result="blocked", blocked_by=other), dict(number=1, result="blocked", blocked_by={**other, "code": "no"})):
+            with self.subTest(bad=bad), self.assertRaises(tools.ToolError):
+                covered.settle(**{"reason": reason, **bad})
+        covered.settle(1, "blocked", reason, blocked_by=other)
+        self.assertIsNotNone(covered.missing())
+        self.proofs.data["findings"].append({"id": "odd", "title": "Odd", "state": "LEAD"})
+        covered.settle(2, "lead", reason, idea="odd")
+        self.assertIsNone(covered.missing())
+        self.assertIsNone(self.cover().missing())  # A restart keeps it.
+        self.assertIn("2 written down (0 tested, 1 blocked, 1 saved as leads, 0 open)", covered.summary())
+
+    def test_tries_are_kept_for_the_fresh_hunter(self):
+        self.area.update(fresh=True, min_tests=1)
+        covered = self.cover()
+        self.draft()
+        self.proofs.data["tries"] = coverage.FIRST_TRIES
+        with self.assertRaisesRegex(tools.ToolError, "kept for a fresh hunter"):
+            self.draft()
+        self.assertIn("did not start", covered.summary())
+        for number in (1, 2):
+            covered.close(number, "tested", "Sent the other user's ID and got 404.", idea="x")
+        self.assertIsNone(covered.missing())
+        covered.begin_fresh()
+        with self.assertRaisesRegex(tools.ToolError, "at least 3 suspicions"):
+            self.draft()
+        for file, line in (("a.js", 1), ("b.js", 1), ("b.js", 2)):
+            self.note(covered, line, file)
+        with self.assertRaises(tools.ToolError):
+            self.note(covered, 1)
+        self.assertIn("0 new tests", covered.missing_fresh())
+        for number in range(coverage.FRESH_TESTS):
+            self.draft(frozen=f"{number:064}")
+        self.assertIn("Settle these", covered.missing_fresh())
+        for number in (1, 2, 3):
+            covered.settle(number, "tested", "The other user's record was refused.", idea="x")
+        self.assertIsNone(covered.missing_fresh())
+        self.assertIsNone(self.cover().missing_fresh())
+        self.assertIn("Fresh hunter: 8 new tests", covered.summary())
+
+    def test_no_tests_left_ends_the_fresh_hunter_too(self):
+        self.area.update(fresh=True)
+        covered = self.cover()
+        covered.begin_fresh()
+        self.assertIsNotNone(covered.missing_fresh())
+        self.proofs.data["out_of_tests"] = True
+        self.assertIsNone(covered.missing_fresh())
+
+    def test_a_fresh_hunter_starts_from_notes_and_a_resumed_run_costs_nothing(self):
+        self.area.update(fresh=True, min_tests=1)
+        def use(name, tag, **arguments):
+            return {"id": f"{name}-{tag}", "type": "function", "function": {"name": name, "arguments": json.dumps(arguments)}}
+        self.replies = []
+        for number in range(1, 10):
+            self.replies += [(200, {"freeze_id": f"{number:064}"}), (200, {"output": "status 200\n", "hypothesis_drafts": 1, "hunt_drafts": number})]
+        test = dict(idea="x", bug_type="idor", method="GET", route="/one/{payload}")
+        lines = [("a.js", 1, "app.get('/one', f);"), ("b.js", 1, "app.use('/x', h);"), ("b.js", 2, "app.get('/three', f);")]
+        turns = [
+            reply(calls=[use("run_proof", 1, **test, payload="2")]),
+            reply(calls=[use("close_entry", n, number=n, result="tested", idea="x", reason="FIRST NOTE about this route.") for n in (1, 2)]),
+            reply("Done."),
+            reply("Nothing more here."),
+            reply(calls=[use("note_suspicion", n, file=f, line=l, code=c, doubt="It trusts the ID in the address.", attack="Send the other user's ID and read it.") for n, (f, l, c) in enumerate(lines)]),
+            reply(calls=[use("run_proof", n, **test, payload=str(n)) for n in range(3, 11)]),
+            reply(calls=[use("settle_suspicion", n, number=n, result="tested", idea="x", reason="The other user's record was refused.") for n in (1, 2, 3)]),
+            reply("Now it is done.")]
+        summary, log = self.go(turns)
+        self.assertTrue(summary["finished"], summary)
+        self.assertEqual((summary["turns"], summary["tools_used"]["run_proof"]), (8, 9))
+        self.assertAlmostEqual(summary["usd"], 0.08)
+        self.assertEqual(json.loads((self.root / "run/run.json").read_text())["turns"], 8)
+        second = [json.loads(line) for line in (self.root / "run/fresh/transcript.jsonl").read_text().splitlines()]
+        opening = second[1]["message"]["content"]
+        self.assertIn("You are the fresh hunter", opening)
+        self.assertIn("FIRST NOTE", opening)
+        self.assertIn("You have 39 tries", opening)
+        self.assertNotIn("fresh hunter", log[1]["message"]["content"])
+        self.assertIn("30 tries in total", log[1]["message"]["content"])
+        again, _ = self.go([])  # Nothing is sent again.
+        self.assertEqual((again["finished"], again["turns"], again["coverage"]), (True, 8, summary["coverage"]))
 
     def test_giving_up_is_not_reported_as_finished(self):
         summary, log = self.go([reply(f"Done {n}.") for n in range(loop.MAX_REMINDERS + 1)])

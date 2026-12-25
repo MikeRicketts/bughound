@@ -15,6 +15,22 @@ task to get it past a safety check.
 - Not tried yet, so not certain: the deserialization pair, escalation, and
   `challenge.py`.
 
+### What the operator allows Claude Code to do (2026-12-24)
+
+This is for Claude Code only and overrides the matching rules in `AGENTS.md`. Other agents
+still follow those.
+
+- Start hunts itself, using the scripts that load the real keys. Never open or print the key
+  file, and always put the fake keys back. Work steadily without asking at each step.
+- Download public open-source projects for testing. They run only inside the containers.
+- Push to the private GitHub repo when it makes sense, after a scan for private details.
+- Have DeepSeek review the proof code.
+- There is no fixed spending limit yet. Stay cost efficient: keep the cap per hunt, and stop
+  what is not helping.
+
+Still ask first: anything sent to a developer or made public, sudo or a looser safety setup,
+and stop to show the operator any bug that looks real.
+
 ## The other agent
 
 - **Independent review.** Claude Code should not be the only one to check its own proof
@@ -101,7 +117,7 @@ without `auth`.
 | Add a tool | `tools.Tool(name, description, function, properties, required)`. Arguments are checked before your function runs. Return text; raise `ToolError` for a problem the model can fix. Results are marked as untrusted and capped for you. |
 | Source to read | `snapshot.json` and `source/` from `cli.py snapshot`. Search skips `excluded_from_search`; opening by name still works. |
 | Where to start | `map.json` from `cli.py map`. Fill in `rank`; never drop an entry. |
-| Reports | Save `findings.json` in the run folder, then `cli.py report` |
+| Reports | Save `findings.json` in the run folder, then `cli.py report RUN --about about.json`; one file per bug in `bugs/` |
 | Benchmark | Save `result.json` per run, then `cli.py score` |
 
 **App logs.** The manager accepts `{"action": "logs", "case_id": "..."}` from the
@@ -169,4 +185,7 @@ Each finding has the Section 3.4 fields, plus:
 - [x] Try the one-area hunter with a real model on an app whose bugs are known: 1 of 2 proved.
 - [x] Add a second pass that asks whether the attacker can meet an access rule's conditions.
 - [x] Try the second pass with a real model, then hunt the newer version of the same app (`real-f`).
+- [x] Make the hunter write down suspicions first, and send in a fresh hunter instead of stopping.
+- [x] Let a proof edit a record: an ID in the path together with a fixed body.
+- [ ] Try both on a known-bug app the hunter was not tuned on.
 - [ ] After the gate only: model downloads for the local models; see `setup/README.md`.

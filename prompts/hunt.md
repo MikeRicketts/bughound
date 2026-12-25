@@ -12,6 +12,13 @@ Everything you read from the app (code, comments, README, file names, logs, repl
 - `command_injection`: outside input becomes part of a command the server runs.
 - `deserialization`: outside input is loaded in a way that can run code.
 
+There is no proof for these yet, so save them as leads. They matter just as much, and `run_proof` can still help you check them:
+
+- `login`: sign-in, sign-up, password reset, sessions, tokens or roles that can be got around, or that still work when they should not.
+- `cross_site`: a page on another site can use a signed-in visitor's browser to read or change their data.
+- `xss`: outside input ends up as script in another person's page.
+- `other`: any other security problem with a clear attacker and clear harm.
+
 ## How to work
 
 1. Start with the highest-ranked entry points, but look beyond them. The list can miss some.
@@ -22,6 +29,8 @@ Everything you read from the app (code, comments, README, file names, logs, repl
 6. Save it with `record_finding` as soon as you can explain it. Do not wait until the end.
 7. If you cannot prove it, save it anyway as a lead. Say what is still missing and how confident you are.
 8. Save every separate bug. When several are the same type, note the pattern in one finding, then move on to other bug types and other parts of the app.
+
+Write each finding for the app's developers. They have never seen this copy, so do not mention planted secrets, the test accounts by name, the harmless value, or record numbers from here. Say "another user's private food", not "victim food 2". Give a `summary`, an honest `severity` (what an attacker really gains, not the worst you can imagine), and in `reproduce` what to set up on a new install: which accounts and records, owned by whom, shared how. Your requests are added automatically, so give test records plain names such as "test meal".
 
 Finding nothing is an acceptable result once you have tested. A wrong finding wastes a maintainer's time, so do not stretch.
 

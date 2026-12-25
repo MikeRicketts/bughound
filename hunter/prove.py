@@ -11,9 +11,11 @@ from pathlib import Path
 import re
 from urllib.parse import unquote
 
+from report import SEVERITIES
 from tools import Tool, ToolError
 
 BUG_TYPES = ("idor", "path_traversal", "ssrf", "sql_injection", "command_injection", "deserialization", "data_change")
+LEAD_TYPES = ("login", "cross_site", "xss", "other")  # No proof exists for these yet, so they can only be leads.
 EFFECTS = {"ssrf": ("The server did request the test address.", "The server did not request the test address."),
            "command_injection": ("The app did create the file.", "The app did not create the file."),
            "data_change": ("The victim's data changed.", "The victim's data did not change.")}
@@ -233,14 +235,18 @@ class ProofTools:
                  "Useful when the app answers with an error.", self.read_logs, {"bug_type": kind}, ("bug_type",)),
             Tool("record_finding", "Save a finding. If its idea has a working draft, the verifier now tests the last "
                  "one and decides. Otherwise it is saved as a lead.", self.record_finding,
-                 {"idea": idea, "bug_type": kind, "title": words, "entry_point": words,
+                 {"idea": idea, "bug_type": {"type": "string", "enum": [*BUG_TYPES, *LEAD_TYPES]}, "title": words, "entry_point": words,
                   "attacker_needs": {"type": "string", "description": "What access the attacker needs first"},
                   "impact": words,
                   "trace": {"type": "array", "description": "The path from input to problem: file, line and the exact code on that line",
                             "items": {"type": "object", "properties": {"file": words, "line": {"type": "integer"}, "code": words},
                                       "required": ["file", "line", "code"]}},
                   "confidence": {"type": "string", "enum": ["low", "medium", "high"]},
-                  "missing": {"type": "string", "description": "For a lead: what is still unproven"}, "fix": words},
+                  "missing": {"type": "string", "description": "For a lead: what is still unproven"}, "fix": words,
+                  "summary": {"type": "string", "description": "Two or three plain sentences for the developers: what is wrong and why it matters"},
+                  "severity": {"type": "string", "enum": list(SEVERITIES)},
+                  "reproduce": {"type": "array", "items": words,
+                                "description": "What a developer must set up on a new install before your requests: which accounts and records, owned by whom, shared how"}},
                  ("idea", "bug_type", "title", "entry_point", "attacker_needs", "impact", "trace", "confidence")),
         ]
 
@@ -318,17 +324,23 @@ class ProofTools:
                 raise ToolError(f"{step['file']}:{step['line']} does not say that; read the file and copy the line exactly")
             step["code"] = lines[step["line"] - 1]
 
-    def record_finding(self, idea, bug_type, title, entry_point, attacker_needs, impact, trace, confidence, missing="", fix=""):
+    def record_finding(self, idea, bug_type, title, entry_point, attacker_needs, impact, trace, confidence, missing="", fix="",
+                       summary="", severity="", reproduce=()):
         self._idea(idea)
-        if bug_type not in BUG_TYPES:
-            raise ToolError(f"bug_type must be one of: {', '.join(BUG_TYPES)}")
+        if bug_type not in BUG_TYPES + LEAD_TYPES:
+            raise ToolError(f"bug_type must be one of: {', '.join(BUG_TYPES + LEAD_TYPES)}")
+        if severity and severity not in SEVERITIES:
+            raise ToolError(f"severity must be one of: {', '.join(SEVERITIES)}")
+        if not isinstance(reproduce, (list, tuple)) or not all(isinstance(step, str) for step in reproduce):
+            raise ToolError("reproduce must be a list of sentences")
         self._check_trace(trace)
         old = next((item for item in self.data["findings"] if item["id"] == idea), None)
         if old and old["state"] == "REPRODUCED":
             raise ToolError("this finding is already reproduced; use a new idea name for a different bug")
         finding = {"id": idea, "type": bug_type, "title": title, "entry_point": entry_point, "attacker_needs": attacker_needs,
                    "impact": impact, "trace": trace, "confidence": confidence, "missing": missing, "fix": fix,
-                   "model": self.model, "state": "LEAD", "reason": "NO_WORKING_DRAFT"}
+                   "summary": summary, "severity": severity, "reproduce": list(reproduce),
+                   "model": self.model, "state": "LEAD", "reason": "NO_PROOF_FOR_THIS_TYPE" if bug_type in LEAD_TYPES else "NO_WORKING_DRAFT"}
         proof = self.data["drafts"].get(idea)
         if proof and proof[0] == bug_type:
             if self.data["finals"] >= MAX_FINALS:

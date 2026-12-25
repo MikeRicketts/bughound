@@ -510,6 +510,17 @@ several requests. It records each with `close_rule`: the exact line, and either 
 that blocks every attempt. Set `min_rules` in the area to change the number, or to 0 to leave
 the pass out. If the 40 tests run out first, the hunt may finish, and its summary says so.
 
+**Suspicions first.** In an area hunt the hunter cannot test until it has written down at least 6
+suspicions with `note_suspicion`: a line of code, what it takes for granted, and what an attacker
+would send. It must settle each one with `settle_suspicion` as tested, blocked by another line, or
+saved as a lead. Set `min_suspicions` in the area to change the number, or to 0 to leave them out.
+
+**Fresh hunter.** When the first hunter finishes, a second conversation starts with no memory of it.
+It gets the first one's notes, at least 3 suspicions and 8 new tests to do, and the tries the
+first one was not allowed to use: 10 of the 40, plus any left over. Both share the same spending
+cap. Its transcript is saved as `fresh-transcript.jsonl`. Set `"fresh": false` in the area to
+leave it out; the first hunter then gets all 40.
+
 **Several requests.** The hunter can put requests before and after the main one, up to 8 in
 all. The planted secret may come back in the main reply or a later one, but not before the
 payload was sent. The control sends the same requests with the harmless value and must stay
@@ -528,6 +539,26 @@ stopped. `NOT FINISHED` never means "no bugs". Transcripts and costs are also ke
 
 Start each new hunt from freshly started containers, because the draft count belongs to one
 hunt. Never restart them to get more tries in the same hunt.
+
+### Reports
+
+Each proven bug gets its own report for the app's developers in `runs/hunts/NAME/bugs/`:
+summary, suggested severity, steps, curl commands, cause with links, and fix. The
+commands come from the saved proof, not from the model. `report.md` is private and
+lists what is left to do. A test checks that curl sends what the proof script sent.
+
+Write `about.json` next to the snapshot to explain our copy. The model never sees it.
+Every part is optional:
+
+```json
+{"name": "App", "version": "1.2", "latest": "1.2 is the latest release and still has it",
+ "settings": "Sharing is switched on.", "setup": ["Create two accounts, A and B."],
+ "secrets": {"the login token used in our copy": "TOKEN_A"}}
+```
+
+`secrets` replaces our logins with a name. After editing the file, run
+`python3 hunter/cli.py report runs/hunts/NAME --about runs/apps/APP/about.json --again`.
+Without `--again`, a bug report that exists is kept, because it may hold your edits.
 
 ## Building a real app
 

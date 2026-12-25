@@ -26,8 +26,10 @@ def main(arguments=None):
     item.add_argument("--benchmark", action="store_true", help="also remove changelogs and advisory IDs")
     item = commands.add_parser("map", help="list likely entry points")
     item.add_argument("snapshot")
-    item = commands.add_parser("report", help="write report.md and leads.md")
+    item = commands.add_parser("report", help="write one report per proven bug, plus report.md and leads.md")
     item.add_argument("run")
+    item.add_argument("--about", help="JSON file that explains our copy to the developers; see setup/README.md")
+    item.add_argument("--again", action="store_true", help="replace bug reports that exist, including your edits")
     item = commands.add_parser("score", help="print the benchmark table")
     item.add_argument("results")
     item = commands.add_parser("cost", help="show what a run has spent")
@@ -52,8 +54,9 @@ def main(arguments=None):
             target.write_text(json.dumps(found, indent=2) + "\n", encoding="utf-8")
             print(f"Listed {len(found['entry_points'])} entry points in {target}; {len(found['unread'])} files could not be read")
         elif options.command == "report":
-            counts = report.write_reports(options.run)
-            print(f"Wrote report.md ({counts['REPRODUCED']} reproduced) and leads.md ({counts['LEAD']} unproven)")
+            about = report.load_about(options.about) if options.about else None
+            counts = report.write_reports(options.run, about, options.again)
+            print(f"Wrote report.md ({counts['REPRODUCED']} reproduced, one report each in bugs/) and leads.md ({counts['LEAD']} unproven)")
         elif options.command == "score":
             print(score.render(score.load_results(options.results)), end="")
         elif options.command == "cost":

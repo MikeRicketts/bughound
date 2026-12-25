@@ -141,9 +141,9 @@ class HuntTests(unittest.TestCase):
         self.assertEqual(findings[0]["model"], llm.load_config()["roles"]["hunt"]["model"])
         report.write_reports(folder)
         written = (folder / "report.md").read_text(encoding="utf-8")
-        self.assertIn(findings[0]["proof_script"], written)
         self.assertIn(ATTACK, written)
-        self.assertNotIn("not recorded\n", written.split("## Before sending")[0].split("### Impact")[1])
+        self.assertEqual((folder / "bugs/product-search.py").read_text(encoding="utf-8"), findings[0]["proof_script"])
+        self.assertIn('"$APP"', (folder / "bugs/product-search.md").read_text(encoding="utf-8"))
 
     def test_same_attack_on_the_fixed_app_is_only_a_lead(self):
         _, findings, _ = self.hunt("fixed")
@@ -276,6 +276,17 @@ class ProofToolTests(unittest.TestCase):
         self.assertEqual(len(self.tools.data["findings"]), 1)
         with self.assertRaisesRegex(tools.ToolError, "already reproduced"):
             self.record()
+
+    def test_types_without_a_proof_can_only_be_leads(self):
+        self.tools.data["drafts"]["x"] = ["idor", "f" * 64, "script", "2"]
+        for bug_type in prove.LEAD_TYPES:
+            with self.subTest(bug_type=bug_type):
+                self.assertIn("Saved as a lead. Reason: NO_PROOF_FOR_THIS_TYPE", self.record(bug_type=bug_type))  # Nothing is sent to the verifier.
+                self.assertEqual(self.tools.data["findings"][0]["state"], "LEAD")
+        with self.assertRaises(tools.ToolError):
+            self.record(bug_type="made-up")
+        with self.assertRaisesRegex(tools.ToolError, "not set up"):
+            self.tools.run_proof("x", "login", "GET", "/{payload}", "2")
 
     def test_wrong_citations_go_back_to_the_model(self):
         for step in ({"file": "a.py", "line": 1, "code": "two = 2"}, {"file": "../x", "line": 1, "code": ""}, {"file": "a.py", "line": 99, "code": ""}):

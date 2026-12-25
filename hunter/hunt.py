@@ -7,12 +7,24 @@ from pathlib import Path
 import coverage
 import loop
 import map as mapper
-from prove import BUG_TYPES, ProofTools
+from prove import BUG_TYPES, MAX_DRAFTS, ProofTools
 from tools import FileTools
 
 PROMPT = Path(__file__).resolve().parents[1] / "prompts/hunt.md"
 MAX_ENTRIES, MAX_README, MAX_TREE = 300, 8000, 200
 AREA_LIMITS = {"max_turns": 120, "max_seconds": 5400}  # Room to test everything; the cost cap still applies.
+FRESH_LIMITS = {"max_turns": 80, "max_seconds": 2700}
+FRESH = """
+
+## You are the fresh hunter
+
+Another hunter has already been through this area. Its notes are below. It did what it was asked and stopped, so assume that it missed something. Its notes can be wrong: a refused request only shows that this one request was refused.
+
+Do not repeat its tests. Read the code yourself, look where it did not look, and doubt what it took for granted. Good places are helper files it did not mention, two features that handle the same record differently, what happens after something is deleted, ended or unshared, unusual types and missing fields, and lists that hold someone else's IDs.
+
+First write down at least {suspicions} suspicions of your own with `note_suspicion`. Then send at least {tests} new tests with `run_proof`, and settle each suspicion with `settle_suspicion`. You have {tries} tries.
+
+{notes}"""
 RANKS = {"high": 0, "medium": 1, "low": 2, "unranked": 3}
 
 
@@ -40,15 +52,19 @@ def area_lines(found, area):
              "Files: " + ", ".join(area["files"]), ""]
     if area.get("focus"):
         lines += [area["focus"], ""]
+    noted, tries = area.get("min_suspicions", coverage.DEFAULT_SUSPICIONS), coverage.FIRST_TRIES if area.get("fresh", True) else MAX_DRAFTS
+    if noted:
+        lines += [f"First read the code and write down at least {noted} suspicions with `note_suspicion`: places where the code takes something for granted that an attacker might control. "
+                  "You cannot test before that. Settle each one with `settle_suspicion`. If you cannot settle a suspicion, save it as a lead instead of dropping it.", ""]
     lines += [f"Send at least {area.get('min_tests', coverage.DEFAULT_TESTS)} different tests with `run_proof`, and close every entry point below with `close_entry`. "
-              "You cannot finish before that."
-              + (" When you say you are finished, you get a second pass about access rules. Keep about 12 of your 40 tries for it."
+              f"You cannot finish before that. In this area you have {tries} tries in total."
+              + (" When you say you are finished, you get a second pass about access rules. Keep about 12 of your tries for it."
                  if area.get("min_rules", coverage.DEFAULT_RULES) else ""), ""]
     listed = [f"{number}. {e['method'] or e['kind']} {e['path']} ({e['file']}:{e['line']}) {e['code']}" for number, e in enumerate(mine, 1)]
     return lines + (listed or ["The script found no entry points in these files. Find out which routes lead into them."])
 
 
-def opening(snapshot, notes="", area=None):
+def opening(snapshot, notes="", area=None, extra=""):
     """The first two messages. They depend only on saved files, so a stopped run can resume."""
     snapshot = Path(snapshot)
     found = entry_points(snapshot)
@@ -65,7 +81,7 @@ def opening(snapshot, notes="", area=None):
         "Review this app.", "", "## Notes for testing this app", "", notes or "None. Proofs are not set up, so record leads only.",
         "", loop.UNTRUSTED.strip(), "", *(area_lines(found, area) if area else
                                           ["## Entry points", "", *(lines or ["None were found by the script. Look for them yourself."])]),
-        "", "## Top folder", "", *tree, "", "## README", "", about])
+        "", "## Top folder", "", *tree, "", "## README", "", about]) + extra
     return [{"role": "system", "content": PROMPT.read_text(encoding="utf-8")}, {"role": "user", "content": task}]
 
 
@@ -80,6 +96,28 @@ def run(client, snapshot, folder, cases=None, notes="", role="hunt", area=None, 
         if not files.resolve(name).is_file():
             raise ValueError(f"the area names {name}, which is not a file")
     covered = coverage.Coverage(area, entry_points(snapshot)["entry_points"], proofs, folder)
-    summary = loop.run(client, role, opening(snapshot, notes, area), files.tools() + proofs.tools() + covered.tools(), folder,
-                       missing=covered.missing, **{**AREA_LIMITS, **options})
+    settings = {**AREA_LIMITS, **options}
+    summary = loop.run(client, role, opening(snapshot, notes, area), files.tools() + proofs.tools() + covered.tools(), folder, missing=covered.missing, **settings)
+    if summary["finished"] and area.get("fresh", True):
+        summary = fresh(client, role, snapshot, folder, notes, area, files.tools() + proofs.tools() + covered.suspicion_tools(), covered, summary, options)
     return {**summary, "coverage": covered.summary()}
+
+
+def fresh(client, role, snapshot, folder, notes, area, tools, covered, first, options):
+    """A second conversation that starts from the first one's notes. The spending cap covers both."""
+    folder = Path(folder) / "fresh"
+    saved = folder / "opening.json"
+    covered.begin_fresh()
+    if not saved.exists():  # The notes change later, and a resumed run needs the same opening.
+        tries = MAX_DRAFTS - covered.proofs.data["tries"]
+        extra = FRESH.format(suspicions=coverage.FRESH_SUSPICIONS, tests=min(coverage.FRESH_TESTS, tries), tries=tries, notes=loop.UNTRUSTED + covered.notes())
+        folder.mkdir(parents=True, exist_ok=True)
+        temporary = saved.with_suffix(".tmp")
+        temporary.write_text(json.dumps(opening(snapshot, notes, {**area, "min_suspicions": 0}, extra)), encoding="utf-8")
+        temporary.replace(saved)
+    second = loop.run(client, role, json.loads(saved.read_text(encoding="utf-8")), tools, folder, missing=covered.missing_fresh, **{**FRESH_LIMITS, **options})
+    used = {name: first["tools_used"].get(name, 0) + second["tools_used"].get(name, 0) for name in {**first["tools_used"], **second["tools_used"]}}
+    summary = {**second, "turns": first["turns"] + second["turns"], "seconds": round(first["seconds"] + second["seconds"], 1), "tools_used": used,
+               **{key: sorted({*first[key], *second[key]}) for key in ("models", "files_read")}}
+    (folder.parent / "run.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+    return summary

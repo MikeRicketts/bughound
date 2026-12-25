@@ -40,10 +40,19 @@ status=0
 docker exec "$AGENT" python3 /opt/bughunter/hunter/cli.py hunt "/work/$NAME/snapshot" "/work/$NAME/run" "/work/$NAME/hunt.json" || status=$?
 
 # Fixed names only: these files hold text from the app and the model.
-for file in run.json findings.json transcript.jsonl cost.jsonl coverage.json report.md leads.md; do
+for file in run.json findings.json transcript.jsonl cost.jsonl coverage.json; do
   if docker exec "$AGENT" test -f "/work/$NAME/run/$file"; then
     docker exec "$AGENT" cat "/work/$NAME/run/$file" > "$OUT/$file"
   fi
 done
+if docker exec "$AGENT" test -f "/work/$NAME/run/fresh/transcript.jsonl"; then
+  docker exec "$AGENT" cat "/work/$NAME/run/fresh/transcript.jsonl" > "$OUT/fresh-transcript.jsonl"
+fi
+# Written here, not in the agent: about.json explains our copy to the developers and is never shown to the model.
+if [[ -f "$OUT/findings.json" ]]; then
+  about=()
+  if [[ -f "$SNAPSHOT/about.json" ]]; then about=(--about "$SNAPSHOT/about.json"); fi
+  python3 "$ROOT/hunter/cli.py" report "$OUT" "${about[@]}" || printf 'The reports could not be written.\n' >&2
+fi
 printf 'Results are in runs/hunts/%s/\n' "$NAME"
 exit "$status"
