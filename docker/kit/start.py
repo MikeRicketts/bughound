@@ -15,7 +15,10 @@ are swapped, and the other user's logins, listed in "other", can never be among 
 
 Standard library only. accounts.json is data: nothing in it is run except the start command.
 """
+import base64
+import html.parser
 import http.client
+import io
 import json
 import os
 from pathlib import Path
@@ -27,6 +30,8 @@ import sys
 import threading
 import time
 from urllib.parse import quote, quote_plus
+from xml.sax.saxutils import escape
+import zipfile
 
 FOLDER = Path(__file__).resolve().parent
 CONTROL = "/tmp/bughunter-plant.sock"
@@ -132,6 +137,8 @@ def fill(value, names):
         return [fill(item, names) for item in value]
     if not isinstance(value, str):
         return value
+    if value == "{number}" and "number" in names:
+        return names["number"]  # Apps that take JSON may insist on a real number.
 
     def swap(found):
         if found[1] not in names:
@@ -140,9 +147,10 @@ def fill(value, names):
     exact = USED.fullmatch(value)
     if exact and exact[1] in names:
         return names[exact[1]]  # Keeps a number a number.
-    for name in ("secret", "password_a", "password_b", "password_admin"):
+    for name in ("secret", "password_a", "password_b", "password_admin", "mark", "number", "number2", "outside_file", "made_file"):
         value = value.replace("{%s}" % name, str(names.get(name, "{%s}" % name)))
-    return USED.sub(swap, value)
+    value = USED.sub(swap, value)
+    return re.sub(r"(?s)\{b64:(.*?):b64\}", lambda found: base64.b64encode(found[1].encode()).decode(), value)
 
 
 def pick(source, status, headers, body):
@@ -166,12 +174,48 @@ def pick(source, status, headers, body):
         return None
 
 
+def pack(files):
+    """A zip file from {name: text}."""
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as packed:
+        for name, text in files.items():
+            packed.writestr(name, text)
+    return out.getvalue()
+
+
+def sheet(rows):
+    """A small Excel file that holds only text."""
+    office, kind = "http://schemas.openxmlformats.org/", "application/vnd.openxmlformats-officedocument.spreadsheetml."
+    cells = "".join("<row>" + "".join(f'<c t="inlineStr"><is><t>{escape(str(cell))}</t></is></c>' for cell in row) + "</row>" for row in rows)
+    start = '<?xml version="1.0" encoding="UTF-8"?>'
+    return pack({
+        "[Content_Types].xml": f'{start}<Types xmlns="{office}package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+                               f'<Override PartName="/xl/workbook.xml" ContentType="{kind}sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="{kind}worksheet+xml"/></Types>',
+        "_rels/.rels": f'{start}<Relationships xmlns="{office}package/2006/relationships"><Relationship Id="r1" Type="{office}officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>',
+        "xl/workbook.xml": f'{start}<workbook xmlns="{office}spreadsheetml/2006/main" xmlns:r="{office}officeDocument/2006/relationships"><sheets><sheet name="Sheet1" sheetId="1" r:id="r1"/></sheets></workbook>',
+        "xl/_rels/workbook.xml.rels": f'{start}<Relationships xmlns="{office}package/2006/relationships"><Relationship Id="r1" Type="{office}officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>',
+        "xl/worksheets/sheet1.xml": f'{start}<worksheet xmlns="{office}spreadsheetml/2006/main"><sheetData>{cells}</sheetData></worksheet>'})
+
+
+def multipart(form, files):
+    """Fields and files the way a browser uploads them. Each file has one of text, rows or zip."""
+    line, body = "bughunter-" + secrets.token_hex(12), b""
+    for name, value in form.items():
+        body += f'--{line}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode()
+    for name, file in files.items():
+        data = sheet(file["rows"]) if "rows" in file else pack(file["zip"]) if "zip" in file else str(file["text"]).encode()
+        body += f'--{line}\r\nContent-Disposition: form-data; name="{name}"; filename="{file["filename"]}"\r\nContent-Type: {file.get("type", "application/octet-stream")}\r\n\r\n'.encode() + data + b"\r\n"
+    return body + f"--{line}--\r\n".encode(), f"multipart/form-data; boundary={line}"
+
+
 def send(port, step, names):
-    step = {key: fill(value, names) for key, value in step.items() if key not in ("save", "note", "built_in")}
+    step = {key: fill(value, names) for key, value in step.items() if key not in ("save", "note", "built_in", "look", "wait")}
     headers, body = {"Accept": "*/*", **{key: str(value) for key, value in step.get("headers", {}).items()}}, None
     path = step["path"]
     if "json" in step:
         body, headers["Content-Type"] = json.dumps(step["json"]).encode(), "application/json"
+    elif "files" in step:
+        body, headers["Content-Type"] = multipart(step.get("form", {}), step["files"])
     elif "form" in step:
         body = "&".join(f"{quote_plus(str(key))}={quote_plus(str(value))}" for key, value in step["form"].items()).encode()
         headers["Content-Type"] = "application/x-www-form-urlencoded"
@@ -205,12 +249,68 @@ def run(port, steps, names, part):
             raise SetupError(f"{what}: the answer {'does not contain' if step['secret'] else 'contains'} the secret: {body[:600]}")
 
 
+class Tags(html.parser.HTMLParser):
+    """Whether a browser would build the test tag out of this page, rather than show it as text."""
+    ASLEEP = {"textarea", "title", "script", "style", "template", "noscript", "iframe", "xmp", "noembed", "noframes"}
+
+    def __init__(self, mark):
+        super().__init__()
+        self.mark, self.found, self.inside = mark, False, None
+
+    def handle_starttag(self, tag, attributes):
+        if self.inside:
+            return
+        if tag in self.ASLEEP:
+            self.inside = tag
+        elif tag == "img" and self.mark in (dict(attributes).get("onerror") or ""):
+            self.found = True
+
+    def handle_startendtag(self, tag, attributes):  # A slash does not close these tags in HTML.
+        self.handle_starttag(tag, attributes)
+
+    def handle_endtag(self, tag):
+        if tag == self.inside:
+            self.inside = None
+
+
+def look(step, headers, body, names):
+    """For a proof: is the mark in the whole answer, and which saved values did the request contain?"""
+    page = any(name.lower() == "content-type" and "html" in value.lower() for name, value in headers)
+    tags = Tags(names["mark"])
+    if page:
+        tags.feed(body)
+    text = json.dumps(fill({key: step[key] for key in ("path", "headers", "json", "form", "files") if key in step}, names), ensure_ascii=False)
+    # A short number can be counted up to, so knowing it is no secret.
+    hard = {name: str(value) for name, value in names.items() if NAME.fullmatch(name) and not re.fullmatch(r"\d{1,9}", str(value))}
+    named = used({key: value for key, value in step.items() if key != "save"})
+    made = Path(names["made_file"]) if "made_file" in names else None
+    try:
+        written = made.read_text(encoding="utf-8", errors="replace")[:10_000] if made and made.is_file() else ""
+    except OSError:
+        written = ""
+    result = str(names["number"] * names["number2"]) if "number2" in names else None
+    server = {"kept": bool(names.get("kept")) and names["kept"] in body, "result": bool(result) and result in body.replace(",", ""),
+              "made": bool(made) and made.exists(), "made_mark": names["mark"] in written, "made_result": bool(result) and result in written}
+    return {**server, "mark": names["mark"] in body or bool(re.search(rf"(?<!\d){names['number']}(?!\d)", body)), "tag": tags.found,
+            "carries": sorted(name for name, value in hard.items() if name in named or (len(value) >= 8 and json.dumps(value, ensure_ascii=False)[1:-1] in text))}
+
+
 def ask(port, asked, names):
     """Send a reviewer's requests in order and print what came back. Any status is an answer."""
+    names.update(asked.get("values", {}))
+    if "outside_file" in names:
+        # A file that no feature of the app knows about. What it says is never put into a request.
+        place = Path(names["outside_file"])
+        place.parent.mkdir(parents=True, exist_ok=True)
+        for ending in ("", ".txt", ".json", ".html", ".csv", ".md", ".png", ".jpg", ".pdf", ".yml", ".log"):
+            Path(f"{place}{ending}").write_text(names["kept"] + "\n", encoding="utf-8")
     for number, step in enumerate(asked["requests"], 1):
         try:
+            time.sleep(min(5, step.get("wait", 0)))
             status, headers, body = send(port, step, names)
             answer = {"status": status, "headers": [[name, value[:300]] for name, value in headers if name.lower() in ("location", "content-type", "set-cookie")], "body": body[:1500], "length": len(body)}
+            if step.get("look"):
+                answer.update(look(step, headers, body, names))
             for name, source in step.get("save", {}).items():
                 names[name] = pick(source, status, headers, body)
                 if names[name] in (None, ""):

@@ -64,6 +64,31 @@ class ChallengeTests(unittest.TestCase):
         self.refused("judge it now", review.try_requests, 1, [{"path": "/"}])
         self.refused("no claim", review.judge, 5, "holds", "r", "low")
 
+    def test_only_the_program_outside_can_prove_a_claim(self):
+        review = self.review(1)
+        self.answer = {"refused": "exactly one request needs decides"}
+        for _ in range(9):  # A proof that was never started costs no try.
+            self.refused("exactly one", review.prove, 1, "read", "a", [])
+        self.answer = {"proven": False, "reason": "Copy 1, no mark", "answers": "{}"}
+        self.assertIn("3 tries left", review.prove(1, "read", "a", []))
+        self.answer = {"proven": True, "reason": "", "answers": "", "number": 7}
+        self.assertIn("PROVEN", review.prove(1, "read", "a", []))
+        self.refused("you proved this claim", review.judge, 1, "wrong", "r", "none", [dict(LINE)])
+        review.judge(1, "holds", "r", "low")
+        self.assertEqual(review.verdicts[1]["proof"], 7)
+        review.prove(1, "read", "a", []), review.prove(1, "read", "a", [])
+        self.refused("judge it now", review.prove, 1, "read", "a", [])
+
+    def test_a_proven_finding_comes_first_and_says_how(self):
+        proof = {"proven": True, "kind": "read", "copies": 2, "needs": {"FILE_B": "an old link"}, "notes": ["a visitor without an account sees it too"]}
+        data = {"target": {}, "findings": [finding(1), finding(2, severity="low", proof=proof, missing="a test")]}
+        combine.add_opinions(data, [None, {"verdict": "wrong", "severity": "low", "reason": "r", "tests": [], "trace": [], "model": "m"}])
+        text = combine.render(data)
+        self.assertEqual([f["id"] for f in data["findings"]], ["f2", "f1"])
+        for words in ("1 proven, 1 unproven", "**State:** proven", "shown on 2 fresh copies; a visitor", "**The attacker must also know:** FILE"):
+            self.assertIn(words, text)
+        self.assertNotIn("Still to show", text)
+
     def talk(self, replies, findings, about, answers=()):
         replies, sent, config = list(replies), io.StringIO(), llm.load_config()
         client, asked = llm.Client(self.root / "cost.jsonl", config, sleep=lambda _: None), []
@@ -84,6 +109,7 @@ class ChallengeTests(unittest.TestCase):
         self.assertEqual((len(verdicts[0]["tests"]), len(verdicts[1]["tests"])), (1, 0))
         self.assertEqual({body["model"] for body in asked}, {"moonshotai/kimi-k3.1-pro"})
         self.assertIn("${NAME}", asked[0]["messages"][0]["content"])
+        self.assertIn("onerror=alert('{mark}')", asked[0]["messages"][0]["content"])
         self.assertEqual(json.loads(sent), {"requests": [{"path": "/admin"}]})
 
     def test_without_a_copy_there_is_nothing_to_test_with(self):

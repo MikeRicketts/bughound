@@ -4,7 +4,7 @@ RUN groupadd --gid 10001 bughunter && useradd --uid 10001 --gid bughunter --no-c
 COPY --chmod=0555 docker/common/diagnostics.py /opt/bughunter/diagnostics.py
 COPY --chmod=0555 docker/agent/placeholder.py /opt/bughunter/placeholder.py
 # Only what a hunt needs. The verifier's and manager's code is left out.
-COPY --chmod=0444 hunter/cli.py hunter/hunt.py hunter/prove.py hunter/tools.py hunter/loop.py hunter/llm.py hunter/map.py hunter/coverage.py hunter/combine.py hunter/prepare.py hunter/challenge.py hunter/group.py \
+COPY --chmod=0444 hunter/cli.py hunter/hunt.py hunter/prove.py hunter/tools.py hunter/loop.py hunter/llm.py hunter/map.py hunter/coverage.py hunter/combine.py hunter/prepare.py hunter/challenge.py hunter/confirm.py hunter/group.py \
   hunter/snapshot.py hunter/report.py hunter/score.py hunter/config.json /opt/bughunter/hunter/
 COPY --chmod=0444 prompts/hunt.md prompts/setup.md prompts/challenge.md prompts/group.md /opt/bughunter/prompts/
 USER 10001:10001

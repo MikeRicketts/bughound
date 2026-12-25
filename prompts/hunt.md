@@ -21,6 +21,9 @@ There is no proof for these yet, so save them as leads. They matter just as much
 - `race`: two requests at the same moment get past a check that one alone would not, such as a one-time code, a limit or a balance. Look for a value that is read, checked and written in separate steps.
 - `cross_site`: a page on another site can use a signed-in visitor's browser to read or change their data.
 - `xss`: outside input ends up as script in another person's page. Follow saved text to every page that shows it, including admin pages, previews, lists, exports and emails. One page may clean it while another shows it raw. Search for the places that mark text as safe HTML.
+- `template_injection`: text from a user is run as a page or email template, instead of being put into one. Look for templates made from saved or sent text. Say what the template language lets the user reach, such as files, settings or code.
+- `filter_leak`: a search, a filter or a sort order works on data that its user may not see, so the results give it away bit by bit. Look for field names taken from the request, and searches that run before the list is cut down to what this user may see.
+- `open_redirect`: a link of this app sends people on to any other site, for example after sign-in. Try addresses that the check may read differently from a browser.
 - `other`: any other security problem with a clear attacker and clear harm.
 
 ## How to work

@@ -34,6 +34,11 @@ class App(BaseHTTPRequestHandler):
         raw = self.rfile.read(int(self.headers.get("Content-Length") or 0)); body = json.loads(raw) if raw else {}
         if url.path == "/health": return self.answer(200, {})
         if url.path == "/echo": return self.answer(200, {"path": self.path, "headers": self.headers.items(), "body": raw.decode()})
+        if url.path == "/read": return self.answer(200, {"text": open(query["name"][0]).read() if query["name"][0] != "none" else ""})
+        if url.path == "/run":  # On purpose: the tests need an app that really has this hole.
+            import base64
+            code = body["code"] if "code" in body else base64.b64decode(body["packed"]).decode()
+            return self.answer(200, {"text": str(eval(code))})
         if url.path == "/join": users[body["name"]] = body["password"]; return self.answer(201, {})
         if url.path == "/login":
             if users.get(body["name"]) != body["password"]: return self.answer(401, {})
@@ -149,6 +154,54 @@ class KitTests(unittest.TestCase):
         found = [json.loads(line[4:]) for line in done.stdout.splitlines() if line.startswith("MARK")]
         self.assertEqual((done.returncode, [item.get("status") for item in found]), (0, [403, None, 200, 200]), done.stderr)
         self.assertIn("error", found[1])
+
+    def test_a_proof_sees_the_mark_the_logins_and_uploads(self):
+        values = {"mark": "bh0123456789abcdef", "number": 482130}
+        requests = [{"path": "/notes", "headers": {"X-Key": "${TOKEN_B}"}, "json": {"text": "{mark}", "n": "{number}"}, "save": {"NEW": "json:id"}, "look": True},
+                    {"path": "/notes/${NEW}", "headers": {"X-Key": "${TOKEN_B}"}, "look": True}, {"path": "/notes/${NEW}", "headers": {"X-Key": "${TOKEN_A}"}, "look": True},
+                    {"path": "/echo?n={number}", "look": True}, {"path": "/echo?n=1{number}", "look": True},
+                    {"path": "/login", "json": {"name": "B", "password": "{password_b}"}, "save": {"SAME": "json:result.keys.0"}, "look": True},
+                    {"path": "/login", "method": "POST", "headers": {"X-Note": "it is ${SAME}"}, "json": {"name": "A", "password": "wrong"}, "look": True}]
+        (self.root / "requests.json").write_text(json.dumps({"mark": "MARK", "values": values, "requests": requests}))
+        done = subprocess.run([sys.executable, str(KIT / "start.py"), "--ask"], env={**self.environment(), "BUGHUNTER_REQUESTS": str(self.root / "requests.json")}, capture_output=True, text=True, timeout=30)
+        found = [json.loads(line[4:]) for line in done.stdout.splitlines() if line.startswith("MARK")]
+        self.assertEqual([item["mark"] for item in found], [False, True, False, True, False, False, False], done.stdout + done.stderr)
+        self.assertEqual([item["carries"] for item in found[1:4]], [["SID_B", "TOKEN_B"], ["SID_A", "TOKEN_A"], []])
+        self.assertEqual(found[6]["carries"], ["SAME"])
+
+    def test_a_proof_sees_what_the_server_did(self):
+        values = {"mark": "bh0123456789abcdef", "number": 482130, "number2": 731906, "kept": "5e" * 16, "outside_file": str(self.root / "o/outside"), "made_file": str(self.root / "o/made")}
+        run = {"method": "POST", "path": "/run", "look": True}
+        requests = [{"path": "/read?name=none", "look": True}, {"path": "/read?name={outside_file}.png", "look": True}, {"path": "/echo?name={outside_file}", "look": True},
+                    {**run, "json": {"code": "'{number}*{number2}'"}}, {**run, "json": {"code": "{number}*{number2}"}}, {**run, "json": {"packed": "{b64:{number}*{number2}:b64}"}},
+                    {**run, "json": {"code": "open('{made_file}', 'w').write('{mark}')"}}, {**run, "json": {"code": "open('{made_file}', 'w').write(str({number}*{number2}))"}}]
+        (self.root / "requests.json").write_text(json.dumps({"mark": "MARK", "values": values, "requests": requests}))
+        done = subprocess.run([sys.executable, str(KIT / "start.py"), "--ask"], env={**self.environment(), "BUGHUNTER_REQUESTS": str(self.root / "requests.json")}, capture_output=True, text=True, timeout=30)
+        found = [json.loads(line[4:]) for line in done.stdout.splitlines() if line.startswith("MARK")]
+        seen = [[name for name in ("kept", "result", "made", "made_mark", "made_result") if item.get(name)] for item in found]
+        self.assertEqual(seen, [[], ["kept"], [], [], ["result"], ["result"], ["made", "made_mark"], ["made", "made_result"]], done.stdout + done.stderr)
+
+    def test_only_a_live_tag_counts(self):
+        tag = "<img src=x onerror=alert('bh1')>"
+        for page, live in ((tag, True), (f"<p>{tag}</p>", True), (f"<textarea>{tag}</textarea>", False), (f"<textarea></textarea>{tag}", True), (f"<script>x = \"{tag}\"</script>", False),
+                           (f"<title/>{tag}</title>", False), (tag.replace("<", "&lt;"), False), (f"<!-- {tag} -->", False), (f'<a title="{tag}">x</a>', False), (f'<a title=""{tag}>', False)):
+            with self.subTest(page):
+                self.assertEqual(kit.look({"path": "/"}, [("Content-Type", "text/html")], page, {"mark": "bh1", "number": 1})["tag"], live)
+        self.assertFalse(kit.look({"path": "/"}, [("Content-Type", "application/json")], tag, {"mark": "bh1", "number": 1})["tag"])
+
+    def test_uploads_are_real_files(self):
+        import email
+        import io
+        import xml.etree.ElementTree
+        import zipfile
+        body, kind = kit.multipart({"token": "t"}, {"f": {"filename": "a.xlsx", "rows": [["name", "a & b"], ["<x>", 5]]}, "g": {"filename": "b.zip", "zip": {"in/a.json": "{}"}}, "h": {"filename": "c.csv", "text": "é"}})
+        parts = email.message_from_bytes(b"Content-Type: " + kind.encode() + b"\r\n\r\n" + body).get_payload()
+        self.assertEqual([part.get_filename() for part in parts], [None, "a.xlsx", "b.zip", "c.csv"])
+        with zipfile.ZipFile(io.BytesIO(parts[1].get_payload(decode=True))) as book:
+            trees = {name: xml.etree.ElementTree.fromstring(book.read(name)) for name in book.namelist()}
+        self.assertEqual([cell.text for cell in trees["xl/worksheets/sheet1.xml"].iter() if cell.tag.endswith("}t")], ["name", "a & b", "<x>", "5"])
+        self.assertEqual(zipfile.ZipFile(io.BytesIO(parts[2].get_payload(decode=True))).read("in/a.json"), b"{}")
+        self.assertEqual(parts[3].get_payload(decode=True).decode(), "é")
 
     def test_the_hunter_gets_its_own_login_and_never_the_other_one(self):
         self.serve()

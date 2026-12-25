@@ -579,11 +579,39 @@ Another model tries to show that each finding on the list is wrong. With `--app`
 requests to a throwaway copy made from an automatic setup, in a container without a network. It
 may only call a finding wrong with such a test, or with the exact line of code that stops it.
 Those go to the end of the list with the reason. Nothing is deleted, and a proven bug stays
-proven. The cap is $2 per run, and a second run goes
+proven. The cap is $3 per run, and a second run goes
 on with what is left. Findings rated low are skipped unless you add `--all`. Before the first check, a
 cheap model folds findings that one fix would solve into one; the others are kept inside it. On its first real list, 11 findings
 from one app, it agreed with all three answers already known from testing by hand, in 4 minutes for
 $0.28. It rated one other finding too high, from harm it had only read about.
+
+The reviewer must also prove what holds. It writes down who sends each request (the attacker, the
+owner, an admin or a visitor) and which answer settles it. `hunter/confirm.py` then decides without
+a model, outside the reviewer's container:
+
+- The attacker never uses a login or password of somebody else. Anything else that cannot be guessed is listed as something the attacker must know.
+- There is a fair comparison: with a login that works, a request where the app does refuse. A made-up login does not count.
+- It works on two fresh copies, each with its own random mark.
+
+It knows eight kinds: `read`, `ended` (old access still works), `write`, `markup` (a live tag on another
+user's page; no browser runs it), `redirect`, and three about the server itself: `file_read` (a secret file outside
+the app), `file_write` (a file at a place the attacker chose) and `server_runs` (the server works out a product of two
+random numbers, for commands, unsafe loading and templates). A proof shows what the app did. Whether the project wants that
+is for you to decide. Repeat all saved proofs for free, also on a newer version of the project:
+
+```bash
+python3 setup/second_opinion.py runs/snapshots/APP runs/APP-all --app APP-NEW --rerun
+```
+
+### One spreadsheet for all apps
+
+```bash
+python3 setup/overview.py
+```
+
+This writes `runs/overview.xlsx` from the saved lists, without a model or a cost. The first sheet has one
+row per app: findings by severity, how many are proven, checked or rejected, and what it cost.
+The second lists every finding and can be filtered. Keep the file private.
 
 ### Reports
 

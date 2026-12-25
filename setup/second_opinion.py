@@ -4,6 +4,7 @@
     ./setup/use-real-keys.sh
     python3 setup/second_opinion.py SNAPSHOT LIST_FOLDER [--app NAME] [--role challenge] [--all] [--group]
     ./setup/use-real-keys.sh off
+    python3 setup/second_opinion.py SNAPSHOT LIST_FOLDER --app NAME --rerun
 
 LIST_FOLDER holds all.json from "cli.py combine". With --app, the reviewer can also send requests
 to a throwaway copy of the app that setup/auto_setup.py prepared in runs/apps/NAME. Each copy runs
@@ -14,6 +15,10 @@ opinion are skipped, so running it again goes on where the cost limit stopped it
 
 Before the first check, a cheap model folds findings that one fix would solve into one. --group does
 only that.
+
+With --app, the reviewer must also prove what holds. hunter/confirm.py runs the proof here, outside the
+reviewer's container, on two fresh copies. --rerun repeats every saved proof without a model or a
+cost. The app may be a newer version of the project, to see what still works there.
 
 The list is sorted again: what the reviewer showed to be wrong goes last, with the reason. Nothing
 is deleted, and the transcripts are kept in LIST_FOLDER/opinions.
@@ -30,21 +35,60 @@ import build_app
 
 sys.path.insert(0, str(auto_setup.ROOT / "hunter"))
 import combine
+import confirm
 import group
 
 ASK_SECONDS, OUTPUT = 90, 400_000
 IMAGE = "bughunter/real-project:1.0.0"
 
 
-def answers(accounts, requests, image=IMAGE):
+def answers(accounts, requests, image=IMAGE, values=None):
     """Start a fresh copy, send the requests and return what came back."""
     mark = secrets.token_hex(12)
-    code, text = auto_setup.tail(auto_setup.check_command(image, asking=True), ASK_SECONDS, json.dumps({"accounts": accounts, "requests": {"mark": mark, "requests": requests}}).encode(),
+    code, text = auto_setup.tail(auto_setup.check_command(image, asking=True), ASK_SECONDS, json.dumps({"accounts": accounts, "requests": {"mark": mark, "requests": requests, **({"values": values} if values else {})}}).encode(),
                                  ["docker", "rm", "-f", auto_setup.CHECK], OUTPUT)
     found = [line[len(mark):] for line in text.splitlines() if line.startswith(mark)]
     if code or len(found) != len(requests):
         return {"ok": False, "text": f"The copy did not answer all requests, so this tested nothing. The end of its output:\n{text[-2000:]}"}
     return {"ok": True, "text": "\n".join(found)}
+
+
+def new_mark():
+    folder = f"/tmp/bughunter-{secrets.token_hex(6)}"  # In the copy only.
+    return {"mark": "bh" + secrets.token_hex(8), "number": 100_000 + secrets.randbelow(900_000), "number2": 100_000 + secrets.randbelow(900_000),
+            "kept": secrets.token_hex(16), "outside_file": f"{folder}/outside", "made_file": f"{folder}/made"}
+
+
+class Proofs:
+    """Runs proofs and keeps the results here, where the reviewer cannot change them."""
+
+    def __init__(self, accounts, ask=answers):
+        self.accounts, self.ask, self.done = accounts, ask, []
+
+    def run(self, proof):
+        try:
+            result = confirm.run(proof, self.accounts, lambda requests, values: self.ask(self.accounts, requests, values=values), new_mark)
+        except (confirm.ProofError, KeyError, TypeError, ValueError, AttributeError) as error:
+            return {"refused": f"{type(error).__name__}: {error}" if not isinstance(error, confirm.ProofError) else str(error)}
+        self.done.append({**{key: value for key, value in result.items() if key != "answers"}, "proof": proof})
+        return {**result, "number": len(self.done) - 1}
+
+    def saved(self, number, app):
+        return {**self.done[number], "app": app}
+
+
+def rerun(data, folder, app, accounts):
+    """Repeat every saved proof on this copy of the app."""
+    proofs, results = Proofs(accounts), []
+    for number, finding in enumerate(data["findings"], 1):
+        if (finding.get("proof") or {}).get("proven"):
+            result = proofs.run(finding["proof"]["proof"])
+            good, reason = result.get("proven", False), result.get("refused") or result["reason"]
+            results.append({"number": number, "title": finding["title"], "proven": good, "reason": reason})
+            print(f"{number}. {'STILL WORKS' if good else 'NOT SHOWN'}: {finding['title'][:100]}" + ("" if good else f"\n   {reason[:400]}"), flush=True)
+    (folder / f"rerun-{app}.json").write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
+    print(f"{sum(item['proven'] for item in results)} of {len(results)} saved proofs work on {app}")
+    return 0
 
 
 def about(app):
@@ -87,9 +131,18 @@ def main():
     parser.add_argument("--role", choices=("challenge", "challenge_other"), help="choose the model instead of using another one than the finder")
     parser.add_argument("--all", action="store_true", help="also check findings rated low")
     parser.add_argument("--group", action="store_true", help="only fold repeats, without checking anything")
+    parser.add_argument("--rerun", action="store_true", help="repeat the saved proofs on --app, without a model")
     options = parser.parse_args()
+    if options.rerun and not options.app:
+        parser.error("--rerun needs --app")
     data = json.loads((options.folder / "all.json").read_text(encoding="utf-8"))
     source = json.loads((options.snapshot / "snapshot.json").read_text(encoding="utf-8"))
+    if options.rerun:
+        app = auto_setup.ROOT / "runs/apps" / options.app
+        accounts, _ = about(app)
+        auto_setup.copy_kit(app)
+        build_app.build(app / "app.json")
+        return rerun(data, options.folder, options.app, accounts)
     if data["target"].get("commit") != source.get("commit"):
         print("The list and the snapshot are not the same version.", file=sys.stderr)
         return 1
@@ -118,15 +171,21 @@ def main():
     auto_setup.agent("sh", "-c", 'cat > "$1/claims.json"', "_", place, input=json.dumps({"findings": [data["findings"][n] for n in chosen], "about": known, "role": options.role}).encode(), check=True)
     helper = subprocess.Popen(["docker", "exec", "-i", auto_setup.AGENT, "python3", auto_setup.CLI, "challenge", f"{place}/snapshot", f"{place}/run", f"{place}/claims.json"],
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
-    result = None
+    result, proofs = None, Proofs(accounts)
     try:
         while line := helper.stdout.readline(10_000_000):
             message = json.loads(line)
             if "summary" in message:
                 result = message
                 break
-            answer = answers(accounts, message["requests"]) if accounts else {"ok": False, "text": "There is no running copy."}
-            print(f"Tested {len(message['requests'])} requests{'' if answer['ok'] else ', without an answer'}", flush=True)
+            if not accounts:
+                answer = {"ok": False, "text": "There is no running copy.", "refused": "There is no running copy."}
+            elif "prove" in message:
+                answer = proofs.run(message["prove"])
+                print("Proof: " + ("not well formed" if "refused" in answer else "PROVEN" if answer["proven"] else "not proven"), flush=True)
+            else:
+                answer = answers(accounts, message["requests"])
+                print(f"Tested {len(message['requests'])} requests{'' if answer['ok'] else ', without an answer'}", flush=True)
             helper.stdin.write(json.dumps(answer) + "\n")
             helper.stdin.flush()
     finally:
@@ -141,10 +200,15 @@ def main():
         print("The second opinion stopped early. The list was not changed.", file=sys.stderr)
         return 1
     verdicts = dict(zip(chosen, result["verdicts"], strict=True))
+    for n, verdict in verdicts.items():
+        number = (verdict or {}).pop("proof", None)
+        if number is not None and proofs.done[number]["proven"]:
+            data["findings"][n]["proof"] = proofs.saved(number, options.app)
     combine.add_opinions(data, [verdicts.get(n) for n in range(len(data["findings"]))])
     combine.save(data, options.folder)
     summary, given = result["summary"], [verdict for verdict in result["verdicts"] if verdict]
     counts = ", ".join(f"{sum(v['verdict'] == kind for v in given)} {kind}" for kind in ("holds", "wrong", "unsure"))
+    counts += f", {sum(bool(f.get('proof')) for f in data['findings'])} proven in the list"
     print(f"{len(given)} of {len(chosen)} checked: {counts}. {summary['turns']} turns, {summary['seconds'] / 60:.0f} minutes, ${summary['usd']:.2f}")
     return 0 if len(given) == len(chosen) else 3
 

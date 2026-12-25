@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 import sys
 
+import confirm
 import loop
 from llm import LLMError
 from prove import check_trace
@@ -20,6 +21,7 @@ VERDICTS = ("holds", "wrong", "unsure")
 SEVERITIES = ("critical", "high", "medium", "low", "none")
 GROUP = 4  # Findings per conversation: enough to share the reading, few enough to keep apart.
 TESTS_PER_FINDING, MAX_REQUESTS, MAX_BYTES = 4, 15, 30_000
+PROOFS_PER_FINDING = 4
 SHOWN = ("title", "type", "entry_point", "attacker_needs", "impact", "summary", "trace", "reproduce", "missing", "severity")
 LIVE = """You can test. `try_requests` starts a fresh copy of the app, creates the practice accounts, sends your requests in order and shows the answers. Nothing is kept between calls. Test a claim whenever a few requests can settle it, and include a request that should work, so that a refusal means something. The copy is set up like this:
 
@@ -31,14 +33,35 @@ Unlike the first reviewer, you may use every saved login: {names}. Write them as
 {{"method": "POST", "path": "/api/login", "json": {{"username": "x", "password": "Practice-pass-A1"}}, "save": {{"SECOND_LOGIN": "json:token"}}}}
 ```
 
-`save` takes `json:a.b.0`, `cookie:NAME`, `cookies`, `header:NAME` or `match:PATTERN`. Paths are sent exactly as written."""
+`save` takes `json:a.b.0`, `cookie:NAME`, `cookies`, `header:NAME` or `match:PATTERN`. Paths are sent exactly as written. To upload, use `files` next to `form`: `{{"file": {{"filename": "a.csv", "text": "..."}}}}`. Instead of `text`, `rows` (a list of lists) makes an Excel file and `zip` (names and texts) a zip file. `"wait": 3` waits that many seconds first, for work that the app does in the background.
+
+{proof}"""
+PROOF = """A claim that holds must also be proven, when the copy can show it. Once your tests show how it works, send the whole story with `prove`. Plain code runs it on two fresh copies and decides. Every request also has `as`: `a`, `b`, `admin`, `visitor`, or a letter from `c` to `h` for somebody who signs up in your list. Somebody who signs in is the same letter from their first page on, not `visitor`. The attacker must never use a login or a password of somebody else. A control needs a login that works; one with a made-up login or none only shows that the page needs a sign-in.
+
+Write `{mark}` where a random text belongs, or `{number}` for a random number of six digits. Both are new for each copy. `"expect": "shows"` means that this value is in the answer, `"hides"` that it is not, and `"refused"` that the app answers 401, 403, 404 or a redirect. Mark the one request that settles it with `"decides": true`, and the comparison with `"control": true`. Kinds:
+
+- `read`: somebody else saves the mark in private data. Control: the attacker asks for it where the app protects it, and does not get it. Deciding: the attacker gets it.
+- `ended`: the attacker first has access. Somebody else ends it (`"ends": true`), and then the mark is saved. Control: `a` or `b`, who has no part in this, asks for the same thing with their prepared login and does not get the mark. So let a new letter be the attacker. Deciding: the old access still shows it.
+- `write`: somebody else opens a page (`"expect": "hides"`). The attacker sends the mark. Deciding: the same page now shows it to the same person. Control: a request where the app refuses this attacker.
+- `markup`: the attacker saves `<img src=x onerror=alert('{mark}')>`. Deciding: somebody else opens the page.
+- `redirect`: the deciding link tries to lead to evil.example. Control: the plain address https://evil.example in the same place, which the app keeps on its own site.
+
+Three kinds show what the server itself does. Control for all three, before the attack: the attacker uses the same feature with harmless input, and it works (`"expect": "hides"`). The deciding request has `"expect": "shows"`.
+
+- `file_read`: `{outside_file}` is the full path of a file outside the app. It also exists with common endings such as `.txt`, `.json`, `.html` and `.png`. Deciding: the attacker's answer contains what it says. You are not told what that is.
+- `file_write`: the attacker sends `{mark}` as contents and `{made_file}` as the place. Deciding: any request after which that file holds the mark.
+- `server_runs`: the attacker sends `{number}*{number2}` as code, or `{% widthratio {number} 1 {number2} %}` as a Django template. Deciding: any request after which the result is in the answer, or in `{made_file}` if the code writes it there. For example the command `expr {number} '*' {number2} > {made_file}`. Send nothing that does more.
+
+`{b64:TEXT:b64}` becomes TEXT in base64, after the values are put in. Paths in `/tmp` start with a slash already: write `../../../..{outside_file}`.
+
+If the attacker must know something that cannot be guessed, such as a file name, name it in `needs` with how they get it. It cannot be a login. Some claims cannot be proven here, for example without an outside service. Then judge them without a proof and say why."""
 READING = "You cannot run the app here. Judge from the code, and answer `unsure` when only a running copy can decide."
 
 
 class Review:
     def __init__(self, files, findings, live=None):
         self.files, self.findings, self.live = files, findings, live
-        self.verdicts, self.tests = {}, {}
+        self.verdicts, self.tests, self.proofs, self.tried = {}, {}, {}, {}
 
     def _number(self, claim):
         if not 1 <= claim <= len(self.findings):
@@ -51,11 +74,28 @@ class Review:
             raise ToolError(f"claim {claim} has had its {TESTS_PER_FINDING} tests; judge it now")
         if not 1 <= len(requests) <= MAX_REQUESTS or not all(isinstance(step, dict) for step in requests) or len(json.dumps(requests)) > MAX_BYTES:
             raise ToolError(f"send 1 to {MAX_REQUESTS} requests, each an object")
-        answer = self.live(requests)
+        answer = self.live({"requests": requests})
         # A copy that did not start, or refused the list, has tested nothing.
         if answer["ok"]:
             self.tests.setdefault(claim, []).append({"requests": requests, "answers": answer["text"]})
         return answer["text"]
+
+    def prove(self, claim, kind, attacker, steps, needs=None):
+        self._number(claim)
+        if self.tried.get(claim, 0) >= PROOFS_PER_FINDING:
+            raise ToolError(f"claim {claim} has had its {PROOFS_PER_FINDING} proofs; judge it now")
+        proof = {"kind": kind, "attacker": attacker, "steps": steps, "needs": needs or {}}
+        if len(json.dumps(proof)) > MAX_BYTES:
+            raise ToolError("the proof is too long")
+        answer = self.live({"prove": proof})
+        if answer.get("refused"):  # Nothing was started, so it does not count as a try.
+            raise ToolError(answer["refused"])
+        self.tried[claim] = self.tried.get(claim, 0) + 1
+        if answer["proven"]:
+            self.proofs[claim] = answer["number"]
+            return "PROVEN on two fresh copies. Judge the claim now."
+        left = PROOFS_PER_FINDING - self.tried[claim]
+        return f"NOT PROVEN. {answer['reason']}\n{left} tries left for this claim.\n\nThe answers:\n{answer['answers'][-12_000:]}"
 
     def judge(self, claim, verdict, reason, severity, trace=None, known_as=""):
         self._number(claim)
@@ -70,7 +110,9 @@ class Review:
             check_trace(self.files, trace)
         if verdict == "wrong" and not trace and not self.tests.get(claim):
             raise ToolError("wrong needs a test with try_requests, or the exact line that stops it in trace. Otherwise the answer is unsure")
-        self.verdicts[claim] = {"verdict": verdict, "reason": reason[:3000], "severity": severity, "trace": trace or [], "tests": self.tests.get(claim, []), "known_as": known_as}
+        if verdict == "wrong" and claim in self.proofs:
+            raise ToolError("you proved this claim. If the project says that it is intended, answer unsure and give the place where it says so")
+        self.verdicts[claim] = {"verdict": verdict, "reason": reason[:3000], "severity": severity, "trace": trace or [], "tests": self.tests.get(claim, []), "known_as": known_as, "proof": self.proofs.get(claim)}
         left = self.missing()
         return "Saved. " + (left or "All claims are judged. Finish now.")
 
@@ -90,13 +132,17 @@ class Review:
         if self.live:
             found.append(Tool("try_requests", "Send requests to a fresh copy of the app and see the answers.", self.try_requests,
                               {"claim": claim, "requests": {"type": "array", "items": {"type": "object"}}}, ("claim", "requests")))
+            found.append(Tool("prove", "Prove a claim on two fresh copies. Plain code decides.", self.prove,
+                              {"claim": claim, "kind": {"type": "string", "enum": list(confirm.KINDS)}, "attacker": {"type": "string", "description": "a, b, visitor, or the letter of somebody who signs up"},
+                               "steps": {"type": "array", "items": {"type": "object"}, "description": "All requests in order"},
+                               "needs": {"type": "object", "description": "NAME of a value the attacker must know, and how they get it"}}, ("claim", "kind", "attacker", "steps")))
         return found
 
 
 def outside(send=sys.stdout, answers=sys.stdin):
     """setup/second_opinion.py, outside this container, runs the requests. One JSON line each way."""
-    def live(requests):
-        print(json.dumps({"requests": requests}), file=send, flush=True)
+    def live(message):
+        print(json.dumps(message), file=send, flush=True)
         reply = answers.readline()
         if not reply:
             raise LLMError("the program outside this container stopped answering")
@@ -110,7 +156,7 @@ def shown(finding):
 
 
 def opening(findings, about=None):
-    testing = LIVE.format(notes=about["notes"], names=", ".join(about["names"])) if about else READING
+    testing = LIVE.format(notes=about["notes"], names=", ".join(about["names"]), proof=PROOF) if about else READING
     claims = "\n\n".join(f"## Claim {number}\n\n{json.dumps(shown(f), indent=1)}" for number, f in enumerate(findings, 1))
     return [{"role": "system", "content": PROMPT.read_text(encoding="utf-8").replace("{testing}", testing)},
             {"role": "user", "content": loop.UNTRUSTED + claims}]
@@ -134,7 +180,7 @@ def run(client, snapshot, folder, findings, about=None, role=None, live=None):
         name = role or role_for(group, client.config)
         review = Review(files, group, live if about else None)
         summary = loop.run(client, name, opening(group, about), [*files.tools(), *review.tools()], Path(folder) / f"group-{start // GROUP + 1}",
-                           max_turns=15 + 12 * len(group), missing=review.missing)
+                           max_turns=15 + 16 * len(group), missing=review.missing)
         summaries.append(summary)
         verdicts += [{**review.verdicts[n], "model": client.config["roles"][name]["model"]} if n in review.verdicts else None for n in range(1, len(group) + 1)]
         if summary["stopped"] == "cost limit":

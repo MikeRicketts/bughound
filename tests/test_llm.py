@@ -134,7 +134,9 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(len(self.server.seen), 1)
 
     def test_both_challenge_models_share_one_cap(self):
-        self.client().ledger.reserve("challenge", 1.99, 2.00, 150)
+        role = self.config["roles"]["challenge"]
+        self.assertEqual(role["cap_usd"], self.config["roles"]["challenge_other"]["cap_usd"])
+        self.client().ledger.reserve("challenge", role["cap_usd"] - 0.01, role["cap_usd"], role["max_requests"])
         with self.assertRaises(llm.BudgetError):
             self.ask("challenge_other")
 

@@ -13,6 +13,7 @@ import re
 import urllib.error
 import urllib.request
 
+import confirm
 import report
 
 LEVELS = {"critical": 0, "high": 1, "medium": 2, "low": 3, "none": 5}
@@ -136,13 +137,18 @@ def maybe_known(finding):
     return items if not opinion or "known_as" not in opinion else [item for item in items if item["id"] == opinion["known_as"]]
 
 
+def proven(finding):
+    """By the verifier in a hunt, or by hunter/confirm.py during the second opinion."""
+    return finding["state"] == "REPRODUCED" or bool((finding.get("proof") or {}).get("proven"))
+
+
 def doubted(finding):
     """The second opinion says it is wrong. A proof on a running copy outweighs that."""
-    return finding["state"] != "REPRODUCED" and (finding.get("challenge") or {}).get("verdict") == "wrong"
+    return not proven(finding) and (finding.get("challenge") or {}).get("verdict") == "wrong"
 
 
 def rank(finding):
-    return (finding["state"] != "REPRODUCED", doubted(finding), LEVELS.get(severity(finding), 4), OPINION.get((finding.get("challenge") or {}).get("verdict"), 1), SURE.get(finding.get("confidence"), 3), -len(finding["hunts"]), finding["title"])
+    return (not proven(finding), doubted(finding), LEVELS.get(severity(finding), 4), OPINION.get((finding.get("challenge") or {}).get("verdict"), 1), SURE.get(finding.get("confidence"), 3), -len(finding["hunts"]), finding["title"])
 
 
 def combine(runs):
@@ -169,9 +175,9 @@ def combine(runs):
 
 def render(data):
     text, found, known = report.text, data["findings"], data.get("checked")
-    proven = sum(f["state"] == "REPRODUCED" for f in found)
+    shown = sum(map(proven, found))
     lines = ["# Everything found in this project", "", "Private. Only bugs marked **proven** were shown on a running copy. The rest come from reading the code and can be wrong.", "",
-             *report._source(data), f"- **Found:** {proven} proven, {len(found) - proven} unproven"]
+             *report._source(data), f"- **Found:** {shown} proven, {len(found) - shown} unproven"]
     if known:
         lines.append(f"- **Checked against:** {known['items']} public issues, pull requests and advisories" + ("" if known["complete"] else ". Older ones were not checked"))
         if known.get("newer") is not None:
@@ -186,13 +192,17 @@ def render(data):
         if doubted(finding) and not doubted(found[number - 2] if number > 1 else {"state": "LEAD"}):
             lines += ["", "# Probably wrong", "", "A second reviewer showed a step that fails. Check the reason before you drop one."]
         lines += ["", f"## {number}. {text(finding['title'])}", "",
-                  f"- **State:** {'proven' if finding['state'] == 'REPRODUCED' else 'unproven'}; severity {text(severity(finding) or 'not given')}, confidence {text(finding.get('confidence') or 'not given')}",
+                  f"- **State:** {'proven' if proven(finding) else 'unproven'}; severity {text(severity(finding) or 'not given')}, confidence {text(finding.get('confidence') or 'not given')}",
                   f"- **Type:** {text(finding['type'])}", f"- **Where:** {text(finding['entry_point'])}", f"- **An attacker needs:** {text(finding['attacker_needs'])}",
                   f"- **Harm:** {text(finding['impact'])}", f"- **Seen by:** {', '.join(map(text, finding['hunts']))}"]
         if finding.get("challenge"):
             opinion = finding["challenge"]
             lines.append(f"- **Second opinion:** {text(opinion['verdict'])}, {'tested on a running copy' if opinion['tests'] else 'from reading only'}, by {text(opinion['model'])}. {text(opinion['reason'])}")
-        if finding.get("missing"):
+        if finding.get("proof"):
+            proof = finding["proof"]
+            lines.append(f"- **Proof:** {confirm.KINDS[proof['kind']]}, shown on {proof['copies']} fresh copies" + "".join(f"; {text(note)}" for note in proof["notes"]))
+            lines += [f"- **The attacker must also know:** {text(name)}: {text(how)}" for name, how in proof["needs"].items()]
+        elif finding.get("missing"):
             lines.append(f"- **Still to show:** {text(finding['missing'])}")
         lines += [f"- **Similar, probably the same bug:** {text(title)}" for title in finding["also"]]
         lines += [f"- **May be known:** {item['kind']} {text(item['id'])} ({text(item['state'])}, {text(item['date'])}): {text(item['title'])}. Shares {', '.join(map(text, item['shared']))}" for item in maybe_known(finding)]
