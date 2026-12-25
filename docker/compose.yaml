@@ -225,6 +225,20 @@ services:
       dockerfile: docker/cases/idor/fixed/Dockerfile
     image: bughunter/idor-a-fixed:1.0.0
 
+  notes-a-vulnerable-app:
+    profiles: [proof-cases]
+    build:
+      context: ..
+      dockerfile: docker/cases/notes/vulnerable/Dockerfile
+    image: bughunter/notes-a-vulnerable:1.0.0
+
+  notes-a-fixed-app:
+    profiles: [proof-cases]
+    build:
+      context: ..
+      dockerfile: docker/cases/notes/fixed/Dockerfile
+    image: bughunter/notes-a-fixed:1.0.0
+
   sql-a-vulnerable-app:
     profiles: [proof-cases]
     build:

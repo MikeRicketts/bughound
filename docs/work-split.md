@@ -56,7 +56,8 @@ models. SQL injection moved up, because one of the five known bugs is that type.
 ## Waiting for the other agent
 
 1. **Check Claude Code's proof work.** Read the commits "Judge silence from the app's
-   responses" and "Add the first hunter", with a model that did not write them. Can a bug
+   responses", "Add the first hunter" and "Prove bugs that take several requests or change
+   another user's data", with a model that did not write them. Can a bug
    that is not real be marked `REPRODUCED`? Can a real one end up as a `LEAD` for the
    wrong reason? Report file and line numbers. Start a new chat and keep it short.
 
@@ -79,7 +80,12 @@ made a real bug end up as a `LEAD`.
 - [ ] Logins on real apps. `auth_proof.py` accepts only the practice app's shape: three
       steps, fixed plain-text replies and a form field called `object_id`. Design this
       against a real app that needs it.
-- [ ] Short IDs in sequences, and file uploads.
+- [x] Short IDs in sequences. A payload under 8 bytes is not searched for in the other
+      requests; every request must still match the frozen list exactly.
+- [x] A secret that comes back in a later request than the payload's.
+- [x] Changes to another user's data (`data_change`).
+- [ ] File uploads, and using a value from one reply in a later request. New records get the
+      same number in every fresh app, so a fixed number often works instead.
 
 One rule until logins work: an access-check case without an `auth` block lets the agent
 choose the `Authorization` and `Cookie` headers. It could use an administrator account,
@@ -159,4 +165,8 @@ Each finding has the Section 3.4 fields, plus:
 - [x] Docker access for `mr`: kept, with new rules (operator decision, 2026-12-24).
 - [ ] Build the last known-bug app (code execution). Its name stays out of this repo.
 - [ ] Run and score the five known bugs (4 of 5 done, all proved).
+- [x] Several requests per proof, data changes, and hunts of one area (2026-12-24).
+- [x] Try the one-area hunter with a real model on an app whose bugs are known: 1 of 2 proved.
+- [x] Add a second pass that asks whether the attacker can meet an access rule's conditions.
+- [x] Try the second pass with a real model, then hunt the newer version of the same app (`real-f`).
 - [ ] After the gate only: model downloads for the local models; see `setup/README.md`.

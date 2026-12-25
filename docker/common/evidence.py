@@ -60,7 +60,8 @@ def validate_config(config):
         ):
             raise ValueError("BAD_CONFIG")
         forbidden = config["forbidden"]
-        if not isinstance(forbidden, list) or not 1 <= len(forbidden) <= 2:
+        least = 1 if config["executor"] == "python-auth-sequence-v1" else 0  # Short payloads are not searched for.
+        if not isinstance(forbidden, list) or not least <= len(forbidden) <= 2:
             raise ValueError("BAD_CONFIG")
         ids = set()
         total = 0

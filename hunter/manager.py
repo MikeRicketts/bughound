@@ -41,6 +41,7 @@ WITNESS_ACK = None
 CANARY_ACK = None
 ROUND_AUTH_HASH = None
 ROUND_VALUES = ()  # Planted this round; never returned in an app log.
+DATA_BEFORE = None  # What the victim's records looked like before any request.
 MAX_LOG_BYTES = 256 * 1024
 MAX_FACTS_BYTES = 1024 * 1024
 
@@ -61,7 +62,8 @@ select_images_and_names()
 
 
 def clear_execution_state():
-    global PROOF_NONCE, FINAL_PENDING, FINAL_SNAPSHOT, FINALIZATION_ERROR, WITNESS_ACK, CANARY_ACK, ROUND_AUTH_HASH, ROUND_VALUES
+    global PROOF_NONCE, FINAL_PENDING, FINAL_SNAPSHOT, FINALIZATION_ERROR, WITNESS_ACK, CANARY_ACK, ROUND_AUTH_HASH, ROUND_VALUES, DATA_BEFORE
+    DATA_BEFORE = None
     PROOF_NONCE = None
     ROUND_AUTH_HASH = None
     ROUND_VALUES = ()
@@ -327,7 +329,7 @@ class Docker:
             raise ValueError("BAD_CREDENTIALS")
         ROUND_VALUES = (secret, *(person["password"] for person in (credentials or {}).values()))
         input_data = json.dumps(input_value, separators=(",", ":")).encode("utf-8")
-        self.exec_with_input(NAMES["app"], ["python3", program], input_data)
+        self.exec_with_input(NAMES["app"], program_command(program), input_data)
 
     def control(self, role, action, config=None):
         if action not in {"arm", "seal"} or (action == "arm") != (config is not None):
@@ -356,7 +358,7 @@ class Docker:
         raise ValueError("CONTROL_FAILED")
 
     def start(self, secret=None, credentials=None):
-        global ROUND_AUTH_HASH
+        global ROUND_AUTH_HASH, DATA_BEFORE
         clear_execution_state()
         started = int(time.time())
         try:
@@ -370,6 +372,8 @@ class Docker:
                     ROUND_AUTH_HASH = hashlib.sha256(canonical(credentials["attacker"])).hexdigest()
                 for role in ("canary", "witness", "probe"):
                     self.create(role, started)
+                if CASE["bug_type"] == "data_change":
+                    DATA_BEFORE = data_state()
             else:
                 for role in ("app", "canary", "witness", "probe"):
                     if not self.start_existing(NAMES[role]):
@@ -572,6 +576,34 @@ def read_evidence(role):
         return details
 
 
+def program_command(program):
+    """Seed and check programs are Python. An app image with only Node can bring them as .mjs."""
+    return ["node" if program.endswith(".mjs") else "python3", program]
+
+
+def data_state():
+    """A hash of the victim's records, worked out by the operator's fixed program."""
+    program = CASE.get("check_program")
+    if not program:
+        raise ValueError("DATA_CHECK_FAILED")
+    checked = json.loads(docker.exec_with_input(NAMES["app"], program_command(program), b"{}", failure="DATA_CHECK_FAILED"))
+    if not isinstance(checked, dict) or set(checked) != {"state"} or not isinstance(checked["state"], str) \
+            or re.fullmatch(r"[a-f0-9]{64}", checked["state"]) is None:
+        raise ValueError("DATA_CHECK_FAILED")
+    return checked["state"]
+
+
+def data_facts(app):
+    if CASE["bug_type"] != "data_change":
+        return {}
+    if app is None or not app["State"]["Running"] or DATA_BEFORE is None:
+        return {"data_changed": None, "data_check_error": True}
+    try:
+        return {"data_changed": data_state() != DATA_BEFORE, "data_check_error": False}
+    except (DockerError, ValueError):
+        return {"data_changed": None, "data_check_error": True}
+
+
 def proof_file_facts(app):
     result = {"proof_file_exists": False, "proof_file_error": False, "proof_file_nonce": None}
     if CASE["bug_type"] != "command_injection":
@@ -583,7 +615,7 @@ def proof_file_facts(app):
         return result
     try:
         request = json.dumps({"nonce": PROOF_NONCE}, separators=(",", ":")).encode("utf-8")
-        raw_result = docker.exec_with_input(NAMES["app"], ["python3", program], request)
+        raw_result = docker.exec_with_input(NAMES["app"], program_command(program), request)
         checked = json.loads(raw_result)
         if set(checked) != {"exists"} or type(checked["exists"]) is not bool:
             raise ValueError("PROOF_CHECK_FAILED")
@@ -631,10 +663,10 @@ def facts():
     app = states["app"]
     app_running = bool(app and app["State"]["Running"])
     if not FINAL_PENDING:
-        proof_file = proof_file_facts(app)
+        proof_file = {**proof_file_facts(app), **data_facts(app)}
         return snapshot_facts(states, app_running, False, None, proof_file)
 
-    proof_file = proof_file_facts(app)
+    proof_file = {**proof_file_facts(app), **data_facts(app)}
     app_stopped = bool(app and not app["State"]["Running"])
     if app_running:
         try:

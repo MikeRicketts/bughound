@@ -76,6 +76,8 @@ class BuildAppTest(unittest.TestCase):
         self.assertIn("USER 10001:10001", text)
         self.assertNotIn("RUN", text)
         self.assertNotIn("PATH=", text)  # The image keeps its own.
+        self.assertIn('CMD ["python3", "-I"', text)
+        self.assertIn('CMD ["node", "-e"', b.dockerfile(self.config(install="image", base=pinned, start=["node", "x.mjs"]), pinned))
         for bad in ({"install": "image"}, {"install": "image", "base": "example/server:latest"},
                     {"install": "image", "base": pinned + "\nRUN x"}, {"install": "image", "base": pinned, "build": [["make"]]},
                     {"install": "pip", "base": pinned}):
@@ -221,6 +223,16 @@ class BuildAppTest(unittest.TestCase):
     def test_full_build_includes_every_practice_app(self):
         for script in ("build.sh", "repeat.sh"):
             self.assertIn("--profile proof-cases build", (ROOT / "setup" / script).read_text())
+
+    def test_every_practice_app_has_the_programs_its_case_names(self):
+        cases = json.loads((ROOT / "docker/manager/cases.json").read_text())["cases"]
+        for name, case in cases.items():
+            if not case["source"] or case["source"].startswith("real/"):
+                continue
+            for key in ("seed_program", "check_program"):
+                if case.get(key):
+                    with self.subTest(case=name, key=key):
+                        self.assertTrue((ROOT / "docker/cases" / case["source"]).parent.joinpath(Path(case[key]).name).is_file())
 
 
 if __name__ == "__main__":

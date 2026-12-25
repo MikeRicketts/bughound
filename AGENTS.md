@@ -66,12 +66,13 @@ current operator instructions take precedence and stages require approval.
 Read `docs/work-split.md` before starting. It says which work belongs to Claude Code,
 which belongs to the other agent, and what each is waiting for.
 ## Not built and next step
-The snapshot, route listing, model client, file tools, conversation loop, reports and
-scoring exist and are unit tested; no real model has been called yet. The app builder
-works on three apps. A first version of the hunter exists but has only run with a
-scripted model. Escalation, the challenge step and the
-deserialization pair do not exist, and no model has found a bug yet. The next steps for
-each agent are in `docs/work-split.md`; each still needs operator approval.
+The whole path works: snapshot, route listing, app builder, hunter, proofs, reports and
+scoring. With a real model it proved 4 of 5 known bugs with no false `REPRODUCED`, and found
+no reportable bug yet in the first app without a known one. Proofs with several requests, data
+changes and one-area hunts are new and have only run with a scripted model or by hand.
+Escalation, the challenge step and the deserialization pair do not exist. The next steps
+are in `docs/work-split.md`; each still needs operator approval.
+
 ## Commands
 Run from `/home/mr/bughunter`. Lifecycle commands use the reviewed restricted
 root helper; agents do not invoke sudo or change system settings.

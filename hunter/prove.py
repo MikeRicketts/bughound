@@ -9,11 +9,17 @@ import json
 import os
 from pathlib import Path
 import re
+from urllib.parse import unquote
 
 from tools import Tool, ToolError
 
-BUG_TYPES = ("idor", "path_traversal", "ssrf", "sql_injection", "command_injection", "deserialization")
+BUG_TYPES = ("idor", "path_traversal", "ssrf", "sql_injection", "command_injection", "deserialization", "data_change")
+EFFECTS = {"ssrf": ("The server did request the test address.", "The server did not request the test address."),
+           "command_injection": ("The app did create the file.", "The app did not create the file."),
+           "data_change": ("The victim's data changed.", "The victim's data did not change.")}
+MAX_STEPS = 8
 MARK, PATH_MARK, NUMBER_MARK = MARKS = ("{payload}", "{payload_path}", "{payload_number}")
+MAX_DRAFTS = 40  # The verifier enforces this. Here it only says when no tests are left.
 MAX_FINALS = 12
 SCRIPT = '''import http.client, json, os
 from urllib.parse import quote, quote_plus
@@ -32,15 +38,55 @@ target = "/".join(quote(payload, safe=safe[part]) if part in safe else part for 
 if spec["query"]:
     target += "?" + pairs(spec["query"])
 body = None
-if spec["kind"] == "form":
+if spec["body_kind"] == "form":
     body = pairs(spec["body"]).encode()
-elif spec["kind"] == "json":
+elif spec["body_kind"] == "json":
     body = json.dumps(fill(spec["body"]), sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
 connection = http.client.HTTPConnection("app", 8080, timeout=20)
 connection.request(spec["method"], target, body=body, headers={{h["name"]: h["value"] for h in spec["headers"]}})
 response = connection.getresponse()
 print("status", response.status)
 print(response.read(60000).decode("utf-8", "replace"))
+'''
+
+# Several requests in order. It prints any planted-looking value that falls outside the part it shows.
+SEQUENCE_SCRIPT = '''import http.client, json, os, re
+from urllib.parse import quote, quote_plus
+payload = os.environ["BUGHUNTER_PAYLOAD"]
+steps = json.loads({steps!r})
+main = {main}
+def pairs(entries):
+    return "&".join(quote_plus(e["name"]) + "=" + quote_plus(e.get("value", payload)) for e in entries)
+def fill(value):
+    if isinstance(value, dict):
+        if set(value) == {{"$payload"}}:
+            return int(payload) if value["$payload"] == "number" else payload
+        return {{k: fill(v) for k, v in value.items()}}
+    return [fill(v) for v in value] if isinstance(value, list) else value
+for number, step in enumerate(steps):
+    target = "/".join(quote(payload, safe="") if part == "{{payload}}" else part for part in step["route"].split("/"))
+    if step["query"]:
+        target += "?" + pairs(step["query"])
+    body = None
+    if step["body_kind"] == "form":
+        body = pairs(step["body"]).encode()
+    elif step["body_kind"] == "json":
+        body = json.dumps(fill(step["body"]), sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+    connection = http.client.HTTPConnection("app", 8080, timeout=20)
+    connection.request(step["method"], target, body=body, headers={{h["name"]: h["value"] for h in step["headers"]}})
+    closed = connection.sock.dup()
+    response = connection.getresponse()
+    text = response.read().decode("utf-8", "replace")
+    try:
+        closed.recv(1)  # Wait until the server is done with this request before sending the next.
+    except OSError:
+        pass
+    closed.close()
+    limit = 1000 if number < main else 48000 // (len(steps) - main)
+    print("request", number + 1, "status", response.status)
+    print(text[:limit])
+    for value in re.findall("[0-9a-f]{{64}}", text[limit:])[:10] if number >= main else []:
+        print("further down:", value)
 '''
 
 
@@ -68,8 +114,30 @@ def _json_body(value):
     return [_json_body(item) for item in value] if isinstance(value, list) else value
 
 
-def build(method, route, payload, query=None, form=None, json_body=None, headers=None, status=200):
-    """Turn a described request into the script and manifest the verifier freezes."""
+def _plain_step(value, headers):
+    """One request before or after the main one. It never holds the payload."""
+    allowed = {"method", "route", "query", "form", "json_body", "headers", "status"}
+    if not isinstance(value, dict) or not {"method", "route"} <= set(value) <= allowed:
+        raise ToolError("each request in before and after needs method and route, and may have query, form, json_body, headers and status")
+    if any(mark in json.dumps(value) for mark in MARKS):
+        raise ToolError(f"{MARK} belongs in the main request, not in before or after")
+    if value.get("form") is not None and value.get("json_body") is not None:
+        raise ToolError("use form or json_body, not both")
+    for name in ("query", "form", "headers"):
+        if not isinstance(value.get(name) or {}, dict):
+            raise ToolError(f"{name} must be an object of names and text values")
+    kind = "form" if value.get("form") is not None else "json" if value.get("json_body") is not None else "query"
+    given = value["headers"] if value.get("headers") is not None else headers or {}
+    listed = [{"name": name, "value": text} for name, text in given.items() if name.lower() != "content-type"]
+    if kind != "query":
+        listed.append({"name": "Content-Type", "value": "application/x-www-form-urlencoded" if kind == "form" else "application/json"})
+    body = _entries(value["form"], "form") if kind == "form" else value["json_body"] if kind == "json" else ""
+    return {"method": str(value["method"]).upper(), "route": value["route"], "query": _entries(value.get("query") or {}, "query"),
+            "headers": listed, "body": body, "response_status": value.get("status", 200)}, kind
+
+
+def build(method, route, payload, query=None, form=None, json_body=None, headers=None, status=200, before=None, after=None):
+    """Turn the described requests into the script and manifest the verifier freezes."""
     if form is not None and json_body is not None:
         raise ToolError("use form or json_body, not both")
     text = json.dumps([route, query, form, json_body])
@@ -78,19 +146,50 @@ def build(method, route, payload, query=None, form=None, json_body=None, headers
         raise ToolError(f"put {MARK} in exactly one place; it appears {marks} times")
     if PATH_MARK in text and PATH_MARK not in route or NUMBER_MARK in text and NUMBER_MARK not in json.dumps(json_body):
         raise ToolError(f"{PATH_MARK} only works in the route, and {NUMBER_MARK} only in json_body")
+    given = headers
     headers = [{"name": name, "value": value} for name, value in (headers or {}).items()
                if name.lower() != "content-type"]
-    kind = "form" if form is not None else "json" if json_body is not None else "path" if MARK in route or PATH_MARK in route else "query"
-    if kind in ("form", "json"):
-        if any(mark in route + json.dumps(query or {}) for mark in MARKS):
-            raise ToolError(f"with a body, {MARK} must be in the body")
-        headers.append({"name": "Content-Type", "value": "application/x-www-form-urlencoded" if kind == "form" else "application/json"})
-    body = _entries(form, "form") if kind == "form" else _json_body(json_body) if kind == "json" else ""
+    body_kind = "form" if form is not None else "json" if json_body is not None else "query"
+    kind = "path" if MARK in route or PATH_MARK in route else body_kind
+    if body_kind != "query":
+        if any(mark in json.dumps(query or {}) for mark in MARKS):
+            raise ToolError(f"with a body, {MARK} must be in the body or in the route")
+        headers.append({"name": "Content-Type", "value": "application/x-www-form-urlencoded" if body_kind == "form" else "application/json"})
+    body = _entries(form, "form") if body_kind == "form" else _json_body(json_body) if body_kind == "json" else ""
     step = {"method": method.upper(), "route": route, "query": _entries(query or {}, "query"), "headers": headers,
             "body": body, "response_status": status}
-    spec = {**step, "kind": kind}
+    spec = {**step, "body_kind": body_kind}
+    if before or after:
+        if PATH_MARK in route:
+            raise ToolError(f"{PATH_MARK} does not work together with before or after")
+        first, last = ([_plain_step(item, given) for item in group or []] for group in (before, after))
+        if len(first) + len(last) + 1 > MAX_STEPS:
+            raise ToolError(f"a proof can have at most {MAX_STEPS} requests")
+        steps = [*first, (step, body_kind), *last]
+        specs = json.dumps([{**item, "body_kind": name} for item, name in steps], ensure_ascii=False)
+        return {"schema": 2, "executor": "python-sequence-v1", "script": SEQUENCE_SCRIPT.format(steps=specs, main=len(first)), "payload": payload,
+                "manifest": {"steps": [item for item, _ in steps], "payload_selector": {"step": len(first), "kind": kind}}}
     return {"schema": 2, "executor": "python-single-request-v2", "script": SCRIPT.format(spec=json.dumps(spec, ensure_ascii=False)),
             "payload": payload, "manifest": {"steps": [step], "payload_selector": {"step": 0, "kind": kind}}}
+
+
+def repeated(bundle):
+    """Explain the most common refusal: the input value is also written somewhere as fixed text."""
+    payload = bundle["payload"]
+
+    def fixed(value):
+        if isinstance(value, dict):
+            return [] if set(value) == {"$payload"} else [text for key, item in value.items() for text in [key, *fixed(item)]]
+        if isinstance(value, list):
+            return [text for item in value for text in fixed(item)]
+        return [value] if isinstance(value, str) else []
+
+    for number, step in enumerate(bundle["manifest"]["steps"], 1):
+        for place, texts in (("route", step["route"].split("/")), ("query", fixed(step["query"])), ("headers", fixed(step["headers"])), ("body", fixed(step["body"]))):
+            if payload and any(payload == text or len(payload) >= 4 and payload in unquote(text) for text in texts):
+                return (f"the input value {payload[:60]!r} is also written as fixed text in the {place} of request {number}. It may only be where {MARK} is, "
+                        f"because the harmless check swaps that one place. Put {MARK} there instead, or change the other text")
+    return None
 
 
 class ProofTools:
@@ -98,9 +197,10 @@ class ProofTools:
         """cases maps each bug type this app can be tested for to its approved case ID."""
         self.cases, self.files, self.folder, self.send, self.model = cases, files, Path(folder), send, model
         self.path = self.folder / "findings.json"
-        self.data = {"target": target or {}, "findings": [], "drafts": {}, "finals": 0}
+        self.data = {"target": target or {}, "findings": [], "drafts": {}, "finals": 0, "tested": [], "several": [], "out_of_tests": False, "tries": 0}
+        self.gate = lambda: None  # An area can say why no test may be sent now.
         if self.path.exists():
-            self.data = json.loads(self.path.read_text(encoding="utf-8"))
+            self.data = {**self.data, **json.loads(self.path.read_text(encoding="utf-8"))}
 
     def save(self):
         temporary = self.path.with_suffix(".tmp")
@@ -114,15 +214,20 @@ class ProofTools:
     def tools(self):
         words = {"type": "string"}
         kind = {"type": "string", "enum": list(BUG_TYPES)}
+        step = {"type": "object", "description": "A request without {payload}. Leave out headers to send the main request's.",
+                "properties": {"method": words, "route": words, "query": {"type": "object"}, "form": {"type": "object"},
+                               "json_body": {}, "headers": {"type": "object"}, "status": {"type": "integer"}}, "required": ["method", "route"]}
         idea = {"type": "string", "description": "Short name for this idea, such as notes-export. Reuse it for every try."}
         return [
-            Tool("run_proof", "Send one request to a fresh copy of the app and see its reply. This is a draft and "
-                 "never counts as proof.", self.run_proof,
+            Tool("run_proof", "Send a request to a fresh copy of the app and see its reply. Add before and after if it "
+                 "takes several requests. This is a draft and never counts as proof.", self.run_proof,
                  {"idea": idea, "bug_type": kind, "method": {"type": "string", "enum": ["GET", "POST", "PUT", "PATCH", "DELETE"]},
                   "route": {"type": "string", "description": "Path only, such as /files/{payload}. Use {payload_path} if the value fills several path parts and must keep its slashes"},
                   "payload": words, "query": {"type": "object"}, "form": {"type": "object"},
                   "json_body": {"type": "object"}, "headers": {"type": "object"},
-                  "status": {"type": "integer", "description": "The status the app answers with when it works, if not 200"}},
+                  "status": {"type": "integer", "description": "The status the app answers with when it works, if not 200"},
+                  "before": {"type": "array", "items": step, "description": "Requests to send first, in order"},
+                  "after": {"type": "array", "items": step, "description": "Requests to send afterwards, such as one that reads back what was saved"}},
                  ("idea", "bug_type", "method", "route", "payload")),
             Tool("read_logs", "Read the end of what the app printed during your last run_proof for this bug type. "
                  "Useful when the app answers with an error.", self.read_logs, {"bug_type": kind}, ("bug_type",)),
@@ -144,27 +249,51 @@ class ProofTools:
         if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", idea):
             raise ToolError("idea must be a short name in lower case, with letters, digits, - or _")
 
-    def run_proof(self, idea, bug_type, method, route, payload, query=None, form=None, json_body=None, headers=None, status=200):
+    def run_proof(self, idea, bug_type, method, route, payload, query=None, form=None, json_body=None, headers=None, status=200,
+                  before=None, after=None):
         self._idea(idea)
         if bug_type not in self.cases:
             raise ToolError(f"this app is not set up to prove {bug_type}; record it as a lead")
-        bundle = build(method, route, payload, query, form, json_body, headers, status)
-        case, expected = self.cases[bug_type], status
+        bundle = build(method, route, payload, query, form, json_body, headers, status, before, after)
+        if problem := self.gate():
+            raise ToolError(problem)
+        case, expected = self.cases[bug_type], [step["response_status"] for step in bundle["manifest"]["steps"]]
         status, reply = self.send("/freeze", {**bundle, "case_id": case})
         if status != 200:
-            raise ToolError(f"the verifier refused this request format: {reply.get('error')} {reply.get('detail', '')}")
+            raise ToolError("the verifier refused this request: " + (repeated(bundle) or f"{reply.get('error')} {reply.get('detail', '')}"))
         frozen = reply["freeze_id"]
         status, reply = self.send("/run", {"freeze_id": frozen, "case_id": case, "hypothesis_id": idea})
         if status == 429:
+            if reply.get("error") == "HUNT_DRAFT_LIMIT":
+                self.data["out_of_tests"] = True
+                self.save()
             raise ToolError(f"no tries left ({reply.get('error')}); record what you have")
         if status != 200:
             return f"The request failed: {reply.get('error')}\n{str(reply.get('detail', ''))[:4000]}"
         self.data["drafts"][idea] = [bug_type, frozen, bundle["script"], bundle["payload"]]
+        if frozen not in self.data["tested"]:
+            self.data["tested"].append(frozen)
+            if len(expected) > 1:
+                self.data["several"].append(frozen)
+        self.data["tries"] = reply.get("hunt_drafts") or 0
+        self.data["out_of_tests"] = self.data["tries"] >= MAX_DRAFTS
         self.save()
-        seen = re.match(r"status (\d+)\n", reply["output"])
-        note = f"The app answered {seen[1]}, not {expected}. Send status={seen[1]} next time, or the final check will fail.\n" \
-            if seen and int(seen[1]) != expected else ""
+        note = self._statuses(reply["output"], expected)
+        if bug_type in EFFECTS:
+            effect = reply.get("effect")
+            note += (EFFECTS[bug_type][0] if effect else EFFECTS[bug_type][1] if effect is False else "It is not known whether this had an effect.") + "\n"
         return f"{note}Try {reply.get('hypothesis_drafts')} of 15 for this idea, {reply.get('hunt_drafts')} of 40 in total.\n{reply['output']}"
+
+    @staticmethod
+    def _statuses(output, expected):
+        """The final check compares statuses, so say when one is not what the model gave."""
+        if len(expected) == 1:
+            seen = re.match(r"status (\d+)\n", output)
+            return f"The app answered {seen[1]}, not {expected[0]}. If a working attack gets that answer, send status={seen[1]} next time, or the final check will fail.\n" \
+                if seen and int(seen[1]) != expected[0] else ""
+        seen = {int(number): int(status) for number, status in reversed(re.findall(r"^request (\d) status (\d{3})$", output, re.M))}
+        return "".join(f"Request {number} was answered {seen[number]}, not {wanted}. If that is right for a working attack, give that request status={seen[number]} next time, or the final check will fail.\n"
+                       for number, wanted in enumerate(expected, 1) if seen.get(number, wanted) != wanted)
 
     def read_logs(self, bug_type):
         if bug_type not in self.cases:

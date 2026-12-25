@@ -404,6 +404,8 @@ Path traversal and IDOR require the current secret in probe output, with IDOR's
 own-object control succeeding normally. SSRF requires exactly one current-token
 canary record and a silent control. Command injection requires the exact regular
 file derived from the current nonce, checked by a fixed stdin program in the app.
+A data change requires the victim's records to differ after the attack and not after the
+control. Drafts for these last three types report the effect, never a verdict.
 Each new pair's successful final check is audited through Docker events: all four
 executions must create 16 distinct container IDs.
 
@@ -480,6 +482,44 @@ The operator loads the real keys first and removes them afterwards:
 ```json
 {"cases": {"ssrf": "real-a-proof"}, "notes": "How the app is set up and what the test address is."}
 ```
+
+**One area per hunt.** A hunt of a whole app tends to read a lot, test little and stop early.
+Add an `area`, and the hunt covers only those files:
+
+```json
+{"cases": {"idor": "..."}, "notes": "...",
+ "area": {"name": "orders", "files": ["src/orders.js"], "focus": "Optional advice.", "min_tests": 8}}
+```
+
+It then cannot finish until every entry point in those files is closed and at least
+`min_tests` different tests were sent. Closing one takes a test, or the exact line that
+protects it, which is checked against the source. If the model gives up or runs into a
+limit first, the hunt ends as `NOT FINISHED` and lists what is left. `coverage.json` shows how
+each entry point ended. A person should still read the `protected` ones: the line is real,
+but the model decided that it is enough. To split a whole app into areas of about 12 entry points:
+
+```bash
+python3 hunter/cli.py areas runs/apps/NAME runs/apps/NAME/hunt.json runs/apps/NAME/areas
+```
+
+Each area is a hunt of its own, with its own name, spending cap and 40 drafts.
+
+**Second pass.** Once every entry point is closed, the hunter must list at least 3 rules that
+grant access, try to make each one true from its own account, and send at least 4 new tests with
+several requests. It records each with `close_rule`: the exact line, and either a new test or the line
+that blocks every attempt. Set `min_rules` in the area to change the number, or to 0 to leave
+the pass out. If the 40 tests run out first, the hunt may finish, and its summary says so.
+
+**Several requests.** The hunter can put requests before and after the main one, up to 8 in
+all. The planted secret may come back in the main reply or a later one, but not before the
+payload was sent. The control sends the same requests with the harmless value and must stay
+silent in every reply.
+
+**Changes to someone else's data.** A `data_change` case needs a `check_program`: your own
+program in `proof_files` (Python, or Node if its name ends in `.mjs`) that reads `{}` on stdin and prints `{"state": "<sha256>"}` for everything the
+victim owns. The manager runs it before and after the requests. The attack must change the
+hash both times and the control must not. Leave out anything the app changes by itself.
+Give the hunter only the attacker's login, because the check cannot tell who was logged in.
 
 Results go to `runs/hunts/NAME/`. A hunt stops at its spending cap, at a turn or time
 limit, or when the model repeats itself. Run the same command to continue one that

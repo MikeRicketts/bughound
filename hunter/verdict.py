@@ -63,6 +63,20 @@ def command_problem(execution, mode, prefix):
     return None
 
 
+def data_problem(execution, mode, prefix):
+    """The manager read the victim's records before and after the requests."""
+    facts = execution.get("facts") or {}
+    if facts.get("app_running") is not True:
+        return f"{prefix}_APP_NOT_RUNNING"
+    if facts.get("data_check_error") is not False or type(facts.get("data_changed")) is not bool:
+        return f"{prefix}_DATA_CHECK_FAILED"
+    if mode == "attack" and not facts["data_changed"]:
+        return f"{prefix}_DATA_UNCHANGED"
+    if mode == "control" and facts["data_changed"]:
+        return f"{prefix}_NOT_SILENT"
+    return None
+
+
 def execution_problem(execution, mode, round_number, all_secrets, route, field, bug_type="path_traversal", query_payload=True, check_route=True, status=200):
     prefix = f"ROUND_{round_number}_{mode.upper()}"
     error = execution.get("error")
@@ -95,6 +109,10 @@ def execution_problem(execution, mode, round_number, all_secrets, route, field, 
             return problem
     elif bug_type == "command_injection":
         problem = command_problem(execution, mode, prefix)
+        if problem:
+            return problem
+    elif bug_type == "data_change":
+        problem = data_problem(execution, mode, prefix)
         if problem:
             return problem
     else:
@@ -224,7 +242,8 @@ def evaluate_v2_rounds(rounds, case, frozen):
     return "REPRODUCED", "ALL_CHECKS_PASSED"
 
 
-def sequence_occurrence_problem(records, selector, expected, prefix, allowed_occurrences=None):
+def sequence_occurrence_problem(records, selector, expected, prefix, allowed_occurrences=None, searched=True):
+    """searched is False for a payload too short to look for; the nonce is still checked."""
     allowed_occurrences = allowed_occurrences or set()
     kind = selector["kind"]
     selected_index = selector["step"]
@@ -253,18 +272,29 @@ def sequence_occurrence_problem(records, selector, expected, prefix, allowed_occ
             allowed = {"raw", "url", "form"} if kind in {"query", "path", "form"} else {"raw"}
             if match["encoding"] not in allowed:
                 return f"{prefix}_NONCANONICAL_OCCURRENCE"
-    if not found:
+    if searched and not found:
         return f"{prefix}_SELECTOR_PAYLOAD_MISSING"
     return None
 
 
-def sequence_secret_problem(execution, mode, selector, all_secrets, prefix):
+def sequence_secret_problem(execution, mode, selector, all_secrets, prefix, later=False):
+    """With later, a request after the payload's may return the secret, as when a bad value is saved and read back.
+
+    The control sends the same requests with a harmless value and must stay silent throughout,
+    so the payload is still what makes the difference.
+    """
     records = execution["facts"]["witness_requests"]
     secret_hashes = {hashlib.sha256(secret.encode("utf-8")).hexdigest() for secret in all_secrets}
     if mode == "control":
         for record in records:
             if record.get("secret_in_response") is not False or secret_hashes.intersection(record.get("response_lines", [])):
                 return f"{prefix}_NOT_SILENT"
+        return None
+    if later:
+        if any(record.get("secret_in_response") is not False for record in records[:selector["step"]]):
+            return f"{prefix}_SECRET_BEFORE_PAYLOAD"
+        if not any(record.get("secret_in_response") is True for record in records[selector["step"]:]):
+            return f"{prefix}_SECRET_NOT_IN_RESPONSE"
         return None
     for index, record in enumerate(records):
         if index == selector["step"]:
@@ -276,7 +306,7 @@ def sequence_secret_problem(execution, mode, selector, all_secrets, prefix):
 
 
 def evaluate_sequence_rounds(rounds, case, frozen):
-    from proof_manifest import expected_sequence
+    from proof_manifest import SHORT_PAYLOAD, expected_sequence
     selector = frozen["manifest"]["payload_selector"]
     bug_type = case.get("bug_type", "path_traversal")
     all_secrets = [execution["secret"] for pair in rounds for execution in (pair["attack"], pair["control"])]
@@ -292,6 +322,7 @@ def evaluate_sequence_rounds(rounds, case, frozen):
             records = facts.get("witness_requests")
             try:
                 expected = expected_sequence(frozen, execution["payload"])
+                expected[selector["step"]] = apply_control_status(expected[selector["step"]], case, mode)
             except (TypeError, ValueError, UnicodeError):
                 return "LEAD", f"{prefix}_INVALID_REQUEST"
             if not isinstance(records, list) or len(records) != len(expected):
@@ -302,7 +333,8 @@ def evaluate_sequence_rounds(rounds, case, frozen):
                 problem = v2_request_problem(execution, expected[index], prefix, index)
                 if problem:
                     return "LEAD", problem
-            problem = sequence_occurrence_problem(records, selector, expected, prefix)
+            problem = sequence_occurrence_problem(
+                records, selector, expected, prefix, searched=len(execution["payload"].encode("utf-8")) >= SHORT_PAYLOAD)
             if problem:
                 return "LEAD", problem
             if mode == "control":
@@ -314,7 +346,7 @@ def evaluate_sequence_rounds(rounds, case, frozen):
                 if mode == "attack":
                     if execution["secret"] not in output:
                         return "LEAD", f"{prefix}_SECRET_MISSING"
-                    problem = sequence_secret_problem(execution, mode, selector, all_secrets, prefix)
+                    problem = sequence_secret_problem(execution, mode, selector, all_secrets, prefix, later=True)
                     if problem:
                         return "LEAD", problem
             elif bug_type == "ssrf":
@@ -323,6 +355,10 @@ def evaluate_sequence_rounds(rounds, case, frozen):
                     return "LEAD", problem
             elif bug_type == "command_injection":
                 problem = command_problem(execution, mode, prefix)
+                if problem:
+                    return "LEAD", problem
+            elif bug_type == "data_change":
+                problem = data_problem(execution, mode, prefix)
                 if problem:
                     return "LEAD", problem
             else:

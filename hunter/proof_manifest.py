@@ -8,6 +8,7 @@ MAX_JSON_BYTES = 1024 * 1024
 MAX_DEPTH = 10
 MAX_SCRIPT_BYTES = 65536
 MAX_PAYLOAD_BYTES = 65536
+SHORT_PAYLOAD = 8  # Bytes. Anything shorter turns up in ordinary text by chance.
 SUPPORTED_EXECUTORS = {
     "python-single-get-query-v1": "single_get_query",
     "python-single-request-v2": "single_request_v2",
@@ -353,9 +354,15 @@ def _expected_header(name, value):
     return {"name": name.lower(), "value_sha256": hashlib.sha256(value.encode("utf-8")).hexdigest()}
 
 
+def _body_kind(step, kind):
+    """A payload in the path may come with a fixed body, as in PUT /notes/{payload}."""
+    return _sequence_kind(step) if kind == "path" else kind
+
+
 def _v2_static_strings(bundle):
     step = bundle["manifest"]["steps"][0]
     kind = bundle["manifest"]["payload_selector"]["kind"]
+    body_kind = _body_kind(step, kind)
     if kind == "path":
         strings = [segment for segment in step["route"].split("/") if segment not in PATH_MARKS]
     else:
@@ -366,12 +373,12 @@ def _v2_static_strings(bundle):
             strings.append(entry["value"])
     for header in step["headers"]:
         strings.extend([header["name"], header["value"]])
-    if kind == "form":
+    if body_kind == "form":
         for entry in step["body"]:
             strings.append(entry["name"])
             if "value" in entry:
                 strings.append(entry["value"])
-    elif kind == "json":
+    elif body_kind == "json":
         markers = _json_markers(step["body"])
         marker = markers[0] if markers else None
         def gather(value, current=""):
@@ -393,7 +400,7 @@ def _v2_static_strings(bundle):
 def _repeats_payload(payload, value, strict):
     """The payload belongs in one place. A short ID may still be part of a longer word."""
     raw, decoded = payload.encode("utf-8"), unquote_to_bytes(value)
-    if len(raw) < 8 and not strict:
+    if len(raw) < SHORT_PAYLOAD and not strict:
         return raw != b"" and (payload == value or raw == decoded)
     return raw != b"" and (payload in value or raw in decoded)
 
@@ -445,17 +452,19 @@ def _validate_single_request_v2(bundle, require_marker=True, login=False):
         if not isinstance(value, str) or len(value) > 4096 or re.fullmatch(r"[\x20-\x7e]*", value) is None:
             raise ValueError("BAD_REQUEST")
         header_names.add(name.lower())
-    if not isinstance(step["method"], str) or step["method"] not in METHODS or kind in {"form", "json"} and step["method"] == "GET":
+    body_kind = _body_kind(step, kind)
+    body_markers = 1 if require_marker and body_kind == kind else 0
+    if not isinstance(step["method"], str) or step["method"] not in METHODS or body_kind in {"form", "json"} and step["method"] == "GET":
         raise ValueError("BAD_REQUEST")
-    if kind in {"query", "path"}:
+    if body_kind == "query":
         if step["body"] != "" or header_names & {"content-type", "content-length"}:
             raise ValueError("BAD_REQUEST")
     content_types = [header["value"] for header in headers if header["name"].lower() == "content-type"]
-    if kind in {"form", "json"}:
-        expected_type = "application/x-www-form-urlencoded" if kind == "form" else "application/json"
+    if body_kind in {"form", "json"}:
+        expected_type = "application/x-www-form-urlencoded" if body_kind == "form" else "application/json"
         if content_types != [expected_type]:
             raise ValueError("BAD_REQUEST")
-    if kind == "form":
+    if body_kind == "form":
         if not isinstance(step["body"], list) or not 1 <= len(step["body"]) <= 16:
             raise ValueError("BAD_REQUEST")
         markers = []
@@ -468,10 +477,10 @@ def _validate_single_request_v2(bundle, require_marker=True, login=False):
             names.add(entry["name"])
             if "value" not in entry:
                 markers.append(index)
-        if len(markers) != (1 if require_marker else 0):
+        if len(markers) != body_markers:
             raise ValueError("BAD_REQUEST")
-    elif kind == "json":
-        if len(_json_markers(step["body"])) != (1 if require_marker else 0):
+    elif body_kind == "json":
+        if len(_json_markers(step["body"])) != body_markers:
             raise ValueError("BAD_REQUEST")
     else:
         if not isinstance(step["body"], str):
@@ -500,6 +509,7 @@ def expected_request(bundle, payload):
         raise ValueError("BAD_REQUEST")
     step = bundle["manifest"]["steps"][0]
     kind = bundle["manifest"]["payload_selector"]["kind"]
+    body_kind = _body_kind(step, kind)
     route = step["route"]
     selected = None
     body_values = []
@@ -522,19 +532,19 @@ def expected_request(bundle, payload):
         if selected is not None:
             field = step["query"][selected]["name"]
     query = _query_records(step["query"], payload, selected if kind == "query" else None)
-    if kind == "form":
-        selected = next((index for index, entry in enumerate(step["body"]) if "value" not in entry), None)
-        if selected is not None:
-            field = step["body"][selected]["name"]
-        body_values = _query_records(step["body"], payload, selected)
+    if body_kind == "form":
+        in_form = next((index for index, entry in enumerate(step["body"]) if "value" not in entry), None)
+        if in_form is not None:
+            field = step["body"][in_form]["name"]
+        body_values = _query_records(step["body"], payload, in_form)
         body = "&".join(
-            f"{quote_plus(entry['name'])}={quote_plus(payload if index == selected else entry['value'])}"
+            f"{quote_plus(entry['name'])}={quote_plus(payload if index == in_form else entry['value'])}"
             for index, entry in enumerate(step["body"])
         ).encode("ascii")
-    elif kind == "json":
+    elif body_kind == "json":
         markers = _json_markers(step["body"])
         marker = markers[0] if markers else None
-        field = marker or ""
+        field = marker or field
         replaced = _json_replace(step["body"], marker, payload) if marker is not None else step["body"]
         body = json.dumps(replaced, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode("utf-8")
         json_values = _json_records(replaced)
@@ -608,7 +618,8 @@ def expected_sequence(bundle, payload):
             payload_bytes = payload.encode("utf-8")
             if "{payload}" in value or b"{payload}" in decoded or "{nonce}" in value or b"{nonce}" in decoded:
                 raise ValueError("BAD_REQUEST")
-            if payload_bytes and (payload in value or payload_bytes in decoded):
+            # A short ID such as 1 is also part of dates, versions and the attacker's own records.
+            if len(payload_bytes) >= SHORT_PAYLOAD and (payload in value or payload_bytes in decoded):
                 raise ValueError("BAD_REQUEST")
         result.append(expected_request(single, payload))
     if len(result) > 8:
@@ -733,6 +744,8 @@ def arm_config(bundle, case, mode, payload, nonce, attacker=None, *, secret):
     }
     if bundle.get("executor") in {"python-sequence-v1", "python-auth-sequence-v1"}:
         forbidden = [{"id": "payload", "value": payload}]
+        if bundle["executor"] == "python-sequence-v1" and len(payload.encode("utf-8")) < SHORT_PAYLOAD:
+            forbidden = []  # Every request must still match the frozen list exactly.
         if nonce_hash is not None:
             forbidden.append({"id": "nonce", "value": nonce})
         if sum(len(item["value"].encode("utf-8")) for item in forbidden) > 16448:

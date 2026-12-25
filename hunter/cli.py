@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import sys
 
+import coverage
 import hunt
 import llm
 import map as mapper
@@ -34,7 +35,11 @@ def main(arguments=None):
     item = commands.add_parser("hunt", help="look for bugs and prove them; setup/hunt.sh runs this in the agent container")
     item.add_argument("snapshot")
     item.add_argument("run", help="folder for results; use the same one to continue a stopped run")
-    item.add_argument("config", help="JSON file with \"cases\" and \"notes\"; see setup/README.md")
+    item.add_argument("config", help="JSON file with \"cases\", \"notes\" and perhaps \"area\"; see setup/README.md")
+    item = commands.add_parser("areas", help="write one hunt config for each area of the app")
+    item.add_argument("snapshot")
+    item.add_argument("config", help="hunt config whose cases and notes every area shares")
+    item.add_argument("folder", help="new folder for the configs")
     options = parser.parse_args(arguments)
     try:
         if options.command == "snapshot":
@@ -63,7 +68,7 @@ def main(arguments=None):
             print(f"{'total':12} ${ledger.spent():.4f} of ${config['repo_cap_usd']:.2f}")
         elif options.command == "hunt":
             config = hunt.load_config(options.config)
-            summary = hunt.run(llm.Client(Path(options.run) / "cost.jsonl"), options.snapshot, options.run, config["cases"], config["notes"])
+            summary = hunt.run(llm.Client(Path(options.run) / "cost.jsonl"), options.snapshot, options.run, config["cases"], config["notes"], area=config.get("area"))
             findings = Path(options.run) / "findings.json"
             if findings.is_file():
                 counts = report.write_reports(options.run)
@@ -72,9 +77,20 @@ def main(arguments=None):
                 print("No findings were saved.")
             print(f"{'Finished' if summary['finished'] else 'NOT FINISHED (' + summary['stopped'] + ')'}: "
                   f"{summary['turns']} turns, {summary['seconds'] / 60:.0f} minutes, ${summary['usd']:.2f}")
+            if "coverage" in summary:
+                print(summary["coverage"])
             if summary["error"]:
                 print(f"Reason: {summary['error']}")
             return 0 if summary["finished"] else 3
+        elif options.command == "areas":
+            config = hunt.load_config(options.config)
+            entries = hunt.entry_points(options.snapshot)["entry_points"]
+            Path(options.folder).mkdir(parents=True)
+            for number, names in enumerate(coverage.split(entries), 1):
+                area = {"name": f"area-{number:02}", "files": names}
+                target = Path(options.folder) / f"{area['name']}.json"
+                target.write_text(json.dumps({"cases": config["cases"], "notes": config["notes"], "area": area}, indent=1) + "\n", encoding="utf-8")
+                print(f"{target}: {len(coverage.in_area(entries, area))} entry points in {', '.join(names)}")
     except (snapshot.SnapshotError, report.ReportError, score.ScoreError, llm.LLMError, OSError, ValueError) as error:
         print(f"Error: {error}", file=sys.stderr)
         return 1

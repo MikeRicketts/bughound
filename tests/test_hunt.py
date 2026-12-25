@@ -186,6 +186,8 @@ class ProofToolTests(unittest.TestCase):
             dict(method="DELETE", route="/a/{payload}"),
             dict(method="POST", route="/a", query={"x": "{payload}"}, status=201),
             dict(method="PATCH", route="/a/v2", json_body={"id": "{payload_number}"}, payload="2"),
+            dict(method="PUT", route="/a/{payload}", json_body={"name": "new", "tags": ["é", 3]}, query={"q": "1"}),
+            dict(method="POST", route="/a/{payload}/b", form={"name": "new & old"}),
         ]
         for shape in shapes:
             shape = {"payload": "v'é/../..", **shape}
@@ -204,8 +206,35 @@ class ProofToolTests(unittest.TestCase):
                 expected = proof_manifest.expected_request(bundle, payload)
                 self.assertEqual((sent["method"], sent["target"], sent["body"]), (expected["method"], expected["target"], expected["body"]))
 
+    def test_a_fixed_body_next_to_a_payload_in_the_path_is_checked(self):
+        good = prove.build("PUT", "/notes/{payload}", "note-2", json_body={"text": "new"}) | {"proof_family": "sql-a"}
+        proof_manifest.validate_bundle(good, "sql-a")
+        self.assertEqual(proof_manifest.expected_request(good, "note-1")["field"], "2")
+        def step(bundle):
+            return bundle["manifest"]["steps"][0]
+        for change in (lambda b: step(b).update(body={"text": "note-2"}), lambda b: step(b).update(body={"text": {"$payload": True}}),
+                       lambda b: step(b).update(method="GET"), lambda b: step(b).update(headers=[]), lambda b: step(b)["headers"][0].update(value="text/plain"),
+                       lambda b: step(b)["headers"][0].update(value="application/x-www-form-urlencoded"), lambda b: step(b).update(body={"text": "{nonce}"})):
+            bad = json.loads(json.dumps(good))
+            change(bad)
+            with self.subTest(step=step(bad)), self.assertRaises(ValueError):
+                proof_manifest.validate_bundle(bad, "sql-a")
+
+    def test_a_refusal_says_where_the_value_is_repeated(self):
+        for shape, place in ((dict(method="PUT", route="/foods/2", json_body={"name": "{payload}"}, payload="2"), "route of request 1"),
+                             (dict(method="GET", route="/files/{payload}", payload="secret.zip", before=[{"method": "POST", "route": "/a", "json_body": {"x": ["/b/secret.zip"]}}]), "body of request 1"),
+                             (dict(method="GET", route="/uploads/%62ackups/secret%2Ezip", query={"n": "{payload}"}, payload="secret.zip"), "route of request 1")):
+            bundle = prove.build(**shape)
+            with self.subTest(shape=shape):
+                with self.assertRaises(ValueError):
+                    proof_manifest.validate_bundle(bundle | {"proof_family": "sql-a"}, "sql-a")
+                self.replies = [(400, {"error": "BAD_REQUEST"})]
+                with self.assertRaisesRegex(tools.ToolError, place):
+                    self.tools.run_proof("x", "idor", **shape)
+        self.assertIsNone(prove.repeated(prove.build("PUT", "/a/{payload}", "2", json_body={"name": "2nd", "n": 2})))
+
     def test_payload_must_be_in_exactly_one_place(self):
-        for shape in (dict(route="/a"), dict(route="/{payload}", query={"x": "{payload}"}), dict(route="/{payload}", form={"x": "1"}),
+        for shape in (dict(route="/a"), dict(route="/{payload}", query={"x": "{payload}"}), dict(route="/{payload}", form={"x": "{payload}"}), dict(route="/{payload}", json_body={"x": "{payload}"}),
                       dict(route="/{payload_path}", query={"x": "{payload}"}), dict(route="/a", query={"x": "{payload_number}"})):
             with self.subTest(shape=shape), self.assertRaises(tools.ToolError):
                 prove.build(method="GET", payload="v", **shape)

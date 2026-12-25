@@ -1,0 +1,1 @@
+[{"file":"server.py","line":12,"code":"    return connection.execute(\"UPDATE notes SET text = ? WHERE id = ? AND owner = ?\", (text, number, ME)).rowcount"}]

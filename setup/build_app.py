@@ -363,7 +363,7 @@ def dockerfile(config, image):
         env.update(PYTHONDONTWRITEBYTECODE="1", PYTHONUNBUFFERED="1",
                    PATH="/deps/bin:/usr/local/bin:/usr/bin:/bin")
     env.update(config["env"])
-    health = json.dumps(HEALTH["python" if config["install"] in ("pip", "image") else "node"])
+    health = json.dumps(HEALTH["python" if config["install"] == "pip" or config["install"] == "image" and config["start"][0] != "node" else "node"])
     # json.dumps gives Docker's quoting, except that Docker also expands "$".
     lines = [f"FROM {image}"]
     lines += [f"ENV {k}={json.dumps(v, ensure_ascii=False).replace('$', chr(92) + '$')}" for k, v in env.items()]

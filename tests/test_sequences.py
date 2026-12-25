@@ -92,6 +92,8 @@ def sequence_execution(bundle, secret, payload, mode, bug_type="path_traversal")
         facts.update(canary_running=True, canary_log_error=False, canary_requests=[{
             "method": "GET", "path_sha256": hashlib.sha256(("/" + nonce).encode()).hexdigest(), "complete": True, "incomplete": False,
         }] if mode == "attack" else [])
+    elif bug_type == "data_change":
+        facts.update(app_running=True, data_check_error=False, data_changed=mode == "attack")
     elif bug_type == "command_injection":
         facts.update(app_running=True, proof_file_error=False, proof_file_nonce=nonce, proof_file_exists=mode == "attack")
     return {"secret": secret, "nonce": nonce, "payload": payload, "output": secret if mode == "attack" else "", "error": None, "facts": facts}
@@ -114,16 +116,28 @@ class SequenceValidationTests(unittest.TestCase):
         self.assertNotIn("forbidden", legacy)
         self.assertNotIn("evidence_schema", legacy)
 
-    def test_sequences_keep_the_stricter_payload_rules(self):
-        for change in ("slashes", "short_id"):
+    def test_a_payload_with_slashes_is_refused(self):
+        bundle = make_bundle("path")
+        bundle["manifest"]["steps"][1]["route"] = "/get/{payload_path}"
+        with self.assertRaises(ValueError):
+            manifest.validate_bundle(bundle, "path-a")
+
+    def test_a_short_id_may_be_part_of_other_text_but_not_repeated(self):
+        for route, fine in (("/api/v2/day/2026-12-02", True), ("/api/v2/items/2", False)):
             bundle = make_bundle("path")
-            if change == "slashes":
-                bundle["manifest"]["steps"][1]["route"] = "/get/{payload_path}"
-            else:
-                bundle["payload"] = "2"
-                bundle["manifest"]["steps"][0]["route"] = "/api/v2"
-            with self.subTest(change=change), self.assertRaises(ValueError):
-                manifest.validate_bundle(bundle, "path-a")
+            bundle["payload"] = "2"
+            bundle["manifest"]["steps"][0]["route"] = route
+            with self.subTest(route=route):
+                if fine:
+                    manifest.validate_bundle(bundle, "path-a")
+                    config = manifest.arm_config(bundle, {"proof_family": "path-a"}, "attack", "2", None, secret="a" * 64)
+                    self.assertEqual(config["forbidden"], [])
+                    evidence.validate_config(config)
+                else:
+                    self.assertRaises(ValueError, manifest.validate_bundle, bundle, "path-a")
+        # The attacker's own record may appear anywhere, because the control uses its ID too.
+        bundle["manifest"]["steps"][0]["route"] = "/api/items/1"
+        self.assertEqual(manifest.expected_sequence(bundle, "1")[1]["route"], "/download-path/1")
 
     def test_setup_steps_may_redirect_or_use_other_methods(self):
         bundle = make_bundle()
@@ -164,8 +178,8 @@ class SequenceValidationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             manifest.validate_bundle(bundle, "path-a")
         bundle = make_bundle()
-        bundle["manifest"]["steps"][0]["query"] = [{"name": "x", "value": "hello"}]
-        case = {"case_id": "path-a", "proof_family": "path-a", "bug_type": "path_traversal", "control_payload": "hello"}
+        bundle["manifest"]["steps"][0]["query"] = [{"name": "x", "value": "hello.txt"}]
+        case = {"case_id": "path-a", "proof_family": "path-a", "bug_type": "path_traversal", "control_payload": "hello.txt"}
         result = final_check.perform_final(lambda *args: None, case, bundle, "/download", "file")
         self.assertEqual(result, ("LEAD", "INVALID_REQUEST"))
 
@@ -211,13 +225,13 @@ class SequenceValidationTests(unittest.TestCase):
     def test_double_url_encodings_cover_spaces(self):
         log = evidence.EvidenceLog("witness", require_arm=True, output=io.StringIO())
         bundle = make_bundle()
-        bundle["payload"] = "a b"
+        bundle["payload"] = "aaaa bbbb"
         case = {"proof_family": "path-a", "control_payload": "hello"}
-        log.arm(manifest.arm_config(bundle, case, "attack", "a b", None, secret="a" * 64))
+        log.arm(manifest.arm_config(bundle, case, "attack", "aaaa bbbb", None, secret="a" * 64))
         patterns = log.occurrence_patterns()
         values = {(identifier, encoding): value for identifier, encoding, value in patterns}
-        self.assertEqual(values[("payload", "double_url")], b"a%2520b")
-        self.assertEqual(values[("payload", "double_form")], b"a%2Bb")
+        self.assertEqual(values[("payload", "double_url")], b"aaaa%2520bbbb")
+        self.assertEqual(values[("payload", "double_form")], b"aaaa%2Bbbbb")
 
     def test_schema_three_requires_occurrence_and_line_events(self):
         bundle = make_bundle()
@@ -312,6 +326,62 @@ class SequenceVerdictTests(unittest.TestCase):
             with self.subTest(mutation=mutation):
                 state, _ = verdict.evaluate_sequence_rounds([{"attack": attack, "control": control}], {"bug_type": "path_traversal"}, bundle)
                 self.assertEqual(state, "LEAD")
+
+    def test_secret_may_come_back_in_a_later_reply_only_after_the_payload(self):
+        bundle = make_bundle()
+        bundle["manifest"]["steps"].append(copy.deepcopy(bundle["manifest"]["steps"][0]))
+        payload = "a-" + "1" * 64
+        for shown_in, control_shows, wanted in (
+                ({2}, set(), "ALL_CHECKS_PASSED"), ({1, 2}, set(), "ALL_CHECKS_PASSED"),
+                (set(), set(), "ROUND_1_ATTACK_SECRET_NOT_IN_RESPONSE"), ({0, 2}, set(), "ROUND_1_ATTACK_SECRET_BEFORE_PAYLOAD"),
+                ({2}, {2}, "ROUND_1_CONTROL_NOT_SILENT"), ({2}, {0}, "ROUND_1_CONTROL_NOT_SILENT")):
+            attack = sequence_execution(bundle, "A" * 64, payload, "attack")
+            control = sequence_execution(bundle, "C" * 64, payload, "control")
+            for index in range(3):
+                attack["facts"]["witness_requests"][index]["secret_in_response"] = index in shown_in
+                control["facts"]["witness_requests"][index]["secret_in_response"] = index in control_shows
+            with self.subTest(shown_in=shown_in, control_shows=control_shows):
+                _, reason = verdict.evaluate_sequence_rounds([{"attack": attack, "control": control}], {"bug_type": "path_traversal"}, bundle)
+                self.assertEqual(reason, wanted)
+
+    def test_a_short_id_proof_still_needs_every_request_to_match(self):
+        bundle = make_bundle("path")
+        bundle["payload"] = "2"
+        for change, wanted in (("none", "ALL_CHECKS_PASSED"), ("route", "ROUND_1_ATTACK_MANIFEST_ROUTE_SHA256"), ("extra", "ROUND_1_ATTACK_REQUEST_COUNT")):
+            attack = sequence_execution(bundle, "A" * 64, "2", "attack")
+            control = sequence_execution(bundle, "C" * 64, "1", "control")
+            records = attack["facts"]["witness_requests"]
+            for record in records + control["facts"]["witness_requests"]:
+                record["occurrences"] = []
+            if change == "route":
+                records[0]["route_sha256"] = "0" * 64
+            elif change == "extra":
+                records.append(copy.deepcopy(records[0]))
+            with self.subTest(change=change):
+                _, reason = verdict.evaluate_sequence_rounds([{"attack": attack, "control": control}], {"bug_type": "path_traversal"}, bundle)
+                self.assertEqual(reason, wanted)
+
+    def test_the_control_status_applies_to_the_payload_request_only(self):
+        bundle = make_bundle()
+        payload = "a-" + "1" * 64
+        attack = sequence_execution(bundle, "A" * 64, payload, "attack")
+        control = sequence_execution(bundle, "C" * 64, payload, "control")
+        control["facts"]["witness_requests"][1]["response_status"] = 404
+        rounds = [{"attack": attack, "control": control}]
+        for case, wanted in (({"control_status": 404}, "REPRODUCED"), ({}, "LEAD")):
+            self.assertEqual(verdict.evaluate_sequence_rounds(rounds, {"bug_type": "path_traversal", **case}, bundle)[0], wanted)
+
+    def test_a_data_change_needs_the_attack_to_change_it_and_the_control_not_to(self):
+        bundle = make_bundle("query")
+        payload = "a-" + "1" * 64
+        self.assertEqual(self.evaluate(bundle, "data_change"), ("REPRODUCED", "ALL_CHECKS_PASSED"))
+        for mode, facts, wanted in (("attack", {"data_changed": False}, "ATTACK_DATA_UNCHANGED"), ("control", {"data_changed": True}, "CONTROL_NOT_SILENT"),
+                                    ("attack", {"data_changed": None}, "ATTACK_DATA_CHECK_FAILED"), ("control", {"data_check_error": True}, "CONTROL_DATA_CHECK_FAILED"),
+                                    ("control", {"app_running": False}, "CONTROL_APP_NOT_RUNNING")):
+            pair = {name: sequence_execution(bundle, letter * 64, payload, name, "data_change") for name, letter in (("attack", "A"), ("control", "C"))}
+            pair[mode]["facts"].update(facts)
+            with self.subTest(mode=mode, facts=facts):
+                self.assertEqual(verdict.evaluate_sequence_rounds([pair], {"bug_type": "data_change"}, bundle), ("LEAD", f"ROUND_1_{wanted}"))
 
     def test_control_secret_lines_fail_for_ssrf_and_command(self):
         for bug_type in ("ssrf", "command_injection"):

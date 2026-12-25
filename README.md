@@ -39,6 +39,8 @@ flowchart LR
 | Isolated containers and firewall | Working |
 | Proof checking for path traversal, IDOR, SSRF and command injection | Working on practice apps |
 | Logins, forms and multi-step proofs | Working on practice apps |
+| Proof that one user changed another user's data | Working on a practice pair in containers |
+| Hunts of one area that must test before they finish | Tested with a scripted model only |
 | Building and running other apps in isolation (npm, Yarn, pip) | Works on three apps |
 | Snapshot, entry-point map, reports, scoring, spending caps | Built and unit tested |
 | File tools and the agent's conversation loop | Built and tested with a scripted model |

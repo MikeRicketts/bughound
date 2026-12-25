@@ -83,7 +83,8 @@ def render_report(data):
         steps = finding.get("steps") or [
             "Start a local copy of this version so that it answers at app, port 8080.",
             "Set the environment variable BUGHUNTER_PAYLOAD to the input value below. If it contains {nonce}, put any random text there.",
-            "Run the proof script with Python 3."]
+            "Run the proof script with Python 3."] + (
+            ["Compare the other user's record before and after."] if finding["type"] == "data_change" else [])
         lines += [f"{n}. {text(step)}" for n, step in enumerate(steps, 1)]
         lines += ["", f"SHA-256 of the saved proof: {text(finding['proof_sha256'])}", ""]
         if finding.get("payload") is not None:

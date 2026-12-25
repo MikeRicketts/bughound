@@ -105,6 +105,22 @@ def citation_problem(trace, case):
     return None
 
 
+EFFECT_TYPES = {"ssrf", "command_injection", "data_change"}
+
+
+def draft_effect(case_id, bug_type):
+    """What a draft did that its reply does not show. Never a verdict. None if it is unknown."""
+    status, body = request_manager({"action": "check", "case_id": case_id}, timeout=15)
+    if status != 200:
+        return None
+    facts = json.loads(body)
+    if bug_type == "ssrf":
+        return None if facts.get("canary_log_error") else bool(facts.get("canary_requests"))
+    if bug_type == "command_injection":
+        return None if facts.get("proof_file_error") else facts.get("proof_file_exists")
+    return facts.get("data_changed")
+
+
 class Handler(BaseHTTPRequestHandler):
     def send_json(self, status, payload):
         data = json.dumps(payload, separators=(",", ":")).encode("utf-8")
@@ -246,6 +262,7 @@ class Handler(BaseHTTPRequestHandler):
                 ),
                 timeout=case["proof_timeout_seconds"] + 20,
             )
+            effect = draft_effect(case_id, case["bug_type"]) if status == 200 and case["bug_type"] in EFFECT_TYPES else None
         if status == 504:
             self.send_json(504, {"error": "TIMEOUT"})
         elif status != 200:
@@ -255,6 +272,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(200, {
                 "sha256": freeze_id,
                 "output": result.get("output", ""),
+                "effect": effect,
                 "hypothesis_drafts": usage["hypothesis"],
                 "hunt_drafts": usage["hunt"],
             })
@@ -307,7 +325,7 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self.send_json(200, {"verdict": "LEAD", "reason": "BAD_CITATION"})
             return
-        if case["bug_type"] not in OUTPUT_TYPES | {"ssrf", "command_injection"}:
+        if case["bug_type"] not in OUTPUT_TYPES | EFFECT_TYPES:
             self.send_json(200, {"verdict": "LEAD", "reason": "UNSUPPORTED_CASE"})
             return
 
