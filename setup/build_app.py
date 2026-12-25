@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Build one app image from a snapshot, without trusting anything in it.
 
-    python3 setup/build_app.py runs/apps/NAME/app.json
+    python3 setup/build_app.py runs/apps/NAME/app.json [--try]
+
+--try builds under a throwaway name and keeps the downloaded packages for the next try.
 
 1. Download: has internet, but runs no code from the app or its packages.
 2. Build (optional): runs their code, but has no network at all.
@@ -10,6 +12,7 @@
 The app's own Dockerfile is never used. Archives from the containers are checked
 and rewritten here, but never unpacked on this machine. See setup/README.md.
 """
+import hashlib
 import io
 import ipaddress
 import json
@@ -48,6 +51,7 @@ HEALTH = {
                            ".on('error',()=>process.exit(1))"],
     "python": ["python3", "-I", "-c", "import socket; socket.create_connection(('127.0.0.1', 8080), 2)"],
 }
+TRY_IMAGE = "bughunter/setup-try:latest"
 SOURCES = "bughunter_case_sources"
 REQUIREMENT = re.compile(
     r"[A-Za-z0-9][A-Za-z0-9._-]*(\[[A-Za-z0-9._, -]+\])?"   # name[extras]
@@ -392,6 +396,12 @@ def download(config, image, registries, out):
     with Archive(out / "manifest.tar") as archive:
         for name, content in files.items():
             archive.data(name, content)
+    wanted = hashlib.sha256(json.dumps([image, command, {name: content.decode("utf-8", "replace") for name, content in files.items()}]).encode()).hexdigest()
+    saved = out / "packages.sha256"
+    if (out / "packages.tar").is_file() and saved.is_file() and saved.read_text() == wanted:
+        print("1. Download: the same packages are already here", flush=True)
+        return produced
+    saved.unlink(missing_ok=True)
     print(f"1. Download packages with {config['install']} (internet, no app code runs)", flush=True)
     stopped = stop_neighbours()
     try:
@@ -401,16 +411,17 @@ def download(config, image, registries, out):
             box.run(command, DOWNLOAD_SECONDS, "app" if produced == "app" else ".", env={"TMPDIR": "/work", "YARN_CACHE_FOLDER": "/work/.cache",
                                                     "NPM_CONFIG_CACHE": "/work/.cache"})
             box.fetch(produced, out / "packages.tar")
+        saved.write_text(wanted)
     finally:
         if stopped:
             docker("start", *stopped, stdout=subprocess.DEVNULL)
     return produced
 
 
-def build(path):
+def build(path, trying=False):
     config = load_config(path)
     case = config.get("case", "real-a")
-    tag = image_for(case)
+    tag = TRY_IMAGE if trying else image_for(case)
     published = config["install"] == "image"
     if published:
         image = config["base"]
@@ -466,7 +477,11 @@ def build(path):
     with (out / "context.tar").open("rb") as handle:
         docker("build", "--pull=false", "--network", "none", "-t", tag, "-", stdin=handle)
     for leftover in out.glob("*.tar"):
-        leftover.unlink()
+        if not trying or leftover.name != "packages.tar":
+            leftover.unlink()
+    if trying:
+        print(f"Built {tag}")
+        return
     if share_source(config, case, image):
         print("4. Gave the verifier a copy of the source", flush=True)
     details = json.loads(docker("image", "inspect", tag, capture_output=True, text=True).stdout)[0]
@@ -481,11 +496,12 @@ def build(path):
 
 
 def main():
-    if len(sys.argv) != 2:
+    trying = sys.argv[2:] == ["--try"]
+    if len(sys.argv) != 2 and not trying:
         print(__doc__, file=sys.stderr)
         return 64
     try:
-        build(sys.argv[1])
+        build(sys.argv[1], trying)
     except (BuildError, OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
         print(f"NOT BUILT: {error}", file=sys.stderr)
         return 1

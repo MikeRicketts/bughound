@@ -1,0 +1,339 @@
+#!/usr/bin/env python3
+"""Start any web app with practice accounts, using only ordinary requests to it.
+
+This runs inside the app's container, as /opt/bughunter/start.py. accounts.json next to it says how
+to start the app and which requests create the accounts and their data. The app listens on a
+local port. Once everything exists, this program opens port 8080 and passes requests on.
+
+Many apps make a new random login token each time. The hunter cannot know it, so it sends a
+fixed stand-in such as TOKEN_A, and this program swaps in the real one. Only the names in "hunter"
+are swapped, and the other user's logins, listed in "other", can never be among them.
+
+    python3 start.py            start, set up, then serve
+    python3 start.py --check    start, set up, plant a test secret, run the checks, print the result
+
+Standard library only. accounts.json is data: nothing in it is run except the start command.
+"""
+import http.client
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import socket
+import subprocess
+import sys
+import threading
+import time
+from urllib.parse import quote, quote_plus
+
+FOLDER = Path(__file__).resolve().parent
+CONTROL = "/tmp/bughunter-plant.sock"
+NAME = re.compile(r"[A-Z][A-Z0-9_]{2,30}")
+USED = re.compile(r"\$\{([A-Z0-9_]+)\}")
+PASSWORD_A = "Practice-pass-A1"  # The hunter may know its own password. The others are random on every start.
+START_SECONDS = 15  # The manager gives a real app 20 seconds until port 8080 opens.
+MAX_REQUEST, MAX_REPLY = 1024 * 1024, 4 * 1024 * 1024
+
+
+class SetupError(Exception):
+    pass
+
+
+def load(path):
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    known = {"start", "env", "directory", "port", "ready", "steps", "hunter", "other", "plant", "checks"}
+    if not isinstance(data, dict) or set(data) - known or not {"start", "ready", "steps", "hunter", "other", "plant", "checks"} <= set(data):
+        raise SetupError('accounts.json needs "start", "ready", "steps", "hunter", "other", "plant" and "checks", and may have "env", "directory" and "port"')
+    if not isinstance(data["start"], list) or not data["start"] or not all(isinstance(part, str) for part in data["start"]):
+        raise SetupError("start must be a list of words")
+    if not isinstance(data.get("env", {}), dict) or not all(isinstance(value, str) for value in data.get("env", {}).values()):
+        raise SetupError("env must map names to text")
+    if type(data.get("port", 8081)) is not int or not 1024 <= data.get("port", 8081) <= 65535 or data.get("port", 8081) == 8080:
+        raise SetupError("port must be from 1024 to 65535, and not 8080")
+    if not isinstance(data["ready"], str) or not data["ready"].startswith("/"):
+        raise SetupError('ready must be a path, such as "/"')
+    saved = set()
+    for part in ("steps", "plant", "checks"):
+        if not isinstance(data[part], list) or not all(isinstance(step, dict) for step in data[part]):
+            raise SetupError(f"{part} must be a list of requests")
+        for number, step in enumerate(data[part], 1):
+            where = f"{part}, request {number}"
+            if set(step) - {"method", "path", "headers", "json", "form", "status", "save", "secret", "note", "built_in"} or not isinstance(step.get("path"), str) or not step["path"].startswith("/"):
+                raise SetupError(f'{where}: needs a "path" that starts with /, and may have method, headers, json, form, status, save, secret, note and built_in')
+            if "json" in step and "form" in step:
+                raise SetupError(f"{where}: use json or form, not both")
+            for name, source in step.get("save", {}).items():
+                if not NAME.fullmatch(name) or not isinstance(source, str) or not re.match(r"(json|cookie|header|match):.|cookies$", source):
+                    raise SetupError(f'{where}: save maps a NAME to "json:a.b.0", "cookie:NAME", "cookies", "header:NAME" or "match:PATTERN"')
+                saved.add(name)
+            if part == "checks" and type(step.get("secret")) is not bool:
+                raise SetupError(f'{where}: "secret" must be true if the answer must contain the secret, or false if it must not')
+    for part, what in (("hunter", "the logins and record IDs the hunter may use"), ("other", "the logins of the other user, who owns the secret")):
+        if not isinstance(data[part], list) or not data[part] or not all(isinstance(name, str) for name in data[part]) or not set(data[part]) <= saved:
+            raise SetupError(f"{part} must list names that a request saves: {what}")
+    hunter, other = set(data["hunter"]), set(data["other"])
+    if hunter & other:
+        raise SetupError("a name cannot be in both hunter and other: the hunter must never act as the other user")
+    if "{secret}" not in json.dumps(data["plant"]) or not other & used(data["plant"]):
+        raise SetupError("plant must send {secret} somewhere, signed in with a name from other")
+    if "{password_b}" not in json.dumps(data["steps"]):
+        raise SetupError("steps must sign the other user up with the password {password_b}, which is random, so that nobody can sign in as that user")
+    for step in data["steps"] + data["plant"] + data["checks"]:
+        if other & (used(step) | set(step.get("save", {}))) and ("{password_a}" in json.dumps(step) or PASSWORD_A in json.dumps(step)):
+            raise SetupError("the other user must not share the hunter's password")
+    for name, value in passwords(data):
+        if value not in ("{password_a}", "{password_b}", "{password_admin}"):
+            raise SetupError(f"{name}: use {{password_a}}, {{password_b}} or {{password_admin}} as the password, not a fixed one")
+    if not any(hunter & used(step) and not other & used(step) and step.get("status", 200) < 300 for part in ("steps", "checks") for step in data[part] if step.get("secret") is not False):
+        raise SetupError("steps must show that the hunter is signed in: send one request that uses a name from hunter and succeeds")
+    shown = [step for step in data["checks"] if step["secret"] and other & used(step)]
+    hidden = [step for step in data["checks"] if not step["secret"] and hunter & used(step) and not other & used(step)]
+    if not any(same_request(a, b, other, hunter) for a in shown for b in hidden):
+        raise SetupError("checks need the same request twice: once as the other user, who sees the secret, and once as the hunter, who does not. Only the login may differ")
+    return data
+
+
+def used(value):
+    """The saved names that part of the file uses."""
+    return set(USED.findall(json.dumps(value)))
+
+
+def passwords(data):
+    """Every new or typed password in the requests. A built-in one can only be used once, to replace it."""
+    for number, step in enumerate(data["steps"] + data["plant"], 1):
+        if step.get("built_in"):
+            continue
+        waiting = [step.get("json"), step.get("form")]
+        while waiting:
+            value = waiting.pop()
+            if isinstance(value, dict):
+                yield from ((f"request {number}, {key}", item) for key, item in value.items() if re.search("pass|pwd", key, re.I) and isinstance(item, str))
+                waiting += value.values()
+            elif isinstance(value, list):
+                waiting += value
+
+
+def same_request(shown, hidden, other, hunter):
+    """True if both ask for the same thing, so that only the login can explain a different answer."""
+    parts = []
+    for step in (shown, hidden):
+        text = json.dumps([step.get(key) for key in ("method", "path", "json", "form")])
+        parts.append((USED.sub("*", text), USED.findall(text)))
+    return parts[0][0] == parts[1][0] and all(a == b or (a in other and b in hunter) for a, b in zip(parts[0][1], parts[1][1]))
+
+
+def fill(value, names):
+    """Put saved values in place of ${NAME}, and the secret in place of {secret}."""
+    if isinstance(value, dict):
+        return {key: fill(item, names) for key, item in value.items()}
+    if isinstance(value, list):
+        return [fill(item, names) for item in value]
+    if not isinstance(value, str):
+        return value
+
+    def swap(found):
+        if found[1] not in names:
+            raise SetupError(f"{found[1]} was not saved by an earlier request")
+        return str(names[found[1]])
+    exact = USED.fullmatch(value)
+    if exact and exact[1] in names:
+        return names[exact[1]]  # Keeps a number a number.
+    for name in ("secret", "password_a", "password_b", "password_admin"):
+        value = value.replace("{%s}" % name, str(names.get(name, "{%s}" % name)))
+    return USED.sub(swap, value)
+
+
+def pick(source, status, headers, body):
+    kind, _, rest = source.partition(":")
+    cookies = [value.split(";", 1)[0].strip() for name, value in headers if name.lower() == "set-cookie"]
+    if kind == "cookies":
+        return "; ".join(cookies) or None
+    if kind == "cookie":
+        return next((c.split("=", 1)[1] for c in cookies if c.split("=", 1)[0] == rest and "=" in c), None)
+    if kind == "header":
+        return next((value for name, value in headers if name.lower() == rest.lower()), None)
+    if kind == "match":
+        found = re.search(rest, body)
+        return found and (found[1] if found.groups() else found[0])
+    try:
+        value = json.loads(body)
+        for key in rest.split("."):
+            value = value[int(key)] if isinstance(value, list) else value[key]
+        return value if isinstance(value, (str, int)) and not isinstance(value, bool) else None
+    except (ValueError, KeyError, IndexError, TypeError):
+        return None
+
+
+def send(port, step, names):
+    step = {key: fill(value, names) for key, value in step.items() if key not in ("save", "note", "built_in")}
+    headers, body = {"Accept": "*/*", **{key: str(value) for key, value in step.get("headers", {}).items()}}, None
+    path = step["path"]
+    if "json" in step:
+        body, headers["Content-Type"] = json.dumps(step["json"]).encode(), "application/json"
+    elif "form" in step:
+        body = "&".join(f"{quote_plus(str(key))}={quote_plus(str(value))}" for key, value in step["form"].items()).encode()
+        headers["Content-Type"] = "application/x-www-form-urlencoded"
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
+    try:
+        connection.request(step.get("method", "POST" if body is not None else "GET"), path, body, headers)
+        reply = connection.getresponse()
+        return reply.status, reply.getheaders(), reply.read(MAX_REPLY).decode("utf-8", "replace")
+    finally:
+        connection.close()
+
+
+def run(port, steps, names, part):
+    """Send the requests in order. Every answer must have the status that was announced."""
+    for number, step in enumerate(steps, 1):
+        what = f"{part}, request {number} ({step.get('method', '')} {step['path']})".replace("( ", "(")
+        try:
+            status, headers, body = send(port, step, names)
+        except (OSError, http.client.HTTPException, ValueError) as error:
+            raise SetupError(f"{what}: {type(error).__name__}: {error}") from error
+        if step.get("secret") is False and status == 401:
+            raise SetupError(f"{what}: the app answered 401, so the hunter is not signed in and this proves nothing")
+        wanted = step.get("status")
+        if status != wanted if wanted is not None else not 200 <= status < 400:
+            raise SetupError(f"{what}: the app answered {status}{'' if wanted is None else f', not {wanted}'}: {body[:600]}")
+        for name, source in step.get("save", {}).items():
+            names[name] = pick(source, status, headers, body)
+            if names[name] in (None, ""):
+                raise SetupError(f"{what}: {source} is not in the answer: {body[:600]}")
+        if "secret" in step and (names["secret"] in body) is not step["secret"]:
+            raise SetupError(f"{what}: the answer {'does not contain' if step['secret'] else 'contains'} the secret: {body[:600]}")
+
+
+def start_app(config):
+    port = config.get("port", 8081)
+    app = subprocess.Popen(config["start"], cwd=config.get("directory", "/app"), env={**os.environ, "HOST": "127.0.0.1", "PORT": str(port), **config.get("env", {})}, stdin=subprocess.DEVNULL)
+    ends = time.monotonic() + float(os.environ.get("BUGHUNTER_READY_SECONDS", "60"))
+    while True:
+        if app.poll() is not None:
+            raise SetupError(f"the app stopped by itself with exit code {app.returncode}; its own output says why")
+        try:
+            status = send(port, {"path": config["ready"]}, {})[0]
+            if status < 500:
+                return app, port
+        except (OSError, http.client.HTTPException):
+            pass
+        if time.monotonic() > ends:
+            app.kill()
+            raise SetupError(f"the app did not answer on port {port}; it must listen there, on 127.0.0.1 or 0.0.0.0")
+        time.sleep(0.1)
+
+
+def read_request(client):
+    """One request as (head, body), or None if it is not a plain request."""
+    data = b""
+    while b"\r\n\r\n" not in data:
+        part = client.recv(65536)
+        if not part or len(data) > MAX_REQUEST:
+            return None
+        data += part
+    head, body = data.split(b"\r\n\r\n", 1)
+    if re.search(rb"(?im)^transfer-encoding[ \t]*:", head):
+        return None
+    lengths = re.findall(rb"(?im)^content-length[ \t]*:[ \t]*(\d{1,9})[ \t]*\r?$", head)
+    if len(lengths) > 1 or (lengths and int(lengths[0]) > MAX_REQUEST):
+        return None
+    while len(body) < (int(lengths[0]) if lengths else 0):
+        part = client.recv(65536)
+        if not part:
+            return None
+        body += part
+    return head, body
+
+
+def swap_tokens(head, body, names, allowed):
+    """Put the hunter's real logins in place of their stand-ins, encoded for where they are."""
+    line, _, rest = head.partition(b"\r\n")
+    form = re.search(rb"(?im)^content-type[ \t]*:[ \t]*application/x-www-form-urlencoded", rest)
+    for name in sorted(set(allowed) & set(names), key=len, reverse=True):  # Some are only saved by the plant requests.
+        word, value = name.encode(), str(names[name])  # A saved value may be a number.
+        line = line.replace(word, quote(value, safe="").encode())
+        rest = rest.replace(word, value.encode("latin-1", "replace"))
+        body = body.replace(word, (quote_plus(value) if form else json.dumps(value)[1:-1]).encode())
+    rest = re.sub(rb"(?im)^(content-length|connection|keep-alive)[ \t]*:.*(\r\n|\Z)", b"", rest).rstrip(b"\r\n")
+    if body or re.match(rb"(POST|PUT|PATCH) ", line):
+        rest += b"\r\nContent-Length: %d" % len(body)
+    return line + b"\r\n" + rest.lstrip(b"\r\n") + b"\r\nConnection: close\r\n\r\n" + body
+
+
+def forward(client, port, names, allowed):
+    with client:
+        client.settimeout(30)
+        try:
+            request = read_request(client)
+            if request is None:
+                client.sendall(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                return
+            with socket.create_connection(("127.0.0.1", port), timeout=30) as app:
+                app.sendall(swap_tokens(*request, names, allowed))
+                while part := app.recv(65536):
+                    client.sendall(part)
+        except OSError:
+            pass
+
+
+def plant_once(control, port, plant, names, planted):
+    """seed.py connects here with the secret of this run. It works once."""
+    with control:
+        control.settimeout(30)
+        try:
+            secret = control.recv(200).decode("ascii", "replace").strip()
+            if planted.is_set() or not re.fullmatch(r"[a-f0-9]{64}", secret):
+                control.sendall(b"refused")
+                return
+            planted.set()
+            saved = {**names, "secret": secret}
+            run(port, plant, saved, "plant")
+            names.update({name: value for name, value in saved.items() if name != "secret"})
+            control.sendall(b"ok")
+        except SetupError as error:
+            print(f"SETUP: {error}", file=sys.stderr, flush=True)
+            control.sendall(b"failed")
+        except OSError:
+            pass
+
+
+def listen(server, work, *details):
+    while True:
+        client, _ = server.accept()
+        threading.Thread(target=work, args=(client, *details), daemon=True).start()
+
+
+def main():
+    checking, app = sys.argv[1:] == ["--check"], None
+    try:
+        config, began = load(os.environ.get("BUGHUNTER_ACCOUNTS", FOLDER / "accounts.json")), time.monotonic()
+        app, port = start_app(config)
+        names = {"password_a": PASSWORD_A, "password_b": "Bb1-" + secrets.token_hex(12), "password_admin": "Cc1-" + secrets.token_hex(12)}
+        run(port, config["steps"], names, "steps")
+        if checking:
+            if time.monotonic() - began > START_SECONDS:
+                raise SetupError(f"starting and creating the accounts took {time.monotonic() - began:.0f} seconds; the limit is {START_SECONDS}")
+            names["secret"] = secrets.token_hex(32)
+            run(port, config["plant"], names, "plant")
+            run(port, config["checks"], names, "checks")
+            print(json.dumps({"ok": True, "saved": sorted(name for name in names if NAME.fullmatch(name))}), flush=True)
+            app.kill()
+            return 0
+    except (SetupError, OSError, ValueError, re.error) as error:
+        print(f"SETUP: {error}", file=sys.stderr, flush=True)
+        if app:
+            app.kill()
+        return 1
+    place = os.environ.get("BUGHUNTER_CONTROL", CONTROL)
+    Path(place).unlink(missing_ok=True)
+    control = socket.socket(socket.AF_UNIX)
+    control.bind(place)
+    control.listen(1)
+    threading.Thread(target=listen, args=(control, plant_once, port, config["plant"], names, threading.Event()), daemon=True).start()
+    server = socket.create_server(("0.0.0.0", int(os.environ.get("BUGHUNTER_PORT", "8080"))), backlog=64)
+    threading.Thread(target=listen, args=(server, forward, port, names, config["hunter"]), daemon=True).start()
+    return app.wait()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

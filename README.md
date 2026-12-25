@@ -44,6 +44,7 @@ flowchart LR
 | Cheap hunts that only read the code | Working; their findings are unproven until tested |
 | Building and running other apps in isolation (npm, Yarn, pip) | Works on the apps tried so far; accounts and test data are set up by hand |
 | Snapshot, entry-point map, reports, spending caps | Working |
+| One ranked list per project, with possible duplicates marked | Working |
 | Sign-in, session and script injection (XSS) bugs | Saved as unproven leads only |
 | Second-model review, deserialization | Not built |
 | One command from repo to report | Not built |

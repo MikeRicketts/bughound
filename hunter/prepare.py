@@ -1,0 +1,64 @@
+"""Work out how to install and start an app with two practice accounts.
+
+This part only reads the project and talks to the model. Each try is one JSON line to standard
+output, and the answer is one JSON line back. setup/auto_setup.py, outside this container, checks
+the try, builds it in locked-down containers and answers. The model never gets a command line.
+"""
+import json
+from pathlib import Path
+import sys
+
+import loop
+from llm import LLMError
+from tools import FileTools, Tool, ToolError
+
+PROMPT = Path(__file__).resolve().parents[1] / "prompts/setup.md"
+MAX_TRY_BYTES = 60_000
+
+
+class Attempts:
+    def __init__(self, send=sys.stdout, answers=sys.stdin):
+        self.send, self.answers, self.done = send, answers, None
+
+    def _ask(self, message):
+        line = json.dumps(message)
+        if len(line) > MAX_TRY_BYTES:
+            raise ToolError("that is too long")
+        print(line, file=self.send, flush=True)
+        reply = self.answers.readline()
+        if not reply:
+            raise LLMError("the setup program outside this container stopped answering")
+        return json.loads(reply)
+
+    def try_setup(self, app, accounts, notes):
+        if self.done:
+            raise ToolError("the setup has already ended")
+        answer = self._ask({"app": app, "accounts": accounts, "notes": notes})
+        if answer["ok"] or answer["left"] <= 0:
+            self.done = "passed" if answer["ok"] else "out of tries"
+        return answer["text"] + ("" if answer["ok"] else f"\n\nTries left: {answer['left']}.")
+
+    def give_up(self, reason):
+        if self.done:
+            raise ToolError("the setup has already ended")
+        self.done = "gave up: " + reason[:1000]
+        return "Noted. Finish now."
+
+    def missing(self):
+        return None if self.done else "The app is not set up yet. Call try_setup, or give_up if it cannot work."
+
+    def tools(self):
+        return [Tool("try_setup", "Install the app, start it and send the requests. Returns what went wrong, or that it passed.", self.try_setup,
+                     {"app": {"type": "object", "description": "How to install it"}, "accounts": {"type": "object", "description": "How to start it, and the requests"},
+                      "notes": {"type": "string", "description": "What to tell the tester"}}, ("app", "accounts", "notes")),
+                Tool("give_up", "Stop because this app cannot be set up here.", self.give_up, {"reason": {"type": "string"}}, ("reason",))]
+
+
+def run(client, snapshot, folder, send=sys.stdout, answers=sys.stdin):
+    attempts = Attempts(send, answers)
+    start = [{"role": "system", "content": PROMPT.read_text(encoding="utf-8")},
+             {"role": "user", "content": "Set up this project. Start with its README, then how it starts, signs people up and signs them in."}]
+    summary = loop.run(client, "setup", start, [*FileTools(snapshot).tools(), *attempts.tools()], folder, max_turns=60, missing=attempts.missing)
+    summary["result"] = attempts.done or summary["stopped"]
+    print(json.dumps({"summary": summary}), file=send, flush=True)
+    return attempts.done == "passed"

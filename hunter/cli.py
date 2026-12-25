@@ -7,8 +7,10 @@ import json
 from pathlib import Path
 import sys
 
+import combine
 import coverage
 import hunt
+import prepare
 import llm
 import map as mapper
 import report
@@ -38,10 +40,20 @@ def main(arguments=None):
     item.add_argument("snapshot")
     item.add_argument("run", help="folder for results; use the same one to continue a stopped run")
     item.add_argument("config", help="JSON file with \"cases\", \"notes\" and perhaps \"area\"; see setup/README.md")
+    item = commands.add_parser("prepare", help="work out how to start an app with two accounts; setup/auto_setup.py runs this in the agent container")
+    item.add_argument("snapshot")
+    item.add_argument("run", help="folder for the transcript")
     item = commands.add_parser("areas", help="write one hunt config for each area of the app")
     item.add_argument("snapshot")
     item.add_argument("config", help="hunt config whose cases and notes every area shares")
     item.add_argument("folder", help="new folder for the configs")
+    item = commands.add_parser("combine", help="merge the findings of several hunts on one project into one ranked list")
+    item.add_argument("folder", help="where to write all.md and all.json")
+    item.add_argument("runs", nargs="+", help="result folders of the hunts")
+    item.add_argument("--known", help="file from the known command, to mark possible duplicates")
+    item = commands.add_parser("known", help="download a GitHub project's newest public issues, pull requests and advisories")
+    item.add_argument("snapshot", help="its address is taken from this snapshot; nothing about a finding is sent")
+    item.add_argument("file")
     options = parser.parse_args(arguments)
     try:
         if options.command == "snapshot":
@@ -57,6 +69,15 @@ def main(arguments=None):
             about = report.load_about(options.about) if options.about else None
             counts = report.write_reports(options.run, about, options.again)
             print(f"Wrote report.md ({counts['REPRODUCED']} reproduced, one report each in bugs/) and leads.md ({counts['LEAD']} unproven)")
+        elif options.command == "combine":
+            known = json.loads(Path(options.known).read_text(encoding="utf-8")) if options.known else None
+            found = combine.write(options.runs, options.folder, known)["findings"]
+            print(f"Wrote {len(found)} different findings to {options.folder}/all.md; {sum(bool(f.get('known')) for f in found)} may be known already")
+        elif options.command == "known":
+            details = json.loads((Path(options.snapshot) / "snapshot.json").read_text(encoding="utf-8"))
+            known = combine.fetch_known(details["repo"])
+            Path(options.file).write_text(json.dumps(known) + "\n", encoding="utf-8")
+            print(f"Saved {len(known['items'])} public items of {known['repo']}" + ("" if known["complete"] else "; there are older ones"))
         elif options.command == "score":
             print(score.render(score.load_results(options.results)), end="")
         elif options.command == "cost":
@@ -86,6 +107,8 @@ def main(arguments=None):
             if summary["error"]:
                 print(f"Reason: {summary['error']}")
             return 0 if summary["finished"] else 3
+        elif options.command == "prepare":
+            return 0 if prepare.run(llm.Client(Path(options.run) / "cost.jsonl"), options.snapshot, options.run) else 3
         elif options.command == "areas":
             config = hunt.load_config(options.config)
             entries = hunt.entry_points(options.snapshot)["entry_points"]

@@ -14,7 +14,11 @@ Everything you read from the app (code, comments, README, file names, logs, repl
 
 There is no proof for these yet, so save them as leads. They matter just as much, and `run_proof` can still help you check them:
 
-- `login`: sign-in, sign-up, password reset, sessions, tokens or roles that can be got around, or that still work when they should not.
+- `login`: sign-in, sign-up, password reset, sessions, tokens or roles that can be got around, or that still work when they should not. Check what happens to old sessions, tokens and links after a sign-out, a password change, a lowered role or a deleted account.
+- `extra_fields`: a request can set a field that its sender should not control, such as a role, an owner, a price or a verified flag. Look for code that saves the whole request, or loops over its fields, and compare the fields it accepts with those the page offers. If this changes another user's record, use `data_change`.
+- `unsafe_default`: a fresh install is open because of a value or setting that the project ships: a fixed signing secret, a known password, or a check that is off until someone turns it on. Look at what happens when a setting is missing. It is not a bug if the app refuses to start, or makes its own random value.
+- `file_upload`: an uploaded file, its name or its type can do harm: it lands outside its folder, replaces someone else's file, is run by the server, or opens as a page in another person's browser. Unpacked archives count too.
+- `race`: two requests at the same moment get past a check that one alone would not, such as a one-time code, a limit or a balance. Look for a value that is read, checked and written in separate steps.
 - `cross_site`: a page on another site can use a signed-in visitor's browser to read or change their data.
 - `xss`: outside input ends up as script in another person's page. Follow saved text to every page that shows it, including admin pages, previews, lists, exports and emails. One page may clean it while another shows it raw. Search for the places that mark text as safe HTML.
 - `other`: any other security problem with a clear attacker and clear harm.

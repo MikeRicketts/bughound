@@ -551,6 +551,18 @@ stopped. `NOT FINISHED` never means "no bugs". Transcripts and costs are also ke
 Start each new hunt from freshly started containers, because the draft count belongs to one
 hunt. Never restart them to get more tries in the same hunt.
 
+### One list for a whole project
+
+```bash
+python3 hunter/cli.py known runs/snapshots/APP runs/APP-known.json
+python3 hunter/cli.py combine runs/APP-all runs/hunts/APP-* --known runs/APP-known.json
+```
+
+The first command downloads the project's newest public issues, pull requests and advisories.
+Nothing about a finding is sent; the comparison happens here. The second merges findings that
+describe the same bug, ranks them, and marks what may be known already. It can miss a
+duplicate, so search by hand before reporting anything.
+
 ### Reports
 
 Each proven bug gets its own report for the app's developers in `runs/hunts/NAME/bugs/`:
@@ -615,6 +627,25 @@ seconds to start, instead of half a core, 256 MB and 10 seconds. Set `"case"` in
 contain `seed.py`; it may also hold the app's practice settings. The builder also puts the
 source in the `bughunter_case_sources` volume, which the verifier reads to check citations,
 so start the project's containers first.
+
+**Accounts without custom code.** `docker/kit/` starts any app and creates its accounts with
+ordinary requests, listed in `accounts.json`: how to start it, the requests that sign up, log in
+and add records, the request that saves the secret as the other user, and checks that the owner
+can see it and the hunter cannot. The hunter sends a stand-in such as `TOKEN_A`, and the kit swaps
+in the real login, so random tokens are no problem. It never swaps in the other user's,
+and that user's password is random on every start, so the hunter cannot sign in as them.
+`start.py --check` tries all of it and says which request failed. It needs Python in the image, so
+it does not work for Node images yet. It has only run one real app so far.
+
+**Letting a cheap model do the setup.** `python3 setup/auto_setup.py SNAPSHOT NAME` has DeepSeek
+read the project and fill in the install settings and `accounts.json`. Each suggestion is checked,
+built and tried in a container without a network, and the model gets the error if it fails. It
+stops after 8 tries or $0.40. A pass means that the app runs, the owner sees a test secret and
+the hunter does not. The result in `runs/apps/NAME/` looks like a setup made by hand, and uses the
+shared case `project-access`, so a new project needs no change to this repo. It covers Python apps
+that run without a separate database server. On the first real app it passed twice, each time on the
+second try, in about 2 minutes and for about $0.05. A planted leak in that copy was `REPRODUCED`.
+One app does not show how often it works. Load the real keys first, and unload them afterwards.
 
 **What to put in the practice data.** The `seed` program decides what an `idor` proof can show.
 Besides the victim's private records, add records whose access has ended, with the secret in

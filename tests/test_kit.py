@@ -1,0 +1,165 @@
+"""The general starter, against a small app that makes a new random login token each time."""
+import http.client
+import importlib.util
+import json
+import os
+from pathlib import Path
+import secrets
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+KIT = Path(__file__).resolve().parents[1] / "docker/kit"
+spec = importlib.util.spec_from_file_location("kit_start", KIT / "start.py")
+kit = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(kit)
+
+APP = '''
+import json, secrets, sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlsplit
+users, tokens, notes, LEAKY = {}, {}, {}, sys.argv[2] == "leaky"
+class App(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def answer(self, status, body, **headers):
+        data = json.dumps(body).encode()
+        self.send_response(status)
+        for name, value in headers.items(): self.send_header(name.replace("_", "-"), value)
+        self.send_header("Content-Length", str(len(data))); self.end_headers(); self.wfile.write(data)
+    def handle_all(self):
+        url = urlsplit(self.path); query = parse_qs(url.query)
+        raw = self.rfile.read(int(self.headers.get("Content-Length") or 0)); body = json.loads(raw) if raw else {}
+        if url.path == "/health": return self.answer(200, {})
+        if url.path == "/echo": return self.answer(200, {"path": self.path, "headers": self.headers.items(), "body": raw.decode()})
+        if url.path == "/join": users[body["name"]] = body["password"]; return self.answer(201, {})
+        if url.path == "/login":
+            if users.get(body["name"]) != body["password"]: return self.answer(401, {})
+            token = secrets.token_hex(8) + "+/="; tokens[token] = body["name"]
+            return self.answer(200, {"result": {"keys": [token]}}, Set_Cookie=f"sid={token}; Path=/; HttpOnly")
+        me = tokens.get((query.get("key") or [self.headers.get("X-Key")])[0])
+        if not me: return self.answer(401, {})
+        if url.path == "/notes": notes[len(notes) + 1] = (me, body["text"]); return self.answer(201, {"id": len(notes)})
+        owner, text = notes[int(url.path.rsplit("/", 1)[1])]
+        return self.answer(200, {"text": text}) if owner == me or LEAKY else self.answer(403, {})
+    do_GET = do_POST = do_PUT = handle_all
+ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), App).serve_forever()
+'''
+
+
+def free_port():
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+def login(who):
+    return [{"path": "/join", "json": {"name": who, "password": "{password_%s}" % who.lower()}, "status": 201},
+            {"path": "/login", "json": {"name": who, "password": "{password_%s}" % who.lower()}, "save": {f"TOKEN_{who}": "json:result.keys.0", f"COOKIE_{who}": "cookies", f"SID_{who}": "cookie:sid"}}]
+
+
+class KitTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        (self.root / "app.py").write_text(APP)
+        self.port, inner = free_port(), free_port()
+        self.config = {"start": [sys.executable, "app.py", str(inner), "safe"], "directory": str(self.root), "port": inner, "ready": "/health",
+                       "steps": [*login("A"), *login("B"), {"path": "/notes?key=${SID_A}", "json": {"text": "mine"}, "save": {"NOTE_A": "json:id"}}], "hunter": ["TOKEN_A", "COOKIE_A", "NOTE_B"], "other": ["TOKEN_B", "COOKIE_B", "SID_B"],
+                       "plant": [{"path": "/notes", "headers": {"X-Key": "${TOKEN_B}"}, "json": {"text": "{secret}"}, "status": 201, "save": {"NOTE_B": "json:id"}}],
+                       "checks": [{"path": "/notes/${NOTE_B}", "headers": {"X-Key": "${TOKEN_B}"}, "secret": True}, {"path": "/notes/${NOTE_B}", "headers": {"X-Key": "${TOKEN_A}"}, "status": 403, "secret": False}]}
+        self.config["steps"][-1]["path"], self.config["steps"][-1]["headers"] = "/notes", {"X-Key": "${TOKEN_A}"}
+
+    def environment(self):
+        (self.root / "accounts.json").write_text(json.dumps(self.config))
+        return {**os.environ, "BUGHUNTER_ACCOUNTS": str(self.root / "accounts.json"), "BUGHUNTER_CONTROL": str(self.root / "plant.sock"), "BUGHUNTER_PORT": str(self.port), "BUGHUNTER_READY_SECONDS": "10"}
+
+    def check(self):
+        return subprocess.run([sys.executable, str(KIT / "start.py"), "--check"], env=self.environment(), capture_output=True, text=True, timeout=30)
+
+    def serve(self):
+        running = subprocess.Popen([sys.executable, str(KIT / "start.py")], env=self.environment(), stderr=subprocess.DEVNULL)
+        self.addCleanup(lambda: (subprocess.run(["pkill", "-P", str(running.pid)]), running.kill(), running.wait()))
+        for _ in range(100):
+            try:
+                socket.create_connection(("127.0.0.1", self.port), timeout=1).close()
+                return
+            except OSError:
+                time.sleep(0.05)
+        self.fail("the starter did not open its port")
+
+    def ask(self, path, method="GET", body=None, **headers):
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        self.addCleanup(connection.close)
+        connection.request(method, path, body, {name.replace("_", "-"): value for name, value in headers.items()})
+        reply = connection.getresponse()
+        return reply.status, json.loads(reply.read() or b"{}")
+
+    def seed(self, secret):
+        return subprocess.run([sys.executable, str(KIT / "seed.py")], env=self.environment(), input=json.dumps({"secret": secret}).encode(), capture_output=True, timeout=30).returncode
+
+    def test_a_good_setup_passes_its_checks(self):
+        done = self.check()
+        self.assertEqual((done.returncode, json.loads(done.stdout)["ok"]), (0, True), done.stderr)
+
+    def test_a_setup_that_shows_the_secret_to_the_hunter_is_refused(self):
+        self.config["start"][-1] = "leaky"
+        done = self.check()
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("checks, request 2", done.stderr)
+
+    def test_problems_are_explained(self):
+        good = json.dumps(self.config)
+        for change, words in ((lambda c: c["steps"][1]["json"].update(name="nobody"), "steps, request 2 (/login): the app answered 401"),
+                              (lambda c: c["steps"][1]["save"].update(TOKEN_A="json:result.nothing"), "json:result.nothing is not in the answer"),
+                              (lambda c: c["steps"][-1]["headers"].update({"X-Other": "${TOKEN_C}"}), "TOKEN_C was not saved"),
+                              (lambda c: c.update(start=[sys.executable, "-c", "raise SystemExit(3)"]), "exit code 3"),
+                              (lambda c: c.update(hunter=["TOKEN_X"]), "hunter must list"), (lambda c: c.update(checks=c["checks"][:1]), "checks need the same request twice"),
+                              (lambda c: c["checks"][1].update(path="/notes/${NOTE_A}"), "checks need the same request twice"),
+                              (lambda c: c["checks"][1].update(headers={"X-Key": "${TOKEN_B}"}), "checks need the same request twice"),
+                              (lambda c: c["hunter"].append("TOKEN_B"), "cannot be in both"),
+                              (lambda c: [step["json"].update(password="{password_a}") for step in c["steps"][2:4]], "steps must sign the other user up"),
+                              (lambda c: c["steps"][3]["json"].update(password="{password_a}"), "must not share the hunter's password"),
+                              (lambda c: c["steps"][0]["json"].update(password="Known-pass-1"), "not a fixed one"),
+                              (lambda c: c["steps"].pop(), "steps must show that the hunter is signed in"),
+                              (lambda c: (c["checks"][1]["headers"].update({"X-Wrong": "${TOKEN_A}", "X-Key": "x"}), c["checks"][1].pop("status")), "the hunter is not signed in"),
+                              (lambda c: c["plant"][0]["json"].update(text="x"), "plant must send")):
+            self.config = json.loads(good)
+            change(self.config)
+            with self.subTest(words):
+                done = self.check()
+                self.assertEqual(done.returncode, 1)
+                self.assertIn(words, done.stderr)
+
+    def test_the_hunter_gets_its_own_login_and_never_the_other_one(self):
+        self.serve()
+        secret = secrets.token_hex(32)
+        self.assertEqual(self.seed(secret), 0)
+        self.assertEqual(self.ask("/notes/1", X_Key="TOKEN_A"), (200, {"text": "mine"}))
+        self.assertEqual(self.ask("/notes/1?key=TOKEN_A")[0], 200)  # The token holds +/=, so this only works when it is encoded.
+        self.assertEqual(self.ask("/notes/2", X_Key="TOKEN_A")[0], 403)
+        self.assertEqual(self.ask("/notes/NOTE_B", X_Key="TOKEN_A")[0], 403)  # Its ID is known, but not its login.
+        self.assertEqual(self.ask("/notes/2", X_Key="TOKEN_B")[0], 401)
+        self.assertEqual(self.ask("/notes/1")[0], 401)
+
+    def test_the_secret_is_planted_once(self):
+        self.serve()
+        self.assertEqual([self.seed("bad"), self.seed("a" * 64), self.seed("b" * 64)], [64, 0, 65])
+
+    def test_requests_pass_through_unchanged_except_for_the_login(self):
+        self.serve()
+        status, seen = self.ask("/echo?q=%2e%2e%2Fa//b", "POST", b'{"t": "TOKEN_A", "u": "TOKEN_B"}', X_Odd="a:b", Content_Type="application/json")
+        self.assertEqual((status, seen["path"]), (200, "/echo?q=%2e%2e%2Fa//b"))
+        body, headers = json.loads(seen["body"]), dict(seen["headers"])
+        self.assertTrue(body["t"].endswith("+/="))
+        self.assertEqual((body["u"], headers["X-Odd"], headers["Content-Length"]), ("TOKEN_B", "a:b", str(len(seen["body"]))))
+        with socket.create_connection(("127.0.0.1", self.port), timeout=5) as raw:
+            raw.sendall(b"POST /echo HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n")
+            self.assertTrue(raw.recv(100).startswith(b"HTTP/1.1 400"))
+
+
+if __name__ == "__main__":
+    unittest.main()

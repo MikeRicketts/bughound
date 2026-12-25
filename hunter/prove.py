@@ -15,7 +15,7 @@ from report import SEVERITIES
 from tools import Tool, ToolError
 
 BUG_TYPES = ("idor", "path_traversal", "ssrf", "sql_injection", "command_injection", "deserialization", "data_change")
-LEAD_TYPES = ("login", "cross_site", "xss", "other")  # No proof exists for these yet, so they can only be leads.
+LEAD_TYPES = ("login", "extra_fields", "unsafe_default", "file_upload", "race", "cross_site", "xss", "other")  # No proof exists for these yet, so they can only be leads.
 EFFECTS = {"ssrf": ("The server did request the test address.", "The server did not request the test address."),
            "command_injection": ("The app did create the file.", "The app did not create the file."),
            "data_change": ("The victim's data changed.", "The victim's data did not change.")}

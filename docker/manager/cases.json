@@ -11,6 +11,17 @@
       "seed_program": null,
       "source": null
     },
+    "project-access": {
+      "slot": "a",
+      "bug_type": "idor",
+      "proof_family": "project",
+      "app_image": "bughunter/real-project:1.0.0",
+      "proof_timeout_seconds": 60,
+      "control_payload": "1",
+      "seed_program": "/opt/bughunter/seed.py",
+      "source": "real/project-access",
+      "heavy": true
+    },
     "real-a": {
       "slot": "a",
       "bug_type": "none",

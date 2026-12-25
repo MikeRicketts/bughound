@@ -1,0 +1,116 @@
+"""Automatic setup with a scripted model and no containers. Nothing leaves this machine."""
+import io
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / "hunter"), str(ROOT / "setup"), str(ROOT / "tests")]
+import auto_setup
+import llm
+import prepare
+import snapshot
+from test_loop import call, reply
+
+LOGIN = {"path": "/login", "json": {"name": "a"}, "save": {"TOKEN_A": "json:t"}}
+ACCOUNTS = {"start": ["python3", "app.py"], "ready": "/", "hunter": ["TOKEN_A"], "other": ["TOKEN_B"],
+            "steps": [LOGIN, {**LOGIN, "json": {"name": "b", "password": "{password_b}"}, "save": {"TOKEN_B": "json:t"}}, {"path": "/notes?key=${TOKEN_A}", "json": {"text": "mine"}}],
+            "plant": [{"path": "/notes?key=${TOKEN_B}", "json": {"text": "{secret}"}}],
+            "checks": [{"path": "/notes?key=${TOKEN_B}", "secret": True}, {"path": "/notes?key=${TOKEN_A}", "secret": False}]}
+
+
+class AutoSetupTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        (self.root / "repo").mkdir()
+        (self.root / "repo/app.py").write_text("print('hello')\n")
+        (self.root / "repo/requirements.txt").write_text("flask>=3\n")
+        snapshot.create(self.root / "repo", self.root / "snap")
+        (self.root / "out").mkdir()
+        self.setup = auto_setup.Setup(self.root / "snap", self.root / "out", tries=3)
+        self.ran = []
+
+    def tried(self, *results, app=None, accounts=ACCOUNTS):
+        results = list(results)
+
+        def tail(command, seconds, data=None, stop=None):
+            self.ran.append(command)
+            return results.pop(0)
+        with mock.patch.object(auto_setup, "tail", tail), mock.patch("builtins.print"):
+            return self.setup.answer({"app": app or {}, "accounts": accounts, "notes": "Send `?key=TOKEN_A`."})
+
+    def test_a_pass_leaves_a_setup_like_one_made_by_hand(self):
+        answer = self.tried((0, ""), (0, ""))
+        self.assertTrue(answer["ok"])
+        config = auto_setup.build_app.load_config(self.root / "out/app.json")
+        self.assertEqual((config["case"], config["start"][1]), ("project-access", "/opt/bughunter/start.py"))
+        self.assertEqual({p.name for p in (self.root / "out/proof").iterdir()}, {"accounts.json", "seed.py", "start.py"})
+        import hunt
+        saved = hunt.load_config(self.root / "out/hunt.json")
+        self.assertEqual(saved["cases"], {"idor": "project-access"})
+        self.assertIn("`TOKEN_A`", saved["notes"])
+        self.assertIn("/notes?key=${TOKEN_B}", saved["notes"])
+
+    def test_the_app_is_only_built_again_when_its_install_changes(self):
+        self.tried((0, ""), (1, "login failed"))
+        self.assertTrue(self.tried((0, ""))["ok"])
+        self.assertEqual(sum("--try" in command for command in self.ran), 1)
+
+    def test_a_failed_build_is_reported_and_tried_again(self):
+        first = self.tried((1, "no such package"))
+        self.assertEqual((first["ok"], first["left"]), (False, 2))
+        self.assertIn("no such package", first["text"])
+        self.assertTrue(self.tried((0, ""), (0, ""))["ok"])
+
+    def test_bad_suggestions_never_reach_docker(self):
+        for app, accounts, words in (({"base": "evil:1"}, ACCOUNTS, "app may only have"), ({"install": "image"}, ACCOUNTS, "app may only have"),
+                                     ({"proof_files": "/"}, ACCOUNTS, "app may only have"), ({"directory": "../.."}, ACCOUNTS, "directory must be"),
+                                     ({}, {**ACCOUNTS, "hunter": ["TOKEN_B"]}, "Not tried"), ({}, {**ACCOUNTS, "steps": 3}, "Not tried")):
+            with self.subTest(words):
+                self.setup.left = 3
+                self.assertIn(words, self.tried(app=app, accounts=accounts)["text"])
+        self.assertEqual(self.ran, [])
+
+    def test_the_check_runs_locked_down_and_without_a_network(self):
+        command = " ".join(auto_setup.check_command("image"))
+        for part in ("--network none", "--runtime runsc", "--read-only", "--cap-drop ALL", "no-new-privileges:true", "--user 10001:10001"):
+            self.assertIn(part, command)
+        self.assertNotRegex(command, r"--volume|--mount|-v |--privileged|--env [A-Z_]*KEY")
+
+    def test_long_output_and_slow_programs_are_cut_off(self):
+        code, text = auto_setup.tail([sys.executable, "-c", "print('x' * 10**6 + 'end')"], 20)
+        self.assertEqual((code, len(text), text.strip()[-3:]), (0, auto_setup.SHOWN, "end"))
+        code, text = auto_setup.tail([sys.executable, "-c", "import time; time.sleep(30)"], 0.5)
+        self.assertEqual(code, 1)
+        self.assertIn("Stopped after", text)
+
+    def talk(self, replies, answers):
+        replies, sent = list(replies), io.StringIO()
+        config = llm.load_config()
+        config["roles"]["setup"].update(cap_usd=5)
+        client = llm.Client(self.root / "cost.jsonl", config, sleep=lambda _: None)
+        with mock.patch.dict("os.environ", {"DEEPSEEK_API_KEY": "FAKE"}), mock.patch.object(client, "_send", lambda *_: replies.pop(0)):
+            passed = prepare.run(client, self.root / "snap", self.root / "run", sent, io.StringIO("".join(json.dumps(a) + "\n" for a in answers)))
+        return passed, [json.loads(line) for line in sent.getvalue().splitlines()]
+
+    def test_the_model_sees_the_error_and_tries_again(self):
+        one = call("try_setup", app={}, accounts=ACCOUNTS, notes="n")
+        passed, sent = self.talk([reply(calls=[one]), reply("I think it is done."), reply(calls=[one]), reply("Done.")],
+                                 [{"ok": False, "text": "login failed", "left": 2}, {"ok": True, "text": "It passed.", "left": 1}])
+        self.assertTrue(passed)
+        self.assertEqual([sorted(line) for line in sent], [["accounts", "app", "notes"]] * 2 + [["summary"]])
+        self.assertIn("login failed", (self.root / "run/transcript.jsonl").read_text())
+
+    def test_giving_up_is_not_a_pass(self):
+        passed, sent = self.talk([reply(calls=[call("give_up", reason="It needs PostgreSQL.")]), reply("Stopped.")], [])
+        self.assertFalse(passed)
+        self.assertEqual(sent[-1]["summary"]["result"], "gave up: It needs PostgreSQL.")
+
+
+if __name__ == "__main__":
+    unittest.main()

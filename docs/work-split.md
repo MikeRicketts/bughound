@@ -56,6 +56,15 @@ working version of each missing part, and do not polish one of them at the cost 
    request as several users with plain code, and a second model that argues against findings.
 3. Repeat with another project.
 
+Bug types added on 2026-12-25 with the operator: `extra_fields`, `unsafe_default`, `file_upload`
+and `race`, next to `login` and `xss`. The hunter looks for all of them, but they can only be
+leads. Build proofs for `login`, `extra_fields` and `unsafe_default` first; they need the least
+new work. `xss` needs a real browser, `file_upload` needs uploads in proofs, and `race` is hard
+to prove reliably.
+
+A later, separate mode could look for memory bugs in C programs: build with a memory checker,
+feed it odd input, and let the checker decide. Not part of the web hunter, and not started.
+
 ## Order of work until the gate (finished)
 
 Agreed with the operator on 2026-12-24. The foundation is far ahead of the hunter, so
