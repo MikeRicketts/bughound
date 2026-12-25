@@ -19,13 +19,13 @@ from urllib.parse import quote, quote_plus
 
 REQUIRED = ("id", "type", "title", "entry_point", "attacker_needs", "trace", "impact", "state")
 CHECKLIST = (
-    "The program covers this project, version and bug type.",
+    "The project accepts private reports, and its rules cover this version and bug type.",
     "Its rules allow AI-assisted research, and any required disclosure is included.",
     "The bug still reproduces on the latest release.",
     "Existing advisories and issues were checked for duplicates.",
     "I reproduced it myself and can answer questions about it.",
     "It will be reported privately, through the project's stated channel.",
-    "Nothing about it goes in a public portfolio until it is fixed and disclosure is allowed.",
+    "Nothing about it is made public until it is fixed and disclosure is allowed.",
 )
 
 

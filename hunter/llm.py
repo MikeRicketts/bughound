@@ -130,6 +130,10 @@ class Ledger:
             self._read(handle)
             self._append(handle, {"event": "settle", "id": request_id, "usd": usd, **details})
 
+    def requests(self, stage):
+        with self._locked() as handle:
+            return sum(name == stage for name, _ in self._read(handle).values())
+
     def spent(self, stage=None):
         with self._locked() as handle:
             return sum(cost for name, cost in self._read(handle).values() if stage in (None, name))

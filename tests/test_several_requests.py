@@ -184,6 +184,15 @@ class CoverageTests(AreaBase):
         self.assertIsNone(self.cover().missing())  # A restart keeps it.
         self.assertIn("2 of 2 entry points closed (1 tested, 1 protected, 0 not reachable), 2 different", covered.summary())
 
+    def test_a_hunter_with_too_few_suspicions_is_behind(self):
+        self.area["min_suspicions"] = 1
+        covered = self.cover()
+        self.assertIn("written down 0 suspicions and need at least 1", covered.behind())
+        covered.note("a.js", 1, "app.get('/one', f);", "Nothing here checks who is asking.", "Ask for another user's record by its ID.")
+        self.assertIsNone(covered.behind())
+        self.area["min_suspicions"] = 0
+        self.assertIsNone(self.cover().behind())
+
     def test_the_second_pass_needs_rules_and_new_tests_with_several_requests(self):
         self.area["min_rules"] = 2
         after = [{"method": "GET", "route": "/b"}]
@@ -234,12 +243,18 @@ class CoverageTests(AreaBase):
         self.assertIn("It ran out of tests", covered.summary())
 
     def test_areas_hold_every_entry_point_once(self):
-        entries = [{"file": f"r/{name}.js", "kind": kind} for name, kind, count in (("a", "route", 5), ("b", "route", 20), ("c", "route", 4), ("d", "route", 8), ("e", "middleware", 3)) for _ in range(count)]
-        self.assertEqual(coverage.split(entries + [{"file": "s/f.js", "kind": "upload"}]), [["r/a.js"], ["r/b.js"], ["r/c.js", "r/d.js"], ["s/f.js"]])
+        entries = [{"file": f"r/{name}.js", "kind": kind, "line": 1, "method": "", "path": ""} for name, kind, count in (("a", "route", 5), ("b", "route", 20), ("c", "route", 4), ("d", "route", 8), ("e", "middleware", 3)) for _ in range(count)]
+        entries = [{**entry, "line": number} for number, entry in enumerate(entries, 1)]
+        areas = coverage.split(entries + [{**entries[0], "file": "s/f.js", "kind": "upload"}])
+        self.assertEqual(areas, [{"files": ["r/a.js", "r/c.js"]}, {"files": ["r/b.js"], "lines": [1, 15]}, {"files": ["r/b.js"], "lines": [16, 10 ** 6]}, {"files": ["r/d.js"]}, {"files": ["s/f.js"]}])
+        self.assertEqual([len(coverage.in_area(entries, area)) for area in areas], [9, 10, 10, 8, 0])
+        for area in areas:
+            coverage.check_area({"name": "x", **area})
+        self.assertEqual(coverage.split([{**entries[0], "line": 7} for _ in range(40)]), [{"files": ["r/a.js"], "lines": [1, 10 ** 6]}])
 
     def test_bad_areas_are_refused(self):
         for area in ({}, [], {"name": "x"}, {"name": "", "files": ["a"]}, {"name": "x", "files": []}, {"name": "x", "files": "a"}, {"name": "x", "files": ["a"], "min_tests": 0},
-                     {"name": "x", "files": ["a"], "min_tests": True}, {"name": "x", "files": ["a"], "min_rules": 11}, {"name": "x", "files": ["a"], "min_rules": True}, {"name": "x", "files": ["a"], "min_suspicions": 16}, {"name": "x", "files": ["a"], "fresh": 1}, {"name": "x", "files": ["a"], "extra": 1}):
+                     {"name": "x", "files": ["a"], "min_tests": True}, {"name": "x", "files": ["a"], "min_rules": 11}, {"name": "x", "files": ["a"], "min_rules": True}, {"name": "x", "files": ["a"], "min_suspicions": 16}, {"name": "x", "files": ["a"], "fresh": 1}, {"name": "x", "files": ["a"], "lines": [5, 2]}, {"name": "x", "files": ["a"], "lines": [1]}, {"name": "x", "files": ["a"], "extra": 1}):
             with self.subTest(area=area), self.assertRaises(ValueError):
                 coverage.check_area(area)
 

@@ -14,6 +14,8 @@
     "map_small": {"provider": "ollama", "model": "gpt-oss:20b", "num_ctx": 16384, "max_output": 2000, "max_requests": 400},
     "hunt": {"provider": "openrouter", "model": "moonshotai/kimi-k3.1-pro", "effort": "high", "max_output": 16000, "cap_usd": 3.00, "max_requests": 150},
     "second_look": {"provider": "deepseek", "model": "deepseek-flash", "effort": "high", "max_output": 16000, "cap_usd": 0.50, "max_requests": 150, "enabled": false},
+    "read": {"provider": "openrouter", "model": "moonshotai/kimi-k3.1-pro", "effort": "high", "max_output": 16000, "cap_usd": 1.00, "max_requests": 120},
+    "read_cheap": {"provider": "deepseek", "model": "deepseek-flash", "effort": "high", "max_output": 16000, "cap_usd": 0.30, "max_requests": 120},
     "escalate": {"provider": "openrouter", "model": "moonshotai/kimi-k3.1-pro", "effort": "high", "max_output": 16000, "cap_usd": 1.20, "max_requests": 60},
     "challenge": {"provider": "deepseek", "model": "deepseek-flash", "effort": "high", "max_output": 8000, "cap_usd": 0.30, "max_requests": 20},
     "challenge_other": {"provider": "openrouter", "model": "moonshotai/kimi-k3.1-pro", "effort": "high", "max_output": 8000, "cap_usd": 0.30, "cap_group": "challenge", "max_requests": 20},

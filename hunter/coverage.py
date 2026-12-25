@@ -24,6 +24,7 @@ SKIP = {"middleware", "controller"}  # These hold routes; they are not requests 
 DEFAULT_TESTS = 8
 AREA_SIZE = 12
 RESULTS = ("tested", "protected", "not_reachable")
+READ_RESULTS = ("lead", "protected", "not_reachable")  # When there is no running copy to test.
 DEFAULT_RULES = 3
 SEVERAL_TESTS = 4  # Tests with several requests that the second pass needs.
 DEFAULT_SUSPICIONS = 6
@@ -42,12 +43,14 @@ Record each rule with `close_rule`."""
 
 def check_area(area):
     """Raise ValueError unless this is a usable "area" from a hunt config."""
-    if not isinstance(area, dict) or not {"name", "files"} <= set(area) <= {"name", "files", "focus", "min_tests", "min_rules", "min_suspicions", "fresh"}:
-        raise ValueError('an area needs "name" and "files", and may have "focus", "min_tests", "min_rules", "min_suspicions" and "fresh"')
+    if not isinstance(area, dict) or not {"name", "files"} <= set(area) <= {"name", "files", "lines", "focus", "min_tests", "min_rules", "min_suspicions", "fresh"}:
+        raise ValueError('an area needs "name" and "files", and may have "lines", "focus", "min_tests", "min_rules", "min_suspicions" and "fresh"')
     if not all(isinstance(area.get(key, ""), str) for key in ("name", "focus")) or not area["name"]:
         raise ValueError("the area's name and focus must be text")
     if not isinstance(area["files"], list) or not area["files"] or not all(isinstance(name, str) for name in area["files"]):
         raise ValueError("the area's files must be a list of paths inside the app")
+    if "lines" in area and not (isinstance(area["lines"], list) and len(area["lines"]) == 2 and all(type(n) is int for n in area["lines"]) and 1 <= area["lines"][0] <= area["lines"][1]):
+        raise ValueError("lines must be the first and last line of the area")
     if type(area.get("min_tests", DEFAULT_TESTS)) is not int or not 1 <= area.get("min_tests", DEFAULT_TESTS) <= 30:
         raise ValueError("min_tests must be a whole number from 1 to 30")
     if type(area.get("min_rules", DEFAULT_RULES)) is not int or not 0 <= area.get("min_rules", DEFAULT_RULES) <= 10:
@@ -61,32 +64,41 @@ def check_area(area):
 
 def in_area(entries, area):
     """The area's entry points in a fixed order, so their numbers survive a restart."""
-    return sorted((e for e in entries if e["file"] in area["files"] and e["kind"] not in SKIP),
+    first, last = area.get("lines") or (0, float("inf"))
+    return sorted((e for e in entries if e["file"] in area["files"] and e["kind"] not in SKIP and first <= e["line"] <= last),
                   key=lambda e: (e["file"], e["line"], e["method"], e["path"]))
 
 
 def split(entries, size=AREA_SIZE):
-    """Group files into areas of about this many entry points. Files are never split."""
-    counts = {}
+    """Group files into areas of about this many entry points. Only a very large file is split, by line."""
+    counts, areas, total, large = {}, [], 0, []
     for entry in entries:
         if entry["kind"] not in SKIP:
-            counts[entry["file"]] = counts.get(entry["file"], 0) + 1
-    areas, total = [], 0
+            counts.setdefault(entry["file"], []).append(entry["line"])
+    for name in sorted(counts):
+        lines, parts = sorted(counts[name]), round(len(counts[name]) / size)
+        if parts > 1:
+            starts = sorted({lines[len(lines) * part // parts] for part in range(parts)}) + [10 ** 6 + 1]
+            starts[0] = 1
+            large += [{"files": [name], "lines": [first, after - 1]} for first, after in zip(starts, starts[1:])]
+    counts = {name: len(lines) for name, lines in counts.items() if round(len(lines) / size) <= 1}
     for name in sorted(counts):
         if not areas or total + counts[name] > size or Path(name).parent != Path(areas[-1][-1]).parent:
             areas.append([])
             total = 0
         areas[-1].append(name)
         total += counts[name]
-    return areas
+    return sorted([{"files": names} for names in areas] + large, key=lambda area: (area["files"][0], area.get("lines", [0])[0]))
 
 
 class Coverage:
-    def __init__(self, area, entries, proofs, folder):
+    def __init__(self, area, entries, proofs, folder, reading=False):
+        self.reading, self.results = reading, READ_RESULTS if reading else RESULTS
+        self.outcomes = tuple(name for name in OUTCOMES if name != "tested" or not reading)
         self.area, self.proofs, self.path = area, proofs, Path(folder) / "coverage.json"
         self.entries = in_area(entries, area)
-        self.need = area.get("min_tests", DEFAULT_TESTS)
-        self.need_rules = area.get("min_rules", DEFAULT_RULES)
+        self.need = 0 if reading else area.get("min_tests", DEFAULT_TESTS)
+        self.need_rules = 0 if reading else area.get("min_rules", DEFAULT_RULES)
         saved = json.loads(self.path.read_text(encoding="utf-8")) if self.path.exists() else {}
         self.closed, self.second = saved.get("closed", {}), saved.get("second_pass")
         self.need_suspicions = area.get("min_suspicions", DEFAULT_SUSPICIONS)
@@ -101,10 +113,10 @@ class Coverage:
         words = {"type": "string"}
         return [Tool("close_entry", "Say how one entry point in your area ended. The hunt can only finish when all are closed.", self.close, {
             "number": {"type": "integer", "description": "Its number in the list of your area"},
-            "result": {"type": "string", "enum": list(RESULTS), "description": "tested: you sent a run_proof against it. "
+            "result": {"type": "string", "enum": list(self.results), "description": ("lead: you saved a bug in it with record_finding. " if self.reading else "tested: you sent a run_proof against it. ") +
                        "protected: a check stops every attack you could think of. not_reachable: an attacker cannot use it"},
             "reason": {"type": "string", "description": "What you tried, or how the check works and why it cannot be got around"},
-            "idea": {"type": "string", "description": "For tested: the idea name you used in run_proof"},
+            "idea": {"type": "string", "description": f"For {self.results[0]}: the idea name you used"},
             "file": words, "line": {"type": "integer"},
             "code": {"type": "string", "description": "For the other two: the exact line that protects it or makes it unreachable"},
         }, ("number", "result", "reason"))] + ([Tool("close_rule", "Second pass only: record one rule that grants access, and what happened when you tried to make it true yourself.", self.close_rule, {
@@ -124,8 +136,8 @@ class Coverage:
             "attack": {"type": "string", "description": "What an attacker would send, and what they would gain"},
         }, ("file", "line", "code", "doubt", "attack")), Tool("settle_suspicion", "Say how one of your suspicions ended.", self.settle, {
             "number": {"type": "integer", "description": "The number note_suspicion gave it"},
-            "result": {"type": "string", "enum": list(OUTCOMES), "description": "tested: a run_proof answered it. blocked: another line stops it. "
-                       "lead: you could not settle it, and saved it with record_finding"},
+            "result": {"type": "string", "enum": list(self.outcomes), "description": ("" if self.reading else "tested: a run_proof answered it. ") + "blocked: another line stops all of the harm. If it only stops part of it, so that one protection is still lost, that is a lead. "
+                       "lead: you could not settle it, or only part of it is stopped, and you saved it with record_finding"},
             "reason": {"type": "string", "description": "What happened, in a full sentence"},
             "idea": {"type": "string", "description": "For tested and lead: the idea name"},
             "blocked_by": {"type": "object", "description": "For blocked: the line that stops it",
@@ -156,8 +168,8 @@ class Coverage:
         item = next((item for item in self._mine() if item["number"] == number), None)
         if item is None:
             raise ToolError("that is not the number of one of your suspicions")
-        if result not in OUTCOMES:
-            raise ToolError(f"result must be one of: {', '.join(OUTCOMES)}")
+        if result not in self.outcomes:
+            raise ToolError(f"result must be one of: {', '.join(self.outcomes)}")
         if len(reason.strip()) < 20:
             raise ToolError("give the reason in a full sentence")
         settled = {"result": result, "reason": reason}
@@ -190,9 +202,17 @@ class Coverage:
             parts.append("Settle these suspicions with settle_suspicion:\n" + "\n".join(f"{i['number']}. {i['file']}:{i['line']} {i['doubt'][:200]}" for i in self._unsettled()))
         return parts
 
+    def behind(self):
+        """What to say early in the run when too few suspicions are written down, or None."""
+        noted, need = len(self._mine()), self._need_noted()
+        if noted >= need or self.used_up():
+            return None
+        return (f"You have written down {noted} suspicions and need at least {need}. Stop opening new files for now. Go through what you have already read and "
+                "write down the places that take something for granted, one note_suspicion call each. They do not have to be certain. Then go on.")
+
     def used_up(self):
         """No more tests are possible in this round."""
-        return self.proofs.data["out_of_tests"] or (self.fresh is None and self.area.get("fresh", True) and self.proofs.data["tries"] >= FIRST_TRIES)
+        return self.proofs.data["out_of_tests"] or (not self.reading and self.fresh is None and self.area.get("fresh", True) and self.proofs.data["tries"] >= FIRST_TRIES)
 
     def gate(self):
         """Why run_proof may not run now, or None."""
@@ -229,14 +249,18 @@ class Coverage:
     def close(self, number, result, reason, idea="", file="", line=0, code=""):
         if not 1 <= number <= len(self.entries):
             raise ToolError(f"choose a number from 1 to {len(self.entries)}")
-        if result not in RESULTS:
-            raise ToolError(f"result must be one of: {', '.join(RESULTS)}")
+        if result not in self.results:
+            raise ToolError(f"result must be one of: {', '.join(self.results)}")
         if len(reason.strip()) < 20:
             raise ToolError("give the reason in a full sentence")
         record = {"entry": self.describe(number), "result": result, "reason": reason}
         if result == "tested":
             if idea not in self.proofs.data["drafts"]:
                 raise ToolError("tested needs the name of an idea that run_proof has already run")
+            record["idea"] = idea
+        elif result == "lead":
+            if idea not in [finding["id"] for finding in self.proofs.data["findings"]]:
+                raise ToolError("save it with record_finding first, then give that idea name")
             record["idea"] = idea
         else:
             step = {"file": file, "line": line, "code": code}
@@ -245,6 +269,8 @@ class Coverage:
         self.closed[str(number)] = record
         self.save()
         left = len(self.entries) - len(self.closed)
+        if self.reading:
+            return f"Closed. {left} left in this area."
         return f"Closed. {left} left in this area, {self.tests()} of at least {self.need} different tests sent."
 
     def close_rule(self, file, line, code, condition, attempt, idea="", blocked_by=None):
@@ -312,9 +338,9 @@ class Coverage:
 
     def summary(self):
         self.save()
-        counts = {name: sum(item["result"] == name for item in self.closed.values()) for name in RESULTS}
+        counts = {name: sum(item["result"] == name for item in self.closed.values()) for name in self.results}
         return (f"Area {self.area['name']}: {len(self.closed)} of {len(self.entries)} entry points closed "
-                f"({counts['tested']} tested, {counts['protected']} protected, {counts['not_reachable']} not reachable), {self.tests()} different tests sent" + self._second_summary() + self._fresh_summary())
+                f"({', '.join(f'{number} ' + name.replace('_', ' ') for name, number in counts.items())}), {'read only' if self.reading else f'{self.tests()} different tests sent'}" + self._second_summary() + self._fresh_summary())
 
     def _fresh_summary(self):
         text = ""
@@ -323,7 +349,7 @@ class Coverage:
             text = f". Suspicions: {len(self.suspicions)} written down ({done.count('tested')} tested, {done.count('blocked')} blocked, {done.count('lead')} saved as leads, {len(self.suspicions) - len(done)} open)"
         if self.fresh:
             return text + f". Fresh hunter: {self.tests() - self.fresh['began_at']} new tests"
-        return text + (". The fresh hunter did not start" if self.area.get("fresh", True) else "")
+        return text + (". The fresh hunter did not start" if self.area.get("fresh", True) and not self.reading else "")
 
     def _second_summary(self):
         if not self.need_rules:

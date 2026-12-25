@@ -1,35 +1,35 @@
 # Repo-First AI Bug Hunter: Blueprint
 
-**Status:** draft 6, 2026-12-23 (Kimi is now the main hunter). This is a separate design from `BLUEPRINT.md` and `BLUEPRINT-v1.6.md`.
+**Status:** draft 7, 2026-12-25 (new goal). This is a separate design from `BLUEPRINT.md` and `BLUEPRINT-v1.6.md`.
 **[VERIFY]** marks a fact to check before relying on it.
 
-**Current status:** The container foundation and owned multi-request proof stages
-3.1–3.6 are implemented and tested. The reading-only model trial passed: 4 of 5
-known bugs found, 2 needed (Section 5.2). Owned vulnerable/fixed practice bugs have
-been executed and reproduced, including form/path and authenticated sequences. No
-hunter or real-target exploit has run; SQL injection and deserialization remain for
-a separately approved stage. One setup-only `real-a` app was built with locked
-production packages and a pinned Node base, passed isolation and normal smoke,
-and was cleaned up without bug testing.
+**Current status:** The hunter has found and proved known bugs in four real apps, with no
+false proof on their fixed versions. Finding, proving and reporting work for the bug types it
+supports. Still missing: setting up a new app without work by hand, sign-in and session
+proofs, and the challenge step. `docs/work-split.md` has the current order of work, and
+`docs/review-log.md` the test results.
 
 ## 1. Goal
 
-Point the tool at an open-source web app. An AI agent looks for vulnerabilities, proves each one against a local copy, and drafts a report for a human to submit.
+Point the tool at an open-source web app. An AI agent looks for vulnerabilities, proves each one against a local copy, and drafts a report for a human to check and send.
 
-It should produce two things:
+Success means that it works on projects it has not seen before:
 
-1. **Bounty submissions** that already include a working reproduction.
-2. **A measured result** for a portfolio: "found X of N real vulnerabilities, with Y false alarms, at $Z per repo".
+1. **Find:** read the whole project, not only files a person picked.
+2. **Prove:** show each bug on a private local copy. What cannot be shown is called unproven.
+3. **Report:** say what is wrong, how to see it, why it matters and how to fix it, so that a person only makes light edits.
+4. **Stay practical:** cheap, safe and mostly hands-off.
 
-**We do not know yet whether it can find real bugs.** Milestone 1 exists to answer that cheaply. Nothing beyond it gets built until it passes.
+One question decides whether work is worth doing: does it help the tool find, prove or report
+real bugs in a project it has not seen? A better score on apps we already know is not the goal.
 
 ### Scope
 
 | In | Out |
 |---|---|
-| Public repos with a bounty program or a security policy | Live websites and any third-party server |
+| Public repos that we can run locally. To report a bug, the project needs a private way to receive it | Live websites and any third-party server |
 | Web apps and APIs in Python or JavaScript/TypeScript | Libraries, mobile apps, native code |
-| The six bug types in Section 4 | Reflected XSS (needs a browser to prove), DoS, dependency CVEs, missing headers, best-practice advice |
+| The bug types in Section 4 | Reflected XSS (needs a browser to prove), DoS, dependency CVEs, missing headers, best-practice advice |
 | Draft reports | Automatic submission |
 
 ## 2. How it works
@@ -44,8 +44,8 @@ repo @ pinned commit
   MAP         list entry points, rank the riskiest          local model, $0
       |
       v
-  HUNT        one agent, all six bug types                  Kimi K3.1 Pro
-      |       reads code, writes proofs, tries them         (optional second look:
+  HUNT        one area at a time, all bug types              Kimi K3.1 Pro
+      |       reads code, writes proofs, tries them         (cheap first reading:
       |                                                      DeepSeek V4.1 Flash)
       +---- promising but unproven ----> ESCALATE           Kimi, fresh session
       |                                     |
@@ -60,7 +60,7 @@ repo @ pinned commit
   REPORT      draft for human review                        code + local model
 ```
 
-The stronger model hunts, because it did clearly better in the reading trial. The cheap one reviews its findings and can add a second look.
+Decided on 2026-12-25: the cheap model reads first, more than once if needed, because it found about as much per try for a fifth of the cost. The stronger model is for promising areas and for proving bugs. Hunts with proofs still use Kimi by default.
 
 ### Rules
 
@@ -121,7 +121,7 @@ The agent sends `run_proof` a script and payload as text. These are drafts: the 
 - The ranking only sets the order. It never removes anything, so a weak local model can slow a hunt but cannot hide code from it.
 - Time limit: 15 minutes. Anything not reached is passed on as "unranked".
 
-**Hunt (Kimi).** One agent covers all six bug types in Section 4, with its own app copy.
+**Hunt (Kimi).** One agent covers one area and all bug types in Section 4, with its own app copy.
 
 **Second look (DeepSeek, off by default).** A separate agent with the same instructions and its own app copy, run alongside the main hunt. It does not see Kimi's findings. In the reading trial it found nothing Kimi missed, so it stays off until Milestone 3 shows that it adds something.
 
@@ -422,7 +422,7 @@ A case counts as **found** when the proof passes on the vulnerable version, fail
 
 Five cases is a weak filter: even a tool with only a 20% chance of finding each bug passes this gate about 37% of the time, counting the one-of-five retry. So the written analysis of every miss — not the count — is the real output of Milestone 1.
 
-### Milestone 2: make findings submittable
+### Milestone 2: make findings ready to report
 
 - Challenge step: a model from a different lab than the finding's author gets the finding, code and proof, and argues that it is intended, already prevented or unrealistic. Its objections appear in the report. It cannot delete a reproduced finding.
 - Merge findings with the same root cause.
@@ -440,23 +440,23 @@ Five cases is a weak filter: even a tool with only a 20% chance of finding each 
 
 *Done when:* one command regenerates the results table from saved runs.
 
-### Milestone 4: first bounty targets
+### Milestone 4: projects it has not seen
 
-- Choose 3 to 5 projects with active programs, using the Section 7 checklist.
+- Choose 3 to 5 projects that the tool can run and that accept private reports.
 - Write the app setup for each by hand, logging hours as in 1b. If the median is above about half a day per app, the repo-first premise needs model-assisted setup or narrower targets before going further.
-- Track every submission: accepted, duplicate, rejected, paid, and hours spent.
+- Track every report: accepted, duplicate or rejected, and hours spent.
 
 *Done when:* the first batch has responses. Use the results to choose the next bug types and targets.
 
 ## 7. Before submitting anything
 
-- [ ] The program covers this project, version and bug type.
+- [ ] The project accepts private reports, and its rules cover this version and bug type.
 - [ ] Its rules allow AI-assisted research, and any required disclosure is included.
 - [ ] The bug still reproduces on the latest release.
 - [ ] Existing advisories and issues were checked for duplicates.
 - [ ] A human reproduced it and understands it well enough to answer questions.
 - [ ] It is reported privately, through the project's stated channel.
-- [ ] Nothing about it goes in the public portfolio until it is fixed and disclosure is allowed.
+- [ ] Nothing about it is made public until it is fixed and disclosure is allowed.
 
 ## 8. Known limits
 
@@ -465,8 +465,7 @@ Five cases is a weak filter: even a tool with only a 20% chance of finding each 
 - Popular projects are already being searched by other people with AI tools, so duplicates are likely.
 - A clean result means "nothing found in what was checked", not "secure".
 - Setup, seeding and credentials for a real target can cost more than the hunt itself, and some apps are impractical to stand up at all.
-- Deserialization is only proven when a direct sink exists (such as Python `pickle`); bugs needing a gadget chain will show as leads, below bounty standard.
-- Payouts are not guaranteed, even for valid bugs.
+- Deserialization is only proven when a direct sink exists (such as Python `pickle`); bugs needing a gadget chain will show as leads.
 
 ## 9. Layout
 

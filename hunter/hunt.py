@@ -25,18 +25,23 @@ Do not repeat its tests. Read the code yourself, look where it did not look, and
 First write down at least {suspicions} suspicions of your own with `note_suspicion`. Then send at least {tests} new tests with `run_proof`, and settle each suspicion with `settle_suspicion`. You have {tries} tries.
 
 {notes}"""
+READING = """This is a review by reading only. There is no running copy of the app, so `run_proof` does not exist here and nothing can be proved. Ignore what your instructions say about sending tests. Follow the code as far as it goes instead, and save every bug you can explain with `record_finding`. Say in `missing` what a test would have to show."""
+READ_LIMITS = {"max_turns": 100, "max_seconds": 2700}  # A cheap model takes many small turns; the cost cap still applies.
+ROLES = ("hunt", "read", "read_cheap")
 RANKS = {"high": 0, "medium": 1, "low": 2, "unranked": 3}
 
 
 def load_config(path):
     """Written by a person: which bug types can be proved on this app, and how it is set up."""
     config = json.loads(Path(path).read_text(encoding="utf-8"))
-    if not isinstance(config, dict) or set(config) - {"area"} != {"cases", "notes"} or not isinstance(config["notes"], str):
-        raise ValueError("the hunt config needs \"cases\" and \"notes\", and may have \"area\"")
+    if not isinstance(config, dict) or set(config) - {"area", "role"} != {"cases", "notes"} or not isinstance(config["notes"], str):
+        raise ValueError("the hunt config needs \"cases\" and \"notes\", and may have \"area\" and \"role\"")
     if not isinstance(config["cases"], dict) or not all(k in BUG_TYPES and isinstance(v, str) for k, v in config["cases"].items()):
         raise ValueError(f"cases must map a bug type to a case ID; the types are {', '.join(BUG_TYPES)}")
     if "area" in config:
         coverage.check_area(config["area"])
+    if "role" in config and (config["role"] not in ROLES or (config["role"] != "hunt") != (not config["cases"])):
+        raise ValueError("role must be hunt with cases, or read or read_cheap without any")
     return config
 
 
@@ -45,18 +50,21 @@ def entry_points(snapshot):
     return json.loads(saved.read_text(encoding="utf-8")) if saved.exists() else mapper.list_entry_points(snapshot)
 
 
-def area_lines(found, area):
+def area_lines(found, area, reading=False):
     """The numbered entry points this hunt must close, and a short note about the rest."""
     mine = coverage.in_area(found["entry_points"], area)
     lines = [f"## Your area: {area['name']}", "", "Hunt here only. Read other files when the path leads there. Other hunts cover the rest of the app.", "",
-             "Files: " + ", ".join(area["files"]), ""]
+             "Files: " + ", ".join(area["files"]) + (f", lines {area['lines'][0]} to {area['lines'][1]}" if "lines" in area else ""), ""]
     if area.get("focus"):
         lines += [area["focus"], ""]
     noted, tries = area.get("min_suspicions", coverage.DEFAULT_SUSPICIONS), coverage.FIRST_TRIES if area.get("fresh", True) else MAX_DRAFTS
     if noted:
         lines += [f"First read the code and write down at least {noted} suspicions with `note_suspicion`: places where the code takes something for granted that an attacker might control. "
-                  "You cannot test before that. Settle each one with `settle_suspicion`. If you cannot settle a suspicion, save it as a lead instead of dropping it.", ""]
-    lines += [f"Send at least {area.get('min_tests', coverage.DEFAULT_TESTS)} different tests with `run_proof`, and close every entry point below with `close_entry`. "
+                  + ("" if reading else "You cannot test before that. ") + "Settle each one with `settle_suspicion`. If you cannot settle a suspicion, save it as a lead instead of dropping it.", ""]
+    if reading:
+        lines += ["Close every entry point below with `close_entry`. You cannot finish before that.", ""]
+    else:
+        lines += [f"Send at least {area.get('min_tests', coverage.DEFAULT_TESTS)} different tests with `run_proof`, and close every entry point below with `close_entry`. "
               f"You cannot finish before that. In this area you have {tries} tries in total."
               + (" When you say you are finished, you get a second pass about access rules. Keep about 12 of your tries for it."
                  if area.get("min_rules", coverage.DEFAULT_RULES) else ""), ""]
@@ -64,7 +72,7 @@ def area_lines(found, area):
     return lines + (listed or ["The script found no entry points in these files. Find out which routes lead into them."])
 
 
-def opening(snapshot, notes="", area=None, extra=""):
+def opening(snapshot, notes="", area=None, extra="", reading=False):
     """The first two messages. They depend only on saved files, so a stopped run can resume."""
     snapshot = Path(snapshot)
     found = entry_points(snapshot)
@@ -78,8 +86,8 @@ def opening(snapshot, notes="", area=None, extra=""):
     readme = next((p for p in sorted(root.iterdir()) if p.is_file() and p.name.lower().startswith("readme")), None)
     about = readme.read_text(encoding="utf-8", errors="replace")[:MAX_README] if readme else "There is no README."
     task = "\n".join([
-        "Review this app.", "", "## Notes for testing this app", "", notes or "None. Proofs are not set up, so record leads only.",
-        "", loop.UNTRUSTED.strip(), "", *(area_lines(found, area) if area else
+        "Review this app.", "", "## Notes for testing this app", "", *([READING, ""] if reading else []), notes or "None. Proofs are not set up, so record leads only.",
+        "", loop.UNTRUSTED.strip(), "", *(area_lines(found, area, reading) if area else
                                           ["## Entry points", "", *(lines or ["None were found by the script. Look for them yourself."])]),
         "", "## Top folder", "", *tree, "", "## README", "", about]) + extra
     return [{"role": "system", "content": PROMPT.read_text(encoding="utf-8")}, {"role": "user", "content": task}]
@@ -91,13 +99,18 @@ def run(client, snapshot, folder, cases=None, notes="", role="hunt", area=None, 
     target = {"repo": details.get("repo"), "commit": details.get("commit")}
     proofs = ProofTools(cases or {}, files, folder, target, model=client.config["roles"][role]["model"], **({"send": options.pop("send")} if "send" in options else {}))
     if area is None:
-        return loop.run(client, role, opening(snapshot, notes), files.tools() + proofs.tools(), folder, **options)
+        return loop.run(client, role, opening(snapshot, notes, reading=not cases), files.tools() + proofs.tools(), folder, **options)
     for name in area["files"]:
         if not files.resolve(name).is_file():
             raise ValueError(f"the area names {name}, which is not a file")
-    covered = coverage.Coverage(area, entry_points(snapshot)["entry_points"], proofs, folder)
+    reading = not cases
+    covered = coverage.Coverage(area, entry_points(snapshot)["entry_points"], proofs, folder, reading)
+    if reading:
+        summary = loop.run(client, role, opening(snapshot, notes, area, reading=True), files.tools() + proofs.tools() + covered.tools(), folder,
+                           missing=covered.missing, behind=covered.behind, **{**READ_LIMITS, **options})
+        return {**summary, "coverage": covered.summary()}
     settings = {**AREA_LIMITS, **options}
-    summary = loop.run(client, role, opening(snapshot, notes, area), files.tools() + proofs.tools() + covered.tools(), folder, missing=covered.missing, **settings)
+    summary = loop.run(client, role, opening(snapshot, notes, area), files.tools() + proofs.tools() + covered.tools(), folder, missing=covered.missing, behind=covered.behind, **settings)
     if summary["finished"] and area.get("fresh", True):
         summary = fresh(client, role, snapshot, folder, notes, area, files.tools() + proofs.tools() + covered.suspicion_tools(), covered, summary, options)
     return {**summary, "coverage": covered.summary()}
@@ -115,7 +128,7 @@ def fresh(client, role, snapshot, folder, notes, area, tools, covered, first, op
         temporary = saved.with_suffix(".tmp")
         temporary.write_text(json.dumps(opening(snapshot, notes, {**area, "min_suspicions": 0}, extra)), encoding="utf-8")
         temporary.replace(saved)
-    second = loop.run(client, role, json.loads(saved.read_text(encoding="utf-8")), tools, folder, missing=covered.missing_fresh, **{**FRESH_LIMITS, **options})
+    second = loop.run(client, role, json.loads(saved.read_text(encoding="utf-8")), tools, folder, missing=covered.missing_fresh, behind=covered.behind, **{**FRESH_LIMITS, **options})
     used = {name: first["tools_used"].get(name, 0) + second["tools_used"].get(name, 0) for name in {**first["tools_used"], **second["tools_used"]}}
     summary = {**second, "turns": first["turns"] + second["turns"], "seconds": round(first["seconds"] + second["seconds"], 1), "tools_used": used,
                **{key: sorted({*first[key], *second[key]}) for key in ("models", "files_read")}}

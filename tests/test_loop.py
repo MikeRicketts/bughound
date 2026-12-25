@@ -17,7 +17,7 @@ import tools
 START = [{"role": "system", "content": "Be useful."}, {"role": "user", "content": "Look around."}]
 
 
-def call(name, number=0, **arguments):
+def call(name, number=0, /, **arguments):
     return {"id": f"call_{number}", "type": "function",
             "function": {"name": name, "arguments": json.dumps(arguments)}}
 
@@ -153,6 +153,31 @@ class LoopTests(Base):
         self.assertEqual((result["finished"], result["stopped"], result["turns"]), (False, "turn limit", 20))
         warnings = [m for m in self.sent[-1]["messages"] if "close to a limit" in m["content"]]
         self.assertEqual(len(warnings), 1)
+
+    def test_the_warning_also_comes_when_requests_run_out_first(self):
+        client = self.client([self.lines()])
+        client.config["roles"]["hunt"]["max_requests"] = 12
+        result = loop.run(client, "hunt", START, self.files.tools(), self.root / "run", max_turns=20, missing=lambda: "Settle number 3.")
+        self.assertEqual((result["stopped"], result["turns"]), ("cost limit", 12))
+        warnings = [i for i, m in enumerate(self.sent[-1]["messages"]) if "close to a limit" in m["content"]]
+        self.assertEqual(len(warnings), 1)
+        self.assertTrue(self.sent[-1]["messages"][warnings[0]]["content"].endswith("Still open:\nSettle number 3."))
+        self.assertEqual(len(self.sent[-1]["messages"]) - warnings[0], 3)
+
+    def told(self):
+        return [i for i, m in enumerate(self.sent[-1]["messages"]) if m["content"].endswith("Write something down.")]
+
+    def test_a_run_that_is_behind_is_told_twice_at_most(self):
+        self.go([self.lines()], max_turns=20, behind=lambda: "Write something down.")
+        self.assertEqual([self.sent[-1]["messages"][i]["content"][:29] for i in self.told()], ["You have used 4 of 20 turns. ", "You have used 8 of 20 turns. "])
+
+    def test_a_run_that_catches_up_is_left_alone_and_a_resumed_one_is_not_told_again(self):
+        answers = iter(["Write something down."])
+        self.go([self.lines()], max_turns=20, behind=lambda: next(answers, None))
+        self.assertEqual(len(self.told()), 1)
+        self.sent.clear()
+        self.go([reply("Done.")], max_turns=30, behind=lambda: None)
+        self.assertEqual(len(self.told()), 1)
 
     def test_time_limit(self):
         ticks = iter(range(0, 100000, 30))

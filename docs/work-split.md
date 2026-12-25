@@ -45,7 +45,18 @@ and stop to show the operator any bug that looks real.
 - Both sides follow `AGENTS.md`. One agent edits the repo at a time; commit or
   report unfinished files before switching.
 
-## Order of work
+## Next (2026-12-25)
+
+The goal is in Section 1 of `BLUEPRINT-REPO.md`. The gate below is passed. Build one simple,
+working version of each missing part, and do not polish one of them at the cost of the rest.
+
+1. Take one project the tool has never seen from code to report. Read all of it with the cheap
+   model, search for duplicates, then set it up and prove what holds up.
+2. Fix what gets in the way there. Expected: app setup, sign-in and session proofs, trying each
+   request as several users with plain code, and a second model that argues against findings.
+3. Repeat with another project.
+
+## Order of work until the gate (finished)
 
 Agreed with the operator on 2026-12-24. The foundation is far ahead of the hunter, so
 no more infrastructure is added until the hunter has found and proved known bugs. This

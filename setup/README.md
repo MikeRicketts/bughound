@@ -503,6 +503,17 @@ python3 hunter/cli.py areas runs/apps/NAME runs/apps/NAME/hunt.json runs/apps/NA
 ```
 
 Each area is a hunt of its own, with its own name, spending cap and 40 drafts.
+A very large file is split into parts by line. In files without any route, the map lists functions
+that take a web request, because their routes may be set up somewhere else.
+
+A hunter that has read for a while and written down too few suspicions is told so, after a fifth and
+again after two fifths of its turns. In our practice test a cheap model once read for all its turns
+and saved nothing.
+
+**Reading only.** With `"cases": {}` a hunt needs no running copy of the app. It reads the area,
+writes down suspicions and saves what it finds as leads, for about a tenth of the price. Use it for
+a first look at a project before setting it up. Several can run at the same time. `"role": "read_cheap"`
+uses DeepSeek instead of Kimi.
 
 **Second pass.** Once every entry point is closed, the hunter must list at least 3 rules that
 grant access, try to make each one true from its own account, and send at least 4 new tests with
@@ -604,6 +615,14 @@ seconds to start, instead of half a core, 256 MB and 10 seconds. Set `"case"` in
 contain `seed.py`; it may also hold the app's practice settings. The builder also puts the
 source in the `bughunter_case_sources` volume, which the verifier reads to check citations,
 so start the project's containers first.
+
+**What to put in the practice data.** The `seed` program decides what an `idor` proof can show.
+Besides the victim's private records, add records whose access has ended, with the secret in
+them: one the victim shared with the attacker and then deleted, one shared and then made
+private again, and a group or pairing the attacker used to be in. Use the app's own delete and
+unshare code to end the access, so the data looks as it would in real use. Only add such a
+record if the app itself treats the access as over, for example because its list no longer
+shows it. Then say in the notes which IDs they are.
 
 **Why it works in two steps.** Install scripts are the usual way a bad package
 attacks a build. The download step has internet but turns those scripts off and

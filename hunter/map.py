@@ -25,6 +25,11 @@ JS_ROUTE = re.compile(
 JS_ROUTERS = re.compile(r"^(app|api|server|fastify|express|\w*router\w*|\w*routes?)$", re.I)
 JS_DECORATOR = re.compile(r"@(Get|Post|Put|Patch|Delete|All|Controller|MessagePattern|EventPattern|Cron)\s*\(\s*(['\"`][^'\"`\n]*['\"`])?")
 JS_EXPORT = re.compile(r"export\s+(?:async\s+)?(?:function|const)\s+(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b")
+# Used only for files with no route in them, where the route is set up somewhere else.
+JS_HANDLER = re.compile(
+    r"(?:function\s+(?P<name>\w+)\s*|(?P<member>(?:^|(?<=[\s.]))(?!async\b|function\b)\w+)\s*(?::|=)?\s*(?:async\s*)?(?:function\s*)?)"
+    r"\((?:\s*this\s*:[^,()]+,)?\s*(?:ctx|context|req|request|_req|_request)\s*(?::[^,()]+)?,\s*(?:next|res|reply|response|_res|_next)\b")
+JS_ACTION = re.compile(r"^\s*(?:async\s+)?(?P<name>\w+Action)\s*\([^()\n]*\)\s*\{", re.M)  # Controllers in ThinkJS and similar.
 JS_UPLOAD = re.compile(r"\b(multer|formidable|busboy)\s*\(")
 JS_SOCKET = re.compile(r"\.on\(\s*['\"](connection|message|upgrade)['\"]")
 
@@ -87,6 +92,43 @@ def python_entries(source):
             yield node.lineno, "upload", "", "", ""
 
 
+def python_handlers(source):
+    """Functions that take a web request, for files whose routes are set up somewhere else."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        tree = ast.parse(source)
+    shared = any(isinstance(node, ast.ImportFrom) and node.module == "flask" and any((a.asname or a.name) == "request" for a in node.names) for node in tree.body)
+    uses = set()  # Names of functions in this file that read Flask's shared request.
+
+    def functions(body):
+        for node in body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                yield node
+            elif isinstance(node, ast.ClassDef):
+                yield from functions(node.body)
+
+    found = list(functions(tree.body))
+    if shared:
+        uses = {node.name for node in found if any(isinstance(n, ast.Name) and n.id == "request" for n in ast.walk(node))}
+        uses |= {node.name for node in found if any(isinstance(n, ast.Call) and _name(n.func) in uses for n in ast.walk(node))}
+    for node in found:
+        arguments = [a for a in node.args.posonlyargs + node.args.args if a.arg not in ("self", "cls")][:2]
+        typed = any(a.annotation is not None and re.match(r"['\"]?(\w+\.)*(Request|HttpRequest|HTTPRequest)\b", ast.unparse(a.annotation)) for a in arguments)
+        if typed or any(a.arg == "request" for a in arguments[:1]) or node.name in uses:
+            if not node.name.startswith("__"):
+                yield node.lineno, "handler", "", node.name, node.name
+
+
+def script_handlers(source, path):
+    if path.endswith(("x", ".d.ts")) or re.search(r"(^|/)(src/)?(client|components|hooks|pages)([-/]|$)", path) and "/server/" not in path:
+        return  # Code for the browser.
+    for pattern in (JS_HANDLER, JS_ACTION) if re.search(r"(^|/)controllers?/", path) else (JS_HANDLER,):
+        for match in pattern.finditer(source):
+            name = next((value for value in match.groupdict().values() if value), "")
+            if name not in ("if", "for", "while", "switch", "catch", "return", "constructor", "function"):
+                yield source.count("\n", 0, match.start(next((key for key, value in match.groupdict().items() if value), 0))) + 1, "handler", "", name, name
+
+
 def script_entries(source, path):
     # Blank out comments but keep line numbers. Strings are matched first, because
     # routes such as "/api/*" and URLs contain comment markers.
@@ -136,9 +178,13 @@ def list_entry_points(snapshot):
             unread.append({"file": relative, "why": "too large"})
             continue
         source = path.read_text(encoding="utf-8", errors="replace")
+        if "DO NOT EDIT" in source[:300]:
+            continue  # Generated.
         lines = source.split("\n")
         try:
             found = list(python_entries(source) if path.suffix == ".py" else script_entries(source, relative))
+            if not found:
+                found = list(python_handlers(source) if path.suffix == ".py" else script_handlers(source, relative))
         except (SyntaxError, ValueError, RecursionError, MemoryError) as error:
             unread.append({"file": relative, "why": type(error).__name__})
             continue

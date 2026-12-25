@@ -33,7 +33,9 @@ if ! docker exec "$AGENT" test -e "/work/$NAME/ready"; then
 fi
 
 # Switch back to the harmless default app afterwards. stop.sh only knows that one.
-trap 'docker exec bughunter-verifier python3 /opt/bughunter/hunter/sandbox.py --request "{\"action\":\"reset\",\"case_id\":\"hello-world-a\"}" >/dev/null ||
+# A hunt without cases only reads, so it never started one, and several can run side by side.
+python3 -c 'import json, sys; sys.exit(not json.load(open(sys.argv[1]))["cases"])' "$CONFIG" &&
+  trap 'docker exec bughunter-verifier python3 /opt/bughunter/hunter/sandbox.py --request "{\"action\":\"reset\",\"case_id\":\"hello-world-a\"}" >/dev/null ||
   printf "The target app was not switched back. stop.sh may fail.\n" >&2' EXIT
 
 status=0

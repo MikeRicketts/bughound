@@ -220,7 +220,7 @@ class ProofTools:
                 "properties": {"method": words, "route": words, "query": {"type": "object"}, "form": {"type": "object"},
                                "json_body": {}, "headers": {"type": "object"}, "status": {"type": "integer"}}, "required": ["method", "route"]}
         idea = {"type": "string", "description": "Short name for this idea, such as notes-export. Reuse it for every try."}
-        return [
+        listed = [
             Tool("run_proof", "Send a request to a fresh copy of the app and see its reply. Add before and after if it "
                  "takes several requests. This is a draft and never counts as proof.", self.run_proof,
                  {"idea": idea, "bug_type": kind, "method": {"type": "string", "enum": ["GET", "POST", "PUT", "PATCH", "DELETE"]},
@@ -249,6 +249,7 @@ class ProofTools:
                                 "description": "What a developer must set up on a new install before your requests: which accounts and records, owned by whom, shared how"}},
                  ("idea", "bug_type", "title", "entry_point", "attacker_needs", "impact", "trace", "confidence")),
         ]
+        return listed if self.cases else listed[-1:]  # Without cases nothing can run, so only findings can be saved.
 
     @staticmethod
     def _idea(idea):

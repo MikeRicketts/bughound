@@ -5,11 +5,12 @@ model reads the code and suggests bugs. Separate code then reruns each proof aga
 fresh, isolated copies of the app and decides whether the bug is real. A person
 reviews and privately reports anything that survives.
 
-**Status: work in progress.** The isolation, proof checking and cost controls work.
-The hunter can read code and hold a conversation, but its bug-finding part has
-not run with a real model yet, and it has found no bug by itself.
-The proof system has reproduced one known, already fixed bug in a real app; that attack
-was written by hand.
+**The goal:** point it at a project it has never seen. It finds real security bugs, proves
+them safely on a local copy, and writes a report the developers can act on.
+
+**Status: work in progress.** It has found and proved known, already fixed bugs in four
+real apps, and marked nothing as proved in their fixed versions. Setting up each new app
+still takes work by hand, and so does choosing which parts to hunt.
 
 ## Why it works this way
 
@@ -37,16 +38,15 @@ flowchart LR
 | Part | State |
 |---|---|
 | Isolated containers and firewall | Working |
-| Proof checking for path traversal, IDOR, SSRF and command injection | Working on practice apps |
-| Logins, forms and multi-step proofs | Working on practice apps |
-| Proof that one user changed another user's data | Working on a practice pair in containers |
-| Hunts of one area that must test before they finish | Tested with a scripted model only |
-| Building and running other apps in isolation (npm, Yarn, pip) | Works on three apps |
-| Snapshot, entry-point map, reports, scoring, spending caps | Built and unit tested |
-| File tools and the agent's conversation loop | Built and tested with a scripted model |
-| Bug-finding instructions and proof tools | Run in their container with a scripted model |
-| SQL injection | Works on a practice pair in containers |
+| Proofs for reading or changing another user's data, path traversal, SQL injection, SSRF and command injection | Working on practice apps; some of them on real apps too |
+| Logins, forms and multi-step proofs | Working on practice apps; real logins only partly |
+| Hunts of one area, with a second pass and a fresh hunter | Working with real models |
+| Cheap hunts that only read the code | Working; their findings are unproven until tested |
+| Building and running other apps in isolation (npm, Yarn, pip) | Works on the apps tried so far; accounts and test data are set up by hand |
+| Snapshot, entry-point map, reports, spending caps | Working |
+| Sign-in, session and script injection (XSS) bugs | Saved as unproven leads only |
 | Second-model review, deserialization | Not built |
+| One command from repo to report | Not built |
 
 ## Safety
 
@@ -60,7 +60,11 @@ flowchart LR
 
 ## What I have learned so far
 
-- **Reading trial.** On five recently fixed bugs in real projects, Kimi K3.1 Pro
+- **Cheap models can read well.** On eleven recently fixed bugs, with the right files
+  given, DeepSeek Flash found 7 to 10 per try for about $1. Kimi found 9 in one try for
+  about $5. Limits matter as much as the model: one run scored worse because it was cut
+  off before it saved its notes.
+- **First reading trial.** On five recently fixed bugs in real projects, Kimi K3.1 Pro
   found four with one try each. DeepSeek V4.1 Flash found three with three tries
   each. This was scored by reading the reports, not by running proofs, and five
   cases is a small sample.

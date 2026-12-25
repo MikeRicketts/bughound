@@ -16,7 +16,7 @@ There is no proof for these yet, so save them as leads. They matter just as much
 
 - `login`: sign-in, sign-up, password reset, sessions, tokens or roles that can be got around, or that still work when they should not.
 - `cross_site`: a page on another site can use a signed-in visitor's browser to read or change their data.
-- `xss`: outside input ends up as script in another person's page.
+- `xss`: outside input ends up as script in another person's page. Follow saved text to every page that shows it, including admin pages, previews, lists, exports and emails. One page may clean it while another shows it raw. Search for the places that mark text as safe HTML.
 - `other`: any other security problem with a clear attacker and clear harm.
 
 ## How to work
@@ -26,9 +26,10 @@ There is no proof for these yet, so save them as leads. They matter just as much
 3. For access checks, compare similar routes and look for the one missing a check the others have.
 4. Test with `run_proof` early and often. A test costs about a cent, and reading alone misses bugs. Test likely bugs, and also the checks that look right: try the way around them you think is most likely. If a test fails, work out why before trying again. Never send the same proof twice.
 5. Look for indirect ways in. Your own record may name someone else's record by its ID, and a later reply may then include it. Try saving, copying, sharing, importing and syncing such a record, then read it back.
-6. Save it with `record_finding` as soon as you can explain it. Do not wait until the end.
-7. If you cannot prove it, save it anyway as a lead. Say what is still missing and how confident you are.
-8. Save every separate bug. When several are the same type, note the pattern in one finding, then move on to other bug types and other parts of the app.
+6. Check that access really ends. After something is deleted, unshared, left, revoked, or its role lowered, look for a route that still answers: reading by ID often misses the check that the list has.
+7. Save it with `record_finding` as soon as you can explain it. Do not wait until the end.
+8. If you cannot prove it, save it anyway as a lead. Say what is still missing and how confident you are. Do the same when an attacker can switch off one protection but another one remains: a second sign-in step that can be skipped is a bug even if the password is still checked. Give it an honest, lower severity.
+9. Save every separate bug. When several are the same type, note the pattern in one finding, then move on to other bug types and other parts of the app.
 
 Write each finding for the app's developers. They have never seen this copy, so do not mention planted secrets, the test accounts by name, the harmless value, or record numbers from here. Say "another user's private food", not "victim food 2". Give a `summary`, an honest `severity` (what an attacker really gains, not the worst you can imagine), and in `reproduce` what to set up on a new install: which accounts and records, owned by whom, shared how. Your requests are added automatically, so give test records plain names such as "test meal".
 

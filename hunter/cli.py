@@ -71,7 +71,8 @@ def main(arguments=None):
             print(f"{'total':12} ${ledger.spent():.4f} of ${config['repo_cap_usd']:.2f}")
         elif options.command == "hunt":
             config = hunt.load_config(options.config)
-            summary = hunt.run(llm.Client(Path(options.run) / "cost.jsonl"), options.snapshot, options.run, config["cases"], config["notes"], area=config.get("area"))
+            summary = hunt.run(llm.Client(Path(options.run) / "cost.jsonl"), options.snapshot, options.run, config["cases"], config["notes"],
+                               role=config.get("role") or ("hunt" if config["cases"] else "read"), area=config.get("area"))
             findings = Path(options.run) / "findings.json"
             if findings.is_file():
                 counts = report.write_reports(options.run)
@@ -89,11 +90,11 @@ def main(arguments=None):
             config = hunt.load_config(options.config)
             entries = hunt.entry_points(options.snapshot)["entry_points"]
             Path(options.folder).mkdir(parents=True)
-            for number, names in enumerate(coverage.split(entries), 1):
-                area = {"name": f"area-{number:02}", "files": names}
+            for number, part in enumerate(coverage.split(entries), 1):
+                area = {"name": f"area-{number:02}", **part}
                 target = Path(options.folder) / f"{area['name']}.json"
                 target.write_text(json.dumps({"cases": config["cases"], "notes": config["notes"], "area": area}, indent=1) + "\n", encoding="utf-8")
-                print(f"{target}: {len(coverage.in_area(entries, area))} entry points in {', '.join(names)}")
+                print(f"{target}: {len(coverage.in_area(entries, area))} entry points in {', '.join(area['files'])}" + (" lines {}-{}".format(*area["lines"]) if "lines" in area else ""))
     except (snapshot.SnapshotError, report.ReportError, score.ScoreError, llm.LLMError, OSError, ValueError) as error:
         print(f"Error: {error}", file=sys.stderr)
         return 1

@@ -150,6 +150,40 @@ class HuntTests(unittest.TestCase):
         self.assertEqual([(f["state"], f["reason"]) for f in findings], [("LEAD", "ROUND_1_ATTACK_SECRET_MISSING")])
         self.assertNotIn("proof_sha256", findings[0])
 
+    def read(self, turns, **config):
+        snap, step = self.prepare("vulnerable")
+        folder = self.root / "read"
+        client = llm.Client(folder / "cost.jsonl")
+        with mock.patch.object(client, "_send", side_effect=[reply(calls=[c]) if isinstance(c, dict) else reply(c) for c in turns(step)]) as sent, \
+                mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": "fake", "DEEPSEEK_API_KEY": "fake"}):
+            summary = hunt.run(client, snap, folder, {}, "", role="read_cheap", area={"name": "all", "files": ["server.py"], **config}, send=None)
+        return summary, json.loads((folder / "findings.json").read_text())["findings"], [json.loads(c.args[1]) for c in sent.call_args_list], json.loads((folder / "coverage.json").read_text())
+
+    def test_a_hunt_without_cases_only_reads(self):
+        finding = dict(idea="product-search", bug_type="sql_injection", title="t", entry_point="GET /products", attacker_needs="nothing", impact="i", confidence="high")
+        snap, _ = self.prepare("fixed")
+        count = len(hunt.coverage.in_area(hunt.entry_points(snap)["entry_points"], {"files": ["server.py"]}))
+        summary, findings, sent, covered = self.read(lambda step: [
+            call("run_proof", 1, idea="product-search", bug_type="sql_injection", method="GET", route="/products", query={"name": "{payload}"}, payload=ATTACK),
+            call("note_suspicion", 2, **step, doubt="The query text holds the name as it came in.", attack="Send SQL as the name to read any table."),
+            "Done.",
+            call("record_finding", 3, **finding, trace=[step]),
+            call("settle_suspicion", 4, number=1, result="tested", idea="product-search", reason="It was tested, which is impossible."),
+            call("settle_suspicion", 5, number=1, result="lead", idea="product-search", reason="Saved as a lead, since nothing can be tested."),
+            *[call("close_entry", 10 + n, number=n, result="lead", idea="product-search", reason="Saved as a lead: the name reaches the query.") for n in range(1, count + 1)],
+            "Done."], min_suspicions=1)
+        self.assertTrue(summary["finished"], summary)
+        self.assertIn("read only", summary["coverage"])
+        self.assertNotIn("fresh", summary["coverage"].lower())
+        self.assertEqual([(f["id"], f["state"], f["reason"]) for f in findings], [("product-search", "LEAD", "NO_WORKING_DRAFT")])
+        names = {tool["function"]["name"] for tool in sent[0]["tools"]}
+        self.assertTrue({"record_finding", "close_entry", "note_suspicion"} <= names)
+        self.assertFalse({"run_proof", "read_logs", "close_rule"} & names)
+        self.assertIn("reading only", sent[0]["messages"][1]["content"])
+        refused = [m["content"] for m in sent[-1]["messages"] if m.get("role") == "tool" and m["content"].startswith("[Refused")]
+        self.assertEqual(len(refused), 2, refused)  # The test, and the claim that something was tested.
+        self.assertEqual({item["result"] for item in covered["closed"].values()}, {"lead"} if count else set())
+
     def test_opening_marks_app_text_as_data_and_is_stable(self):
         snap, _ = self.prepare("vulnerable")
         system, user = hunt.opening(snap, "notes here")
@@ -256,6 +290,7 @@ class ProofToolTests(unittest.TestCase):
     def test_hunt_config_is_checked(self):
         path = self.root / "hunt.json"
         for value, fine in (({"cases": {"idor": "a"}, "notes": ""}, True), ({"cases": {}, "notes": "", "x": 1}, False),
+                            ({"cases": {}, "notes": "", "role": "read_cheap"}, True), ({"cases": {"idor": "a"}, "notes": "", "role": "read"}, False), ({"cases": {}, "notes": "", "role": "hunt"}, False),
                             ({"cases": {"bad": "a"}, "notes": ""}, False), ({"cases": {"idor": 1}, "notes": ""}, False), ([], False)):
             path.write_text(json.dumps(value))
             with self.subTest(value=value):
