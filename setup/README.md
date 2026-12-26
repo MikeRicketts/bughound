@@ -480,7 +480,13 @@ It loads the real keys itself and puts the fake ones back at the end, also after
 It stops before one project has cost more than $15, counted over all runs; `--limit` changes that. Areas that no longer fit
 are named, and the rest still gets its second opinion. Run the same command again, also with a higher limit, and it goes on
 where it was. If the app cannot be set up, the findings are only checked by reading. Once it can, those are checked again
-on the running copy. `--notes FILE` tells the hunters what the app is and who matters, instead of the general text.
+on the running copy.
+
+For every bug that was proven, and that nothing in the project's own guides explains, it writes a draft report and a script
+that shows the bug on a local copy: `runs/hunts/NAME-all/reports/ID.md` and `ID.py`. A person still has to try each one,
+check that it is new, and send it. `python3 setup/drafts.py runs/hunts/NAME-all` writes missing ones for an older list, for free.
+
+`--notes FILE` tells the hunters what the app is and who matters, instead of the general text.
 The sections below explain each stage, for running one by hand.
 
 ## Running a hunt
@@ -551,7 +557,14 @@ leave it out; the first hunter then gets all 40.
 A hunt that only reads gets a second reader instead. It receives everything the first one dismissed,
 with the reasons, and has to follow each one to the last line that uses the value. What gets through
 is saved as a lead. It has its own cap (`recheck` in `hunter/config.json`), its transcript is saved as
-`recheck-transcript.jsonl`, and `"recheck": false` in the area leaves it out.
+`recheck-transcript.jsonl`, and `"recheck": false` in the area leaves it out. It may look at the code 30 times
+before it has to answer something, and 6 more times for each answer. In every run, only 5 more looks are left
+after the warning that a limit is near.
+
+**Comparing.** Each reader sees one part of the app, so nobody notices that signing up skips a step that logging
+in takes. After all areas were read, `setup/scan.py` runs one more hunt with `"role": "compare"`. It gets a list of
+every entry point with the line that protects it (`"compare"` in the hunt config), and has to name pairs of places
+that do the same job and how they differ. The pairs are saved as `compare.json`. It has its own cap of $0.40.
 
 **Several requests.** The hunter can put requests before and after the main one, up to 8 in
 all. The planted secret may come back in the main reply or a later one, but not before the
@@ -600,8 +613,8 @@ Another model tries to show that each finding on the list is wrong. With `--app`
 requests to a throwaway copy made from an automatic setup, in a container without a network. It
 may only call a finding wrong with such a test, or with the exact line of code that stops it.
 Those go to the end of the list with the reason. Nothing is deleted, and a proven bug stays
-proven. The cap is $3 per run, and a second run goes
-on with what is left. Findings rated low are skipped unless you add `--all`, except those about other people's data (`idor`). Before the first check, a
+proven. Every group of four findings has its own cap of $1.20, and usually costs $0.30 to $0.70. `--limit` caps the
+whole run ($10 if you do not say): findings that no longer fit stay unchecked, and a second run goes on with them. Findings rated low are skipped unless you add `--all`, except those about other people's data (`idor`). Before the first check, a
 cheap model folds findings that one fix would solve into one; the others are kept inside it. On its first real list, 11 findings
 from one app, it agreed with all three answers already known from testing by hand, in 4 minutes for
 $0.28. It rated one other finding too high, from harm it had only read about.
@@ -616,10 +629,11 @@ a model, outside the reviewer's container:
   somebody who may see the data sends the very same request and gets it.
 - It works on two fresh copies, each with its own random mark.
 
-It knows eight kinds: `read`, `ended` (old access still works), `write`, `markup` (a live tag on another
-user's page; no browser runs it), `redirect`, and three about the server itself: `file_read` (a secret file outside
-the app), `file_write` (a file at a place the attacker chose) and `server_runs` (the server works out a product of two
-random numbers, for commands, unsafe loading and templates). A proof shows what the app did. Whether the project wants that
+It knows ten kinds: `read`, `ended` (old access still works), `write`, `markup` (a live tag on another
+user's page; no browser runs it), `redirect`, four about the server itself: `file_read` (a secret file outside
+the app), `file_write` (a file at a place the attacker chose), `server_runs` (the server works out a product of two
+random numbers, for commands, unsafe loading and templates) and `server_opens` (the server opens an address that only it can
+reach), and `busy` (one small request makes the server work for 5 seconds or more). A proof shows what the app did. Whether the project wants that
 is for you to decide. Repeat all saved proofs for free, also on a newer version of the project:
 
 ```bash

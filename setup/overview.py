@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""One page for every hunt, and a spreadsheet that says which one to look at first.
+"""One page for every hunt with copies of its draft reports, and a spreadsheet that says which one to look at first.
 
     python3 setup/overview.py [--hunts runs/hunts] [--out runs/overview]
 
@@ -17,6 +17,7 @@ import datetime
 import json
 from pathlib import Path
 import re
+import shutil
 import sys
 from xml.sax.saxutils import escape
 import zipfile
@@ -89,6 +90,8 @@ def load(hunts):
             by_hand = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
             for finding in data["findings"]:
                 finding["hand"] = by_hand.pop(finding["id"], None)
+                draft = folder / "reports" / f"{finding['id']}.md"
+                finding["draft"] = str(draft) if re.fullmatch(r"[a-z0-9-]+", str(finding["id"])) and draft.is_file() else ""
             for lost in by_hand:
                 print(f"WARNING: {path} is about {lost}, which is not in the list")
     names = [re.sub(r"\.git$", "", repo.rstrip("/")).rsplit("/", 1)[-1] for repo, _ in lists]
@@ -148,6 +151,9 @@ def page(app):
             for name, value in (("Where", finding.get("entry_point")), ("An attacker needs", finding.get("attacker_needs")), ("Harm", finding.get("impact")), ("Why we think so", why(finding))):
                 if value:
                     lines.append(f"- **{name}:** {report.text(value)}")
+            if finding.get("draft"):
+                name = Path(finding["draft"]).name
+                lines.append(f"- **Draft report:** [{name}](../draft-reports/{app['file'][:-3]}/{name})")
             lines.append("")
     if app["notes"]:
         lines += ["## Notes", "", app["notes"], ""]
@@ -254,6 +260,12 @@ def write(apps, folder):
     (folder / "hunts").mkdir(parents=True, exist_ok=True)
     for app in apps:
         (folder / "hunts" / app["file"]).write_text(page(app), encoding="utf-8")
+        place = folder / "draft-reports" / app["file"][:-3]
+        for draft in (Path(finding["draft"]) for finding in app["findings"] if finding.get("draft")):
+            place.mkdir(parents=True, exist_ok=True)
+            for source in (draft, draft.with_suffix(".py")):
+                if source.is_file():
+                    shutil.copyfile(source, place / source.name)
     detail, last = findings_sheet(apps)
     front, targets = front_sheet(apps, last)
     kind, link = "application/vnd.openxmlformats-officedocument.spreadsheetml.", f"{OFFICE}officeDocument/2006/relationships"

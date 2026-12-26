@@ -42,7 +42,7 @@ status=0
 docker exec "$AGENT" python3 /opt/bughunter/hunter/cli.py hunt "/work/$NAME/snapshot" "/work/$NAME/run" "/work/$NAME/hunt.json" || status=$?
 
 # Fixed names only: these files hold text from the app and the model.
-for file in run.json findings.json transcript.jsonl cost.jsonl coverage.json; do
+for file in run.json findings.json transcript.jsonl cost.jsonl coverage.json compare.json; do
   if docker exec "$AGENT" test -f "/work/$NAME/run/$file"; then
     docker exec "$AGENT" cat "/work/$NAME/run/$file" > "$OUT/$file"
   fi

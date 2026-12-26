@@ -119,6 +119,37 @@ class ManagerLogsTests(unittest.TestCase):
         self.assertEqual(self.ask()[1]["error"], "TARGET_NOT_RUNNING")
 
 
+class RemoveTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.manager = load_manager(Path(folder.name))
+        self.real = self.manager.Docker()
+
+    def removing(self, *answers):
+        """Remove a container while Docker gives these answers, half a second apart."""
+        real, clock = self.real, [0.0]
+        real.request = mock.Mock(side_effect=list(answers))
+        with mock.patch.object(self.manager, "time", mock.Mock(monotonic=lambda: clock[0], sleep=lambda seconds: clock.__setitem__(0, clock[0] + seconds))):
+            real.remove("some-container")
+        return real.request.call_count
+
+    def test_removing_waits_until_the_container_is_gone(self):
+        error = lambda status: self.manager.DockerError(status, b"")
+        self.assertEqual(self.removing(b""), 1)
+        self.assertEqual(self.removing(error(404)), 1)
+        self.assertEqual(self.removing(TimeoutError(), error(409), error(500), error(409), error(404)), 5)
+
+    def test_a_container_that_stays_is_an_error(self):
+        error = lambda status: self.manager.DockerError(status, b"")
+        with self.assertRaises(self.manager.DockerError):
+            self.removing(error(403))
+        for answer, kind in ((error(409), self.manager.DockerError), (TimeoutError(), TimeoutError)):
+            with self.assertRaises(kind):
+                self.removing(*[answer] * 200)
+            self.assertEqual(self.real.request.call_count, 51)
+
+
 class HeavyCaseTests(unittest.TestCase):
     def test_only_the_app_of_a_marked_case_gets_more(self):
         with tempfile.TemporaryDirectory() as folder:

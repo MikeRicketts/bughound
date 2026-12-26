@@ -1,6 +1,7 @@
 """Start one hunt: the instructions, the map and the tools, then the shared loop."""
 from __future__ import annotations
 
+from dataclasses import replace
 import json
 from pathlib import Path
 
@@ -46,23 +47,26 @@ Do not start from the reason that is given. Open the code and follow the value y
 Save what gets through with `record_finding`, unless it is saved already, and then answer `wrong` with its idea name. If it is right, say so and go on: most of them are.
 
 {listed}"""
-RECHECK_LIMITS = {"max_turns": 60, "max_seconds": 1800}
-READ_LIMITS = {"max_turns": 100, "max_seconds": 2700}  # A cheap model takes many small turns; the cost cap still applies.
-ROLES = ("hunt", "read", "read_cheap")
+RECHECK_LIMITS = {"max_turns": 80, "max_seconds": 2400}
+READ_LIMITS = {"max_turns": 160, "max_seconds": 3600}  # A cheap model takes many small turns; the cost cap still applies.
+ROLES = ("hunt", "read", "read_cheap", "compare")
 RANKS = {"high": 0, "medium": 1, "low": 2, "unranked": 3}
 
 
 def load_config(path):
     """Written by a person: which bug types can be proved on this app, and how it is set up."""
     config = json.loads(Path(path).read_text(encoding="utf-8"))
-    if not isinstance(config, dict) or set(config) - {"area", "role"} != {"cases", "notes"} or not isinstance(config["notes"], str):
-        raise ValueError("the hunt config needs \"cases\" and \"notes\", and may have \"area\" and \"role\"")
+    if not isinstance(config, dict) or set(config) - {"area", "role", "compare"} != {"cases", "notes"} or not isinstance(config["notes"], str):
+        raise ValueError("the hunt config needs \"cases\" and \"notes\", and may have \"area\", \"role\" and \"compare\"")
     if not isinstance(config["cases"], dict) or not all(k in BUG_TYPES and isinstance(v, str) for k, v in config["cases"].items()):
         raise ValueError(f"cases must map a bug type to a case ID; the types are {', '.join(BUG_TYPES)}")
     if "area" in config:
         coverage.check_area(config["area"])
     if "role" in config and (config["role"] not in ROLES or (config["role"] != "hunt") != (not config["cases"])):
         raise ValueError("role must be hunt with cases, or read or read_cheap without any")
+    lines = config.get("compare")
+    if (config.get("role") == "compare") != bool(lines) or lines and not (isinstance(lines, list) and all(isinstance(line, str) for line in lines)):
+        raise ValueError("the role compare needs \"compare\", a list of lines, and no other role may have it")
     return config
 
 
@@ -130,13 +134,21 @@ def run(client, snapshot, folder, cases=None, notes="", role="hunt", area=None, 
         summary = loop.run(client, role, opening(snapshot, notes, area, reading=True), files.tools() + proofs.tools() + covered.tools(), folder,
                            missing=covered.missing, behind=covered.behind, **{**READ_LIMITS, **options})
         if area.get("recheck", True) and summary["stopped"] not in ("model error", "repeating") and covered.begin_recheck():
-            summary = recheck(client, snapshot, folder, notes, area, files.tools() + proofs.tools() + covered.recheck_tools(), covered, summary, options)
+            summary = recheck(client, snapshot, folder, notes, area, [paced(tool, covered) for tool in files.tools()] + proofs.tools() + covered.recheck_tools(), covered, summary, options)
         return {**summary, "coverage": covered.summary()}
     settings = {**AREA_LIMITS, **options}
     summary = loop.run(client, role, opening(snapshot, notes, area), files.tools() + proofs.tools() + covered.tools(), folder, missing=covered.missing, behind=covered.behind, **settings)
     if summary["finished"] and area.get("fresh", True):
         summary = fresh(client, role, snapshot, folder, notes, area, files.tools() + proofs.tools() + covered.suspicion_tools(), covered, summary, options)
     return {**summary, "coverage": covered.summary()}
+
+
+def paced(tool, covered):
+    """The same tool, but it only works while the second look keeps answering."""
+    def run(**arguments):
+        covered.read_in_recheck()
+        return tool.run(**arguments)
+    return replace(tool, run=run)
 
 
 def recheck(client, snapshot, folder, notes, area, tools, covered, first, options):

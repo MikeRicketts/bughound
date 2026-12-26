@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Take a GitHub project through every stage: copy, set up, read, check, prove, and list.
+"""Take a GitHub project through every stage: copy, set up, read, check, prove, list, and draft reports.
 
     python3 setup/scan.py https://github.com/OWNER/REPO [--limit DOLLARS] [--notes FILE] [--no-setup]
 
@@ -24,12 +24,15 @@ import threading
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "hunter"), str(ROOT / "setup")]
 import combine
+import compare
+import drafts
 import llm
 import overview
 import report
 
 CLI, AGENT = str(ROOT / "hunter/cli.py"), "bughunter-agent"
 AT_ONCE = 6
+CHECKING = 3.00  # Kept free for the second opinion while reading. It may use everything that is left.
 REFUSED = re.compile(r"HTTP 40[123]")  # An empty or refused account fails every request.
 NOTES = """There is no running copy of this app yet. Read its README first, to learn what it is for and what it shares on purpose. The people who matter are two ordinary users who do not trust each other, and a visitor without an account. If the app has roles, somebody whose role should not allow a task matters too. What a user did not share is private to that user. What the documentation describes as shared or public is not a bug, and neither is what the owner of the server can do to their own server."""
 CREDIT = """import json, os, urllib.request
@@ -135,6 +138,25 @@ def read(copy, name, configs, folder, budget, cap):
     return good
 
 
+def compared(copy, name, folder, configs, budget, cap):
+    """One more conversation over the whole app, about places that do the same job. Returns its result folder, or None."""
+    out, config, outs = ROOT / "runs/hunts" / f"{name}-read-compare", folder / "compare.json", ROOT / "runs/hunts"
+    if not read_done(out):
+        lines = compare.listing(json.loads(path.read_text(encoding="utf-8")) for path in sorted(outs.glob(f"{name}-read-*/coverage.json")))
+        if len(lines) < 2 or not all(read_done(outs / f"{name}-read-{part.stem.removeprefix('area-')}") for part in configs):
+            return None  # It runs once, so it waits until every part was read.
+        if spent(name) + cap > budget:
+            print("  The parts were not compared with each other, to stay below the limit.", flush=True)
+            return None
+        if not config.is_file():  # A run that goes on needs the same opening.
+            notes = json.loads(configs[0].read_text(encoding="utf-8")).get("notes", "")
+            config.write_text(json.dumps({"cases": {}, "role": "compare", "notes": notes, "compare": lines}, indent=1) + "\n", encoding="utf-8")
+        _, text = run(ROOT / "setup/hunt.sh", copy, out.name, config, log=folder / "compare.log")
+        found = [line for line in text.splitlines() if line.startswith("Compared ")]
+        print("  " + (found[-1] if found else "The parts could not be compared, see " + str((folder / "compare.log").relative_to(ROOT))), flush=True)
+    return out if (out / "findings.json").is_file() else None
+
+
 def set_up(copy, name, folder):
     """Returns whether a tested copy of the app is there."""
     app = ROOT / "runs/apps" / name
@@ -206,10 +228,10 @@ def scan(options):
     print("\n".join(f"  {line}" for line in text.strip().splitlines()), flush=True)
     name = f"{name}-{json.loads((copy / 'snapshot.json').read_text(encoding='utf-8'))['commit'][:7]}"
     configs = areas(copy, folder, options.notes.read_text(encoding="utf-8") if options.notes else NOTES)
-    caps = {role: roles[role]["cap_usd"] for role in ("read_cheap", "setup", "challenge")}
+    caps = {role: roles[role]["cap_usd"] for role in ("read_cheap", "compare", "setup", "group")}
     caps["read_cheap"] += roles["recheck"]["cap_usd"]  # The same hunt runs both.
     before = spent(name)
-    budget = options.limit - caps["challenge"] - (0 if options.no_setup else caps["setup"])  # What is left for reading.
+    budget = options.limit - CHECKING - (0 if options.no_setup else caps["setup"])  # What is left for reading.
     print(f"  {len(configs)} areas. It stops before this project has cost more than ${options.limit:.2f}" + (f", of which ${before:.2f} is spent already." if before else "."), flush=True)
     if budget < caps["read_cheap"]:
         raise ScanError(f"${options.limit:.2f} is too low, so nothing was spent. It needs at least ${options.limit - budget + caps['read_cheap']:.2f}.")
@@ -224,6 +246,8 @@ def scan(options):
         with ThreadPoolExecutor(1) as pool:
             waiting = None if options.no_setup else pool.submit(set_up, copy, name, folder)
             good = read(copy, name, configs, folder, budget, caps["read_cheap"])
+            if good and (more := compared(copy, name, folder, configs, budget, caps["compare"])):
+                good.append(more)
             ready = waiting.result() if waiting else (ROOT / "runs/apps" / name / "hunt.json").is_file()
         if not good:
             raise ScanError("Reading gave no results. See the logs in " + str(folder.relative_to(ROOT)))
@@ -235,7 +259,7 @@ def scan(options):
             ask_again(combined / "all.json")
             only_read.unlink()
         print("3. A second model checks the findings" + (" and proves what it can" if ready else ". It can only read, because the app was not set up"), flush=True)
-        code, text = run(sys.executable, ROOT / "setup/second_opinion.py", copy, combined, *(["--app", name] if ready else []), log=folder / "opinion.log")
+        code, text = run(sys.executable, ROOT / "setup/second_opinion.py", copy, combined, "--limit", f"{options.limit - spent(name) - caps['group']:.2f}", *(["--app", name] if ready else []), log=folder / "opinion.log")
         print("  " + (text.strip().splitlines() or ["no output"])[-1][:300], flush=True)
         if code:
             print(f"  The check did not finish. The list is still there; run the same command to go on. See {(folder / 'opinion.log').relative_to(ROOT)}", flush=True)
@@ -244,6 +268,12 @@ def scan(options):
     print("4. Results", flush=True)
     print("\n".join(results(combined / "all.json")), flush=True)
     print(f"This project has cost ${spent(name):.2f} so far.", flush=True)
+    try:
+        written = drafts.write(combined)
+    except (OSError, ValueError, KeyError, TypeError) as error:  # The list is worth more than the drafts.
+        written = print(f"The draft reports could not be written: {type(error).__name__}: {error}", flush=True)
+    if written:
+        print(f"Draft reports: {len(written)} in {(combined / 'reports').relative_to(ROOT)}. Read and try each one before you send it.", flush=True)
     code, _ = run(sys.executable, ROOT / "setup/overview.py")
     print(f"List: {(combined / 'all.md').relative_to(ROOT)}\n" + ("The spreadsheet could not be written." if code else "Spreadsheet: runs/overview/overview.xlsx"), flush=True)
     return 0

@@ -37,6 +37,7 @@ sys.path.insert(0, str(auto_setup.ROOT / "hunter"))
 import combine
 import confirm
 import group
+import llm
 
 ASK_SECONDS, OUTPUT = 90, 400_000
 IMAGE = "bughunter/real-project:1.0.0"
@@ -56,7 +57,7 @@ def answers(accounts, requests, image=IMAGE, values=None):
 def new_mark():
     folder = f"/tmp/bughunter-{secrets.token_hex(6)}"  # In the copy only.
     return {"mark": "bh" + secrets.token_hex(8), "number": 100_000 + secrets.randbelow(900_000), "number2": 100_000 + secrets.randbelow(900_000),
-            "kept": secrets.token_hex(16), "outside_file": f"{folder}/outside", "made_file": f"{folder}/made"}
+            "kept": secrets.token_hex(16), "inside_text": secrets.token_hex(16), "outside_file": f"{folder}/outside", "made_file": f"{folder}/made"}
 
 
 class Proofs:
@@ -131,6 +132,7 @@ def main():
     parser.add_argument("folder", type=Path)
     parser.add_argument("--app", help="name in runs/apps of a copy made by auto_setup.py")
     parser.add_argument("--role", choices=("challenge", "challenge_other"), help="choose the model instead of using another one than the finder")
+    parser.add_argument("--limit", type=float, default=10, help="never spend more than this many dollars; what no longer fits stays unchecked (default: 10)")
     parser.add_argument("--all", action="store_true", help="also check findings rated low")
     parser.add_argument("--group", action="store_true", help="only fold repeats, without checking anything")
     parser.add_argument("--rerun", action="store_true", help="repeat the saved proofs on --app, without a model")
@@ -159,6 +161,10 @@ def main():
     if not chosen:
         print("Nothing is left to check.")
         return 0
+    least = llm.load_config()["roles"]["challenge"]["cap_usd"]
+    if options.limit < least:
+        print(f"Nothing was checked: ${options.limit:.2f} is left, and it takes up to ${least:.2f} for the next findings.", file=sys.stderr)
+        return 3
     accounts, known = None, None
     if options.app:
         app = auto_setup.ROOT / "runs/apps" / options.app
@@ -170,7 +176,7 @@ def main():
             return 1
     place = f"/work/opinion-{secrets.token_hex(4)}"
     auto_setup.send_snapshot(options.snapshot, place)
-    auto_setup.agent("sh", "-c", 'cat > "$1/claims.json"', "_", place, input=json.dumps({"findings": [data["findings"][n] for n in chosen], "about": known, "role": options.role}).encode(), check=True)
+    auto_setup.agent("sh", "-c", 'cat > "$1/claims.json"', "_", place, input=json.dumps({"findings": [data["findings"][n] for n in chosen], "about": known, "role": options.role, "limit": options.limit}).encode(), check=True)
     helper = subprocess.Popen(["docker", "exec", "-i", auto_setup.AGENT, "python3", auto_setup.CLI, "challenge", f"{place}/snapshot", f"{place}/run", f"{place}/claims.json"],
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
     result, proofs = None, Proofs(accounts)

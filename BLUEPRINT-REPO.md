@@ -335,7 +335,7 @@ A run with one escalated lead and two findings comes to about **$3.75** with cac
 
 These are direct API prices. The reading trial ran through Ollama Cloud, and its cost was not measured.
 
-**Caps: $5 per repo**, split as hunt $3.00, second look $0.50, escalate $1.20, challenge $3.00 for a whole list. Code estimates each call before sending it and refuses any that would pass a cap. One pass of the five-case trial therefore cannot exceed $25.
+**Caps: $5 per repo**, split as hunt $3.00, second look $0.50, escalate $1.20, challenge $1.20 for every four findings on a list. Code estimates each call before sending it and refuses any that would pass a cap. One pass of the five-case trial therefore cannot exceed $25.
 
 Prices per 1M tokens (input / cached / output):
 

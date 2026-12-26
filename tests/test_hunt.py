@@ -216,6 +216,29 @@ class HuntTests(unittest.TestCase):
         self.assertEqual(covered["recheck"]["answers"]["1"]["idea"], "product-search")
         self.assertEqual({tool["function"]["name"] for tool in sent[-1]["tools"]} & {"close_entry", "note_suspicion", "answer_dismissal"}, {"answer_dismissal"})
 
+    def test_the_second_look_has_to_answer_before_it_reads_on(self):
+        snap, _ = self.prepare("fixed")
+        covered = hunt.coverage.Coverage({"name": "all", "files": ["server.py"]}, [], mock.Mock(files=tools.FileTools(snap), data={"tested": [], "several": [], "findings": []}), self.root / "paced", True)
+        covered.recheck = {"items": [{}] * 3, "answers": {}}
+        read = next(hunt.paced(tool, covered) for tool in tools.FileTools(snap).tools() if tool.name == "read_file")
+        def reads():
+            count = 0
+            while count < 99:
+                try:
+                    self.assertIn("1: ", read.call({"path": "server.py", "start": 1, "end": 1}))
+                except tools.ToolError as error:
+                    self.assertIn("answer at least one number", str(error))
+                    break
+                count += 1
+            return count
+        first, line = (snap / "source/server.py").read_text().splitlines()[0], {"file": "server.py", "line": 1}
+        self.assertEqual(reads(), hunt.coverage.FIRST_READS)
+        covered.answer(1, "right", "Followed to the end, and nothing gets through.", code=first, **line)
+        self.assertEqual(reads(), hunt.coverage.READS_PER_ANSWER)
+        for number in (2, 3):
+            covered.answer(number, "right", "Followed to the end, and nothing gets through.", code=first, **line)
+        self.assertEqual(reads(), 99)  # Nothing is left to answer.
+
     def test_opening_marks_app_text_as_data_and_is_stable(self):
         snap, _ = self.prepare("vulnerable")
         system, user = hunt.opening(snap, "notes here")
@@ -356,10 +379,23 @@ class ProofToolTests(unittest.TestCase):
             self.tools.run_proof("x", "login", "GET", "/{payload}", "2")
 
     def test_wrong_citations_go_back_to_the_model(self):
-        for step in ({"file": "a.py", "line": 1, "code": "two = 2"}, {"file": "../x", "line": 1, "code": ""}, {"file": "a.py", "line": 99, "code": ""}):
+        for step in ({"file": "a.py", "line": 1, "code": "two = 3"}, {"file": "../x", "line": 1, "code": ""}, {"file": "a.py", "line": 99, "code": ""}):
             with self.subTest(step=step), self.assertRaises(tools.ToolError):
                 self.record(trace=[step])
         self.assertFalse((self.root / "run/findings.json").exists())
+
+    def test_the_place_of_a_quote_is_put_right_but_its_words_must_be_there(self):
+        lines = ["def pay(request):", "    item = Item.objects.get(", "        id=request.GET['id'],", "    )", "", "    return item", *["    x = 1"] * 60, "    return item"]
+        for line, code, found in ((2, "item = Item.objects.get(\n        id=request.GET['id'],\n    )", 2), (4, "    item = Item.objects.get(id=request.GET['id'])", 2), (1, "def pay(request):\n    item = Item.objects.get(", 1),
+                                  (3, "    return item", 6), (66, "return item", 67), (6, "return item", 6), (500, "def pay(request):", 1),
+                                  (2, "item = Item.objects.get(...)", None), (2, "item = Item.objects.get(", 2), (3, "id=request.GET", None), (2, "Item.objects.get(id=request.GET['id'])", None),
+                                  (2, "item = Item.objects.get(id=request.GET['pk'])", None), (3, ")", None), (500, "return item", None), (1, "", None)):
+            with self.subTest(line=line, code=code):
+                self.assertEqual(prove.find_quote(lines, line, code), found)
+        self.assertEqual(prove.find_quote(lines, 4, "    )"), 4)
+        step = {"file": "a.py", "line": 1, "code": "two = 2"}
+        prove.check_trace(self.tools.files, [step])
+        self.assertEqual((step["line"], step["code"].strip()), (2, "two = 2"))
 
     def test_drafts_and_final_count_survive_a_restart(self):
         self.replies = [(200, {"freeze_id": "f" * 64}), (200, {"output": "o", "hypothesis_drafts": 1, "hunt_drafts": 1}), (200, {"verdict": "LEAD", "reason": "R"})]

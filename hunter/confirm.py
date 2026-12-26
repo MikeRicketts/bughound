@@ -22,8 +22,11 @@ KINDS = {
     "file_read": "the attacker reads a file of the server that the app never offers",
     "file_write": "the attacker makes the server write a file at a place of their choice",
     "server_runs": "the server runs what the attacker sent",
+    "server_opens": "the server opens an address of its own network that the attacker picked",
+    "busy": "one small request keeps the server busy",
 }
-SERVER = ("file_read", "file_write", "server_runs")
+SERVER = ("file_read", "file_write", "server_runs", "server_opens")
+SMALL, IDLE, BUSY = 5_000, 1, 5  # The most characters of a small request, and seconds of work for a harmless one and for the attack.
 # Two random numbers that only the server multiplies. An app that adds up a price sends them apart, so they must stand together.
 SUM = re.compile(r"""\{number\}[\s'"\\)(]*\*[\s'"\\)(]*\{number2\}|widthratio\s+\{number\}\s+1\s+\{number2\}""")
 FIELDS = {"as", "method", "path", "headers", "json", "form", "files", "save", "expect", "decides", "control", "ends", "wait", "note"}
@@ -87,6 +90,8 @@ def attacks(kind, step):
     text = json.dumps({key: step.get(key) for key in ("path", "headers", "json", "form", "files")})
     if kind == "server_runs":
         return bool(SUM.search(text) or SUM.search(unquote_plus(text)))  # Also inside an address.
+    if kind == "server_opens":
+        return "{inside_port}" in text
     return "{outside_file}" in text if kind == "file_read" else "{made_file}" in text and "{mark}" in text
 
 
@@ -103,6 +108,8 @@ def seen(kind, answer):
         return answer.get("made_mark", False)
     if kind == "server_runs":
         return answer.get("result", False) or answer.get("made_result", False)
+    if kind == "server_opens":
+        return answer.get("reached", False)
     return answer.get("mark", False)
 
 
@@ -256,6 +263,12 @@ def check(proof, accounts):
         need(not set().union(*(passwords(step) for step in mine)) & others, "the attacker uses a password that somebody else uses")
         own = {"a": ("{password_a}", "Practice-pass-A1"), "b": ("{password_b}",), "c": ("{password_c}",)}.get(attacker, ())
         need(not any(word in json.dumps(step) for word in own for step in steps if step["as"] not in (attacker, "admin")), "somebody else signs in with the attacker's password")
+    if kind == "busy":
+        need(last["as"] == attacker and at == len(steps) - 1, "the deciding request must be the attacker's and the last one")
+        need(len(json.dumps({key: last.get(key) for key in ("path", "json", "form", "files")})) <= SMALL, f"the deciding request must stay under {SMALL} characters: a big one is slow everywhere")
+        place = [(step.get("method", "GET").upper(), re.sub(r"\d+", "#", USED.sub("#", step["path"].partition("?")[0]))) for step in steps]
+        fair = [n for n in controls if n < at and steps[n]["as"] == attacker and place[n] == place[at] and asked(steps[n]) != asked(last)]
+        need(fair, 'before it, one request with "control": true must send harmless values to the same address with the same method, as the attacker')
     if kind in ("write", "markup"):
         need(not any(marked(step) for step in steps[:at] if step["as"] != attacker), "only the attacker may send the mark: otherwise somebody else may have saved it")
         need(not marked(last), "the deciding request must not send the mark itself: the app may only repeat what it was just sent")
@@ -275,11 +288,15 @@ def check(proof, accounts):
     allowed = {"a": "{password_a}", "b": "{password_b}", "c": "{password_c}"}.get(attacker)
     if kind != "ended":
         need(not [word for word in ("{password_b}", "{password_c}", "{password_admin}") if word != allowed and word in json.dumps(mine)], "the attacker uses somebody else's password")
+    if kind == "busy":
+        need(any(works(steps[n], last) for n in fair), made_up)
+        return at
     if kind in SERVER:
         sent = [n for n, step in enumerate(steps[:at + 1]) if step["as"] == attacker and attacks(kind, step)]
         need(sent, {"file_read": "the attacker must ask for {outside_file}",
                     "file_write": "one request of the attacker must carry both {made_file} as the place and {mark} as the contents",
-                    "server_runs": "the attacker must send {number}*{number2}, or {% widthratio {number} 1 {number2} %}, for the server to work out"}[kind])
+                    "server_runs": "the attacker must send {number}*{number2}, or {% widthratio {number} 1 {number2} %}, for the server to work out",
+                    "server_opens": "the attacker must send an address with {inside_port}, such as http://127.0.0.1:{inside_port}/"}[kind])
         need(kind != "server_runs" or not any(map(loose, steps)), "{number2} may only stand in the sum: an app may multiply two fields that it is given")
         need(last.get("expect") == "shows", 'the deciding request needs "expect": "shows"')
         need(kind != "file_read" or last["as"] == attacker, "the attacker must be the one who sees the file")
@@ -337,6 +354,9 @@ def to_send(proof):
     for step in proof["steps"]:
         step = {key: value for key, value in step.items() if key in ("method", "path", "headers", "json", "form", "files", "save", "wait")}
         sent.append({**step, "look": True})
+    for step, given in zip(sent, proof["steps"]):
+        if proof["kind"] == "busy" and (given.get("control") or given.get("decides")):
+            step["busy"] = "warm" if given.get("control") else True
     return sent
 
 
@@ -369,7 +389,9 @@ def judge(proof, at, answers, accounts):
         attack = kind in SERVER or kind in ("write", "markup") and step["as"] == attacker and marked(step) and not step.get("decides")
         if answer["status"] >= 500 and attack and not step.get("control") and kind not in SERVER:
             notes.append(f"the app answered {answer['status']} to the attack, but the change was made")
-        if answer["status"] >= 500 and (not attack or step.get("control")):
+        # Without a network an ordinary address cannot be opened, so there the harmless request may fail.
+        may_fail = kind == "server_opens" and step.get("control") or kind == "busy" and step.get("decides")
+        if answer["status"] >= 500 and (not attack or step.get("control")) and not may_fail:
             return f"{where}: the app answered {answer['status']}, and a crash proves nothing here", needs, notes
         if answer.get("not_saved"):
             return f"{where}: {answer['not_saved']} was not in the answer (status {answer['status']})", needs, notes
@@ -382,9 +404,19 @@ def judge(proof, at, answers, accounts):
                 needs[name] = proof["needs"][name]
         owners.update({name: step["as"] for name in step.get("save", {})})
         status, shown = answer["status"], seen(kind, answer)
-        if kind in ("file_write", "server_runs") and number > first and not step.get("decides") and step.get("expect") != "shows":
+        if kind == "busy" and (step.get("control") or step.get("decides")):
+            busy = answer.get("busy") or {"seconds": 0, "work": 0}
+            if step.get("control") and (not 200 <= status < 400 or busy["work"] >= IDLE):
+                return f"{where}: the harmless request must work and be quick, and the app answered {status or 'nothing'} after {busy['work']} seconds of work", needs, notes
+            if step.get("decides") and busy["work"] < BUSY:
+                return f"{where}: this made the server work for {busy['work']} seconds, and it takes {BUSY} to count (status {status or 'none'} after {busy['seconds']} seconds)", needs, notes
+            if step.get("decides"):
+                notes.append("the server was still busy when we stopped watching" if not status else "the app answered in the end")
+                notes.append("nobody else got an answer meanwhile" if busy.get("others") is False else "others still got answers meanwhile")
+            continue
+        if kind in ("file_write", "server_runs", "server_opens") and number > first and not step.get("decides") and step.get("expect") != "shows":
             shown = kind == "server_runs" and answer.get("result", False)  # The file of an earlier attack is still there.
-        if kind in SERVER and step.get("control") and step.get("expect") != "refused" and status >= 400:
+        if kind in SERVER and step.get("control") and step.get("expect") != "refused" and status >= 400 and not may_fail:
             return f"{where}: the harmless request must work too, and the app answered {status}", needs, notes
         if kind == "redirect" and (step.get("decides") or step.get("control")):
             place = next((value for name, value in answer.get("headers", []) if name.lower() == "location"), None)
@@ -400,11 +432,14 @@ def judge(proof, at, answers, accounts):
             if not answer.get("tag"):
                 return f"{where}: the page has no live tag from the attacker", needs, notes
         elif step.get("expect") == "shows" and not shown:
-            return f"{where}: " + {"file_read": "the file is not in the answer", "file_write": "the server did not write the mark to {made_file}", "server_runs": "the result is neither in the answer nor in {made_file}"}.get(kind, "the mark is not in the answer") + f" (status {status})", needs, notes
+            return f"{where}: " + {"file_read": "the file is not in the answer", "file_write": "the server did not write the mark to {made_file}", "server_runs": "the result is neither in the answer nor in {made_file}", "server_opens": "the server did not open the address"}.get(kind, "the mark is not in the answer") + f" (status {status})", needs, notes
         elif step.get("expect") in ("hides", "refused") and shown:
             return f"{where}: the {'evidence' if kind in SERVER else 'mark'} is in the answer, but it should not be", needs, notes
         elif step.get("expect") == "refused" and status not in (401, 403, 404) and not 300 <= status < 400:
             return f"{where}: expected a refusal, and the app answered {status}", needs, notes
+    if kind == "server_opens":
+        read = any(answer.get("inside") for step, answer in zip(proof["steps"], answers) if step["as"] == attacker)
+        notes.append("the attacker also reads what that address answers" if read else "the attacker does not see what that address answers")
     return None, needs, notes
 
 

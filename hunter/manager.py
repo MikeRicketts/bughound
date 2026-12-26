@@ -106,6 +106,7 @@ def create_manager_token():
 
 
 MANAGER_TOKEN = create_manager_token()
+REMOVE_SECONDS = 25
 
 
 class DockerError(Exception):
@@ -155,11 +156,25 @@ class Docker:
             raise
 
     def remove(self, name):
-        try:
-            self.request("DELETE", f"/containers/{quote(name)}?force=true&v=true")
-        except DockerError as error:
-            if error.status != 404:
-                raise
+        """Return only once the container is gone.
+
+        Docker sometimes misses that a container has ended. It then needs longer than one request may
+        take, and answers 409 (already being removed) or 500 until it is done.
+        """
+        deadline = time.monotonic() + REMOVE_SECONDS
+        while True:
+            try:
+                self.request("DELETE", f"/containers/{quote(name)}?force=true&v=true")
+                return
+            except DockerError as error:
+                if error.status == 404:
+                    return
+                if error.status not in (409, 500) or time.monotonic() >= deadline:
+                    raise
+            except TimeoutError:
+                if time.monotonic() >= deadline:
+                    raise
+            time.sleep(0.5)
 
     def start_existing(self, name):
         state = self.inspect(name)

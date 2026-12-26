@@ -173,6 +173,18 @@ class LoopTests(Base):
         self.assertTrue(self.sent[-1]["messages"][warnings[0]]["content"].endswith("Still open:\nSettle number 3."))
         self.assertEqual(len(self.sent[-1]["messages"]) - warnings[0], 3)
 
+    def test_after_the_warning_only_a_few_lines_can_still_be_read(self):
+        saved = tools.Tool("save", "Save.", lambda: "Saved.")
+        client = self.client([self.lines()])
+        loop.run(client, "hunt", START, [*self.files.tools(), saved], self.root / "run", max_turns=100)
+        after = [m["content"] for m in self.sent[-1]["messages"][next(i for i, m in enumerate(self.sent[-1]["messages"]) if "close to a limit" in m["content"]):] if m["role"] == "tool"]
+        self.assertEqual([text.startswith("[Refused: the run is almost over") for text in after], [False] * loop.LAST_READS + [True] * (len(after) - loop.LAST_READS))
+        self.assertGreater(len(after), loop.LAST_READS)
+        client = self.client([reply(calls=[call("save")]), reply(calls=[call("read_file", path="empty.txt")]), reply("Done.")])
+        loop.run(client, "hunt", START, [*self.files.tools(), saved], self.root / "run", max_turns=110)  # A resumed run remembers it.
+        self.assertIn("Saved.", self.sent[-1]["messages"][-3]["content"])
+        self.assertIn("almost over", self.sent[-1]["messages"][-1]["content"])
+
     def told(self):
         return [i for i, m in enumerate(self.sent[-1]["messages"]) if m["content"].endswith("Write something down.")]
 

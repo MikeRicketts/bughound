@@ -8,9 +8,10 @@ reviews and privately reports anything that survives.
 **The goal:** point it at a project it has never seen. It finds real security bugs, proves
 them safely on a local copy, and writes a report the developers can act on.
 
-**Status: work in progress.** It has found and proved known, already fixed bugs in four
-real apps, and marked nothing as proved in their fixed versions. Setting up each new app
-still takes work by hand, and so does choosing which parts to hunt.
+**Status: work in progress.** One command now takes a Python web app from its GitHub address
+to a ranked list and draft reports. It has shown 29 findings on local copies of eight real
+projects, and a few of them overlap. A person still has to check them, and none has been
+reported yet, so no developer has confirmed one.
 
 ## Why it works this way
 
@@ -28,26 +29,26 @@ here, a model's opinion never counts as proof:
 flowchart LR
   A[Repo at one commit] --> B[Snapshot]
   B --> C[Entry-point map]
-  C --> D[Hunter]
-  D --> E{Verifier}
-  E -- reproduced --> F[Second-model review]
-  F --> G[Draft report for a person]
-  E -- not reproduced --> H[Leads]
+  C --> D[Cheap model reads every part]
+  D --> E[Second model tests each serious finding on a copy]
+  E --> F{Plain code repeats the proof on two fresh copies}
+  F -- shown --> G[Draft report and script for a person]
+  F -- not shown --> H[Unproven list]
 ```
 
 | Part | State |
 |---|---|
 | Isolated containers and firewall | Working |
-| Proofs for reading or changing another user's data, path traversal, SQL injection, SSRF and command injection | Working on practice apps; some of them on real apps too |
-| Logins, forms and multi-step proofs | Working on practice apps; real logins only partly |
-| Hunts of one area, with a second pass and a fresh hunter | Working with real models |
-| Cheap hunts that only read the code | Working; their findings are unproven until tested |
-| Building and running other apps in isolation (npm, Yarn, pip) | Works on the apps tried so far; accounts and test data are set up by hand |
-| Snapshot, entry-point map, reports, spending caps | Working |
-| One ranked list per project, with possible duplicates marked | Working |
-| Sign-in, session and script injection (XSS) bugs | Saved as unproven leads only |
-| Second-model review, deserialization | Not built |
-| One command from repo to report | Not built |
+| One command from a GitHub address to draft reports (`setup/scan.py`) | Working; tried on five Python web apps |
+| Starting an app with test accounts by itself | Working for Python apps; Node apps are set up by hand |
+| Reading every part of an app with a cheap model, with a second look at what it dismissed | Working |
+| Comparing places that do the same job, such as signing up and logging in | New. It costs a few cents per project and gave some leads, but it missed the three practice bugs it was tried on |
+| Second-model review of every serious finding | Working |
+| Proofs: private data read or changed, access that should have ended, script injection (XSS), redirects, files read or written, attacker's code run by the server, server opening an attacker's address, one request that hangs the server | Working; seven of the ten kinds have shown something in a real app |
+| Unsafe loading of data (deserialization) | Readers look for it, and the proof for "attacker's code run by the server" covers it. No real case found yet |
+| Race conditions | Saved as unproven leads only |
+| Draft report and script for each proven bug | Working; a person checks and sends them |
+| One spreadsheet over all projects | Working |
 
 ## Safety
 

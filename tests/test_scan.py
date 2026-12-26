@@ -48,6 +48,8 @@ class ScanTests(unittest.TestCase):
             out.mkdir(parents=True)
             (out / "run.json").write_text(json.dumps({"finished": True, "error": None}))
             (out / "findings.json").write_text("[]")
+            check = {"file": "a.py", "line": 1, "code": "check()"}
+            (out / "coverage.json").write_text(json.dumps({"closed": {"1": {"entry": f"1. GET /{words[2]}", "result": "protected", "check": check}}}))
             (out / "cost.jsonl").write_text('{"event": "settle", "usd": 0.25}\n')
         elif "auto_setup.py" in text:
             app = self.root / "runs/apps" / words[-1]
@@ -70,8 +72,11 @@ class ScanTests(unittest.TestCase):
     def test_every_stage_runs_once_and_the_keys_go_back(self):
         code, out, err = self.go()
         self.assertEqual((code, err), (0, ""))
-        self.assertEqual(len(self.asked("hunt.sh")), 3)
+        self.assertEqual([call.split()[2][-8:] for call in self.asked("hunt.sh")][3:], ["-compare"])  # After the three areas.
+        self.assertEqual(json.loads((self.root / "runs/scans/my-app/compare.json").read_text())["compare"], [f"- GET /my-app-abcdef1-read-0{n}: a.py:1 `check()`" for n in (1, 2, 3)])
+        self.assertIn("my-app-abcdef1-read-compare", self.asked(" combine ")[0])
         self.assertIn("--app my-app-abcdef1", self.asked("second_opinion.py")[0])
+        self.assertIn("--limit 13.70 ", self.asked("second_opinion.py")[0])  # $15, less $1.00 for reading and $0.30 for folding repeats.
         self.assertIn("2 findings: 1 proven, 1 more", out)
         self.assertIn("The fake keys are back.", out)
         order = [next(n for n, call in enumerate(self.calls) if part in call) for part in ("clone", " known ", "use-real-keys.sh", "hunt.sh", " combine ", "second_opinion.py", "use-real-keys.sh off", "overview.py")]
@@ -101,6 +106,7 @@ class ScanTests(unittest.TestCase):
         self.assertLessEqual(first * 0.25, 1.6)
         self.assertGreater(first, 3)
         self.assertIn(f"{30 - first} of 30 areas were not read", out)
+        self.assertEqual([call for call in self.asked("hunt.sh") if "compare" in call], [])
         self.assertIn(f"cost ${first * 0.25:.2f} so far", out)
         path = self.root / "runs/hunts/my-app-abcdef1-all/all.json"
         data = json.loads(path.read_text())
@@ -108,7 +114,7 @@ class ScanTests(unittest.TestCase):
         path.write_text(json.dumps(data))
         with mock.patch.object(scan.combine, "save", lambda data, folder: (folder / "all.json").write_text(json.dumps(data))):
             self.assertIn("is spent already", self.go("--limit", "20")[1])
-        self.assertEqual((len(self.asked("hunt.sh")), len(self.asked(" combine "))), (30, 2))
+        self.assertEqual((len(self.asked("hunt.sh")), len(self.asked(" combine "))), (31, 2))
         self.assertEqual(json.loads(path.read_text())["findings"][0]["challenge"]["reason"], "Asked before")
 
     def test_opinions_from_reading_are_asked_again_once_the_app_runs(self):
@@ -140,6 +146,14 @@ class ScanTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertNotIn("--app", self.asked("second_opinion.py")[0])
         self.assertIn("can only read", out)
+
+    def test_draft_reports_are_counted_and_a_failure_does_not_hide_the_list(self):
+        for found, part in (([Path("one.md"), Path("two.md")], "Draft reports: 2"), (KeyError("steps"), "could not be written: KeyError")):
+            with self.subTest(part=part), mock.patch.object(scan.drafts, "write", side_effect=[found]):
+                code, text, _ = self.go()
+                self.assertEqual(0, code)
+                self.assertIn(part, text)
+                self.assertIn("List: runs/hunts/", text)
 
     def test_real_keys_left_behind_are_reported(self):
         self.fail["exit 0"] = (1, "")

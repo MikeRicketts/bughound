@@ -49,11 +49,16 @@ Write `{mark}` where a random text belongs, or `{number}` for a random number of
 - `markup`: the attacker saves `<img src=x onerror=alert('{mark}')>`. Deciding: somebody else opens the page.
 - `redirect`: the deciding link tries to lead to evil.example. Control: the plain address https://evil.example in the same place, which the app keeps on its own site.
 
-Three kinds show what the server itself does. Control for all three, before the attack: the attacker uses the same feature with harmless input, and it works (`"expect": "hides"`). The deciding request has `"expect": "shows"`.
+Four kinds show what the server itself does. Control for all four, before the attack: the attacker uses the same feature with harmless input, and it works (`"expect": "hides"`). The deciding request has `"expect": "shows"`.
 
 - `file_read`: `{outside_file}` is the full path of a file outside the app. It also exists with common endings such as `.txt`, `.json`, `.html` and `.png`. Deciding: the attacker's answer contains what it says. You are not told what that is.
 - `file_write`: the attacker sends `{mark}` as contents and `{made_file}` as the place. Deciding: any request after which that file holds the mark.
 - `server_runs`: the attacker sends `{number}*{number2}` as code, or `{% widthratio {number} 1 {number2} %}` as a Django template, and `{number2}` nowhere else. Deciding: any request after which the result is in the answer, or in `{made_file}` if the code writes it there. For example the command `expr {number} '*' {number2} > {made_file}`. Send nothing that does more.
+- `server_opens`: the attacker sends `http://127.0.0.1:{inside_port}/` where the app takes an address. A small web server listens there that only the app can reach. Deciding: any request after which the app has opened it. This copy has no network, so the harmless address in the control may fail.
+
+One kind shows that a single request can stop the app for everybody:
+
+- `busy`: control: the attacker sends harmless values, and the app answers quickly. Deciding, and the last request: the attacker sends a small request with bad values to the same address. It counts when the server works on it for 5 seconds or more; waiting does not count. No `expect` is needed. Use the smallest values that do this, and keep them out of `try_requests`, where a request that hangs only gives an error.
 
 `{b64:TEXT:b64}` becomes TEXT in base64, after the values are put in. Paths in `/tmp` start with a slash already: write `../../../..{outside_file}`.
 
@@ -198,20 +203,26 @@ def role_for(findings, config):
     return "challenge_other" if any(family(f.get("model")) == family(config["roles"]["challenge"]["model"]) for f in findings) else "challenge"
 
 
-def run(client, snapshot, folder, findings, about=None, role=None, live=None):
-    """Returns one verdict for each finding, or None where the reviewer did not get to it."""
+def run(client, snapshot, folder, findings, about=None, role=None, live=None, limit=None):
+    """Returns one verdict for each finding, or None where the reviewer did not get to it.
+
+    Every group has its own cap. With one cap for a whole list, the last groups were judged in seconds
+    because the first ones had used it up. A group that no longer fits below limit is not started at all.
+    """
     files, verdicts, summaries = FileTools(snapshot), [], []
     texts = guides(files)
-    for start in range(0, len(findings), GROUP):
+    for number, start in enumerate(range(0, len(findings), GROUP), 1):
         group = findings[start:start + GROUP]
         name = role or role_for(group, client.config)
+        settings, own = client.config["roles"][name], f"{name}-{number}"
+        if limit is not None and client.ledger.spent() + settings["cap_usd"] > limit:
+            break
+        client.config["roles"][own] = {**settings, "cap_group": own}
         review = Review(files, group, live if about else None)
-        summary = loop.run(client, name, opening(group, about, texts), [*files.tools(), *review.tools()], Path(folder) / f"group-{start // GROUP + 1}",
+        summary = loop.run(client, own, opening(group, about, texts), [*files.tools(), *review.tools()], Path(folder) / f"group-{number}",
                            max_turns=15 + 16 * len(group), missing=review.missing)
         summaries.append(summary)
         verdicts += [{**review.verdicts[n], "model": client.config["roles"][name]["model"]} if n in review.verdicts else None for n in range(1, len(group) + 1)]
-        if summary["stopped"] == "cost limit":
-            break
     verdicts += [None] * (len(findings) - len(verdicts))
-    return verdicts, {"usd": summaries[-1]["usd"], "turns": sum(s["turns"] for s in summaries), "seconds": round(sum(s["seconds"] for s in summaries), 1),
+    return verdicts, {"usd": round(sum(s["usd"] for s in summaries), 6), "turns": sum(s["turns"] for s in summaries), "seconds": round(sum(s["seconds"] for s in summaries), 1),
                       "stopped": [s["stopped"] for s in summaries]}

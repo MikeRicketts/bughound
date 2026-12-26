@@ -48,6 +48,13 @@ WRITES = {"kind": "file_write", "attacker": "a", "needs": {}, "steps": [
     {"as": "a", "method": "POST", "path": "/unpack", "headers": key("A"), "files": {"f": {"filename": "a.zip", "zip": {"a.txt": "x"}}}, "control": True, "expect": "hides"},
     {"as": "a", "method": "POST", "path": "/unpack", "headers": key("A"), "files": {"f": {"filename": "a.zip", "zip": {"../../../..{made_file}": "{mark}"}}}, "decides": True, "expect": "shows"}]}
 
+OPENS = {"kind": "server_opens", "attacker": "a", "needs": {}, "steps": [
+    {"as": "a", "method": "POST", "path": "/feed", "headers": key("A"), "json": {"url": "https://example.org/feed"}, "control": True, "expect": "hides"},
+    {"as": "a", "method": "POST", "path": "/feed", "headers": key("A"), "json": {"url": "http://127.0.0.1:{inside_port}/"}, "decides": True, "expect": "shows"}]}
+HANGS = {"kind": "busy", "attacker": "a", "needs": {}, "steps": [
+    {"as": "a", "method": "POST", "path": "/plans/1", "headers": key("A"), "json": {"count": 3}, "control": True},
+    {"as": "a", "method": "POST", "path": "/plans/2", "headers": key("A"), "json": {"count": 10 ** 9}, "decides": True}]}
+
 
 def ok(status=200, **more):
     return {"status": status, "headers": [], "mark": False, "tag": False, "carries": [], **more}
@@ -59,7 +66,8 @@ GOOD = {
     "ended": [ok(), ok(), ok(mark=True), ok(), ok(carries=["TOKEN_B"]), ok(mark=True, carries=["OLD_LOGIN"])],
     "redirect": [ok(302, headers=[["Location", "/home"]]), ok(302, headers=[["Location", "https:///evil.example"]])],
     "markup": [ok(), ok(mark=True, tag=True)],
-    "file_read": [ok(), ok(kept=True)], "server_runs": [ok(), ok(500), ok(made_result=True)], "file_write": [ok(), ok(made=True, made_mark=True)]}
+    "file_read": [ok(), ok(kept=True)], "server_runs": [ok(), ok(500), ok(made_result=True)], "file_write": [ok(), ok(made=True, made_mark=True)],
+    "server_opens": [ok(502, reached=False), ok(500, reached=True)], "busy": [ok(busy={"seconds": 0.1, "work": 0.1, "others": None}), ok(0, busy={"seconds": 10, "work": 9.8, "others": False})]}
 
 
 class ConfirmTests(unittest.TestCase):
@@ -242,6 +250,36 @@ class ConfirmTests(unittest.TestCase):
         self.assertIn("the file is not in the answer", self.go(FILE, self.changed("file_read", 1, kept=False, mark=True))["reason"])
         self.assertIn("neither in the answer", self.go(RUNS, self.changed("server_runs", 2, made_result=False, mark=True))["reason"])
         self.assertIn("a visitor without an account sees it too", self.go(FILE, GOOD["file_read"], visitor=ok(kept=True))["notes"])
+
+    def test_the_server_must_open_the_address_itself(self):
+        result = self.go(OPENS, GOOD["server_opens"])
+        self.assertTrue(result["proven"], result["reason"])
+        self.assertIn("the attacker does not see what that address answers", result["notes"])
+        self.assertIn("the attacker also reads what that address answers", self.go(OPENS, self.changed("server_opens", 1, inside=True))["notes"])
+        self.assertIn("did not open the address", self.go(OPENS, self.changed("server_opens", 1, reached=False, inside=True, mark=True))["reason"])
+        self.assertFalse(self.go(OPENS, self.changed("server_opens", 0, reached=True))["proven"])
+        self.bad("must send an address with", OPENS, 1, json={"url": "http://127.0.0.1:8081/"})
+        self.bad("with harmless input", OPENS, 0, drop=["control"])
+
+    def test_only_real_work_from_one_small_request_counts_as_busy(self):
+        result = self.go(HANGS, GOOD["busy"])
+        self.assertTrue(result["proven"], result["reason"])
+        self.assertEqual(result["notes"], ["nobody else got an answer meanwhile", "the server was still busy when we stopped watching"])
+        self.assertEqual([step.get("busy") for step in self.asked[0][0]], ["warm", True])
+        self.assertTrue(self.go(HANGS, self.changed("busy", 1, status=500, busy={"seconds": 7, "work": 6.9, "others": True}))["proven"])
+        for position, change, words in ((1, {"busy": {"seconds": 10, "work": 0.2, "others": False}}, "work for 0.2 seconds"),  # It only waited.
+                                        (1, {"status": 200, "busy": None}, "work for 0 seconds"), (0, {"busy": {"seconds": 3, "work": 2.5, "others": True}}, "must work and be quick"),
+                                        (0, {"status": 400}, "must work and be quick"), (0, {"status": 0}, "must work and be quick")):
+            with self.subTest(change=change):
+                result = self.go(HANGS, self.changed("busy", position, **change))
+                self.assertFalse(result["proven"])
+                self.assertIn(words, result["reason"])
+        self.bad("a big one is slow everywhere", HANGS, 1, json={"text": "x" * 6000})
+        self.bad("harmless values to the same address", HANGS, 0, path="/other/1")
+        self.bad("harmless values to the same address", HANGS, 0, method="PUT")
+        self.bad("harmless values to the same address", HANGS, 0, path="/plans/2", json={"count": 10 ** 9})
+        self.bad("not a made-up one", HANGS, 0, headers={"X-Key": "invalid"})
+        self.bad("the last one", HANGS, steps=[*HANGS["steps"], {"as": "b", "path": "/", "headers": key("B")}])
 
     def test_mistakes_are_explained(self):
         self.bad("nothing saved other_name", READ, 2, path="/x/${other_name}")

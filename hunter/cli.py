@@ -9,6 +9,7 @@ import sys
 
 import challenge
 import combine
+import compare
 import coverage
 import group
 import hunt
@@ -48,7 +49,7 @@ def main(arguments=None):
     item = commands.add_parser("challenge", help="look for what is wrong with each finding; setup/second_opinion.py runs this in the agent container")
     item.add_argument("snapshot")
     item.add_argument("run", help="folder for the transcripts")
-    item.add_argument("claims", help="JSON file with findings, about and role")
+    item.add_argument("claims", help="JSON file with findings, about, role and limit")
     item = commands.add_parser("group", help="name the findings that one fix would solve; setup/second_opinion.py runs this in the agent container")
     item.add_argument("run", help="folder for the transcript")
     item.add_argument("claims", help="JSON file with findings")
@@ -112,8 +113,12 @@ def main(arguments=None):
             print(f"{'total':12} ${ledger.spent():.4f} of ${config['repo_cap_usd']:.2f}")
         elif options.command == "hunt":
             config = hunt.load_config(options.config)
-            summary = hunt.run(llm.Client(Path(options.run) / "cost.jsonl"), options.snapshot, options.run, config["cases"], config["notes"],
-                               role=config.get("role") or ("hunt" if config["cases"] else "read"), area=config.get("area"))
+            client = llm.Client(Path(options.run) / "cost.jsonl")
+            if config.get("compare"):
+                summary = compare.run(client, options.snapshot, options.run, config["notes"], config["compare"])
+            else:
+                summary = hunt.run(client, options.snapshot, options.run, config["cases"], config["notes"],
+                                   role=config.get("role") or ("hunt" if config["cases"] else "read"), area=config.get("area"))
             findings = Path(options.run) / "findings.json"
             if findings.is_file():
                 counts = report.write_reports(options.run)
@@ -131,7 +136,9 @@ def main(arguments=None):
             return 0 if prepare.run(llm.Client(Path(options.run) / "cost.jsonl"), options.snapshot, options.run) else 3
         elif options.command == "challenge":
             claims = json.loads(Path(options.claims).read_text(encoding="utf-8"))
-            verdicts, summary = challenge.run(llm.Client(Path(options.run) / "cost.jsonl"), options.snapshot, options.run, claims["findings"], claims["about"], claims["role"], challenge.outside())
+            config, limit = llm.load_config(), claims["limit"]
+            config["repo_cap_usd"] = limit
+            verdicts, summary = challenge.run(llm.Client(Path(options.run) / "cost.jsonl", config), options.snapshot, options.run, claims["findings"], claims["about"], claims["role"], challenge.outside(), limit)
             print(json.dumps({"summary": summary, "verdicts": verdicts}), flush=True)
         elif options.command == "group":
             groups, summary = group.run(llm.Client(Path(options.run) / "cost.jsonl"), options.run, json.loads(Path(options.claims).read_text(encoding="utf-8"))["findings"])

@@ -52,6 +52,15 @@ class OverviewTests(unittest.TestCase):
         heads = {hunts[f"{overview.column(n)}3"][0]: overview.column(n) for n in range(1, 11) if f"{overview.column(n)}3" in hunts}
         return heads, [{name: hunts[f"{letter}{n}"][0] for name, letter in heads.items()} for n in range(4, 4 + len(self.links))]
 
+    def test_a_page_links_to_a_copy_of_its_draft_reports(self):
+        reports = self.root / "one-all/reports"
+        reports.mkdir()
+        for name in ("f4.md", "f4.py", "lost.md"):
+            (reports / name).write_text(name)
+        overview.write(overview.load(self.root), self.root / "out")
+        self.assertIn("- **Draft report:** [f4.md](../draft-reports/one/f4.md)", (self.root / "out/hunts/one.md").read_text())
+        self.assertEqual({path.relative_to(self.root / "out/draft-reports").as_posix() for path in (self.root / "out/draft-reports").rglob("*.*")}, {"one/f4.md", "one/f4.py"})
+
     def test_counts_and_formulas_agree(self):
         hunts, findings = self.cells(overview.load(self.root))
         heads, (two, one) = self.table(hunts)

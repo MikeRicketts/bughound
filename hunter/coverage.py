@@ -31,6 +31,7 @@ SEVERAL_TESTS = 4  # Tests with several requests that the second pass needs.
 DEFAULT_SUSPICIONS = 6
 OUTCOMES = ("tested", "blocked", "lead")
 FRESH_TRIES = 10  # Kept back from the first hunter.
+FIRST_READS, READS_PER_ANSWER = 30, 6  # How much a second look may read before it has to answer something.
 FRESH_TESTS, FRESH_SUSPICIONS = 8, 3
 FIRST_TRIES = MAX_DRAFTS - FRESH_TRIES
 SECOND_PASS = """The direct requests are done. Now do a second pass over the same area, because the bugs that are left usually need a step first.
@@ -150,7 +151,7 @@ class Coverage:
                        "lead: you could not settle it, or only part of it is stopped, and you saved it with record_finding"},
             "reason": {"type": "string", "description": "What happened, in a full sentence"},
             "idea": {"type": "string", "description": "For tested and lead: the idea name"},
-            "blocked_by": {"type": "object", "description": "For blocked: the line that stops it",
+            "blocked_by": {"type": "object", "description": "For blocked: the line that stops it. It is never the line of the suspicion itself: if that one looks safe because of what it calls, give the line there",
                            "properties": {"file": words, "line": {"type": "integer"}, "code": words}, "required": ["file", "line", "code"]},
         }, ("number", "result", "reason"))]
 
@@ -168,7 +169,7 @@ class Coverage:
             raise ToolError("give the doubt and the attack in full sentences")
         step = {"file": file, "line": line, "code": code}
         check_trace(self.proofs.files, [step])
-        if any((item["file"], item["line"]) == (file, line) for item in self.suspicions):
+        if any((item["file"], item["line"]) == (file, step["line"]) for item in self.suspicions):
             raise ToolError("this line was already written down; look for something else")
         self.suspicions.append({"number": len(self.suspicions) + 1, "by": self._round(), **step, "doubt": doubt, "attack": attack})
         self.save()
@@ -186,9 +187,9 @@ class Coverage:
         if result == "blocked":
             if not isinstance(blocked_by, dict):
                 raise ToolError("blocked needs blocked_by: the line that stops it")
-            if (blocked_by.get("file"), blocked_by.get("line")) == (item["file"], item["line"]):
-                raise ToolError("blocked_by must be another line than the suspicion itself")
             check_trace(self.proofs.files, [blocked_by])
+            if (blocked_by["file"], blocked_by["line"]) == (item["file"], item["line"]):
+                raise ToolError("blocked_by must be another line than the suspicion itself")
             settled["blocked_by"] = blocked_by
         elif result == "tested" and idea not in self.proofs.data["drafts"]:
             raise ToolError("tested needs the name of an idea that run_proof has already run")
@@ -317,6 +318,17 @@ class Coverage:
         left = [str(number) for number in range(1, len(self.recheck["items"]) + 1) if str(number) not in self.recheck["answers"]]
         return f"Answer these numbers of the list with answer_dismissal: {', '.join(left)}." if left else None
 
+    def read_in_recheck(self):
+        """Count one look at the code in the second look, and refuse it while too few answers were sent.
+
+        Asking did not help: most second looks read until their last turns, and then answered everything in a hurry or not at all."""
+        answers, reads = len(self.recheck["answers"]), self.recheck.get("reads", 0)
+        if answers < len(self.recheck["items"]) and reads >= FIRST_READS + READS_PER_ANSWER * answers:
+            raise ToolError("answer at least one number with answer_dismissal before you read more. Take one you have read enough about. "
+                            "You can answer the same number again later if you find that it was not right")
+        self.recheck["reads"] = reads + 1
+        self.save()
+
     def behind_recheck(self):
         """What to say early in the second look when no answer was sent yet, or None."""
         return None if self.recheck["answers"] else "You have not answered any number yet. Send the answers you already have with answer_dismissal, then go on."
@@ -361,13 +373,13 @@ class Coverage:
                 raise ToolError("idea must name a different test that run_proof sent during this second pass")
             record["idea"] = idea
         elif blocked_by:
-            if (blocked_by.get("file"), blocked_by.get("line")) == (file, line):
-                raise ToolError("blocked_by must be another line than the rule itself")
             check_trace(self.proofs.files, [blocked_by])
+            if (blocked_by["file"], blocked_by["line"]) == (file, rule["line"]):
+                raise ToolError("blocked_by must be another line than the rule itself")
             record["blocked_by"] = blocked_by
         else:
             raise ToolError("give the idea you tested it with, or the line that blocks every attempt")
-        self.second["rules"][f"{file}:{line}"] = record
+        self.second["rules"][f"{file}:{rule['line']}"] = record
         self.save()
         return f"Recorded. {len(self.second['rules'])} of at least {self.need_rules} rules, {self._several()} of at least {SEVERAL_TESTS} tests with several requests."
 

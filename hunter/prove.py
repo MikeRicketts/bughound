@@ -194,8 +194,37 @@ def repeated(bundle):
     return None
 
 
+def plain(code):
+    """Code without spaces and line breaks, and without the comma that may stand before a closing bracket."""
+    return re.sub(r",(?=[)\]}])", "", "".join(code.split()))
+
+
+def find_quote(lines, line, code):
+    """The number of the line where this text stands, or None. The text must be there word for word, as whole lines.
+
+    Models often quote a statement of several lines as one, or give a number that is a few lines off."""
+    if 1 <= line <= len(lines) and lines[line - 1].strip() == code.strip():
+        return line
+    wanted, found = plain(code), []
+    if len(wanted) < 4:
+        return None
+    for first in range(len(lines)):
+        text = ""
+        for last in range(first, min(first + 30, len(lines))) if lines[first].strip() else ():
+            text += lines[last]
+            if plain(text) == wanted:
+                found.append(first + 1)
+                break
+            if len(plain(text)) > len(wanted) + 1:
+                break
+    if len(found) == 1:
+        return found[0]
+    nearest = min(found, key=lambda number: abs(number - line), default=None)
+    return nearest if nearest and abs(nearest - line) <= 40 else None
+
+
 def check_trace(files, trace):
-    """Every step must quote its line exactly."""
+    """Every step must quote code that is in the file. The number and the text of its first line are put right."""
     if not trace:
         raise ToolError("trace needs at least one step")
     for step in trace:
@@ -205,9 +234,10 @@ def check_trace(files, trace):
             lines = (files.text(files.resolve(str(step["file"]))) or "").splitlines()
         except OSError:
             raise ToolError(f"{step['file']} cannot be read") from None
-        if not 1 <= step["line"] <= len(lines) or lines[step["line"] - 1].strip() != str(step["code"]).strip():
+        number = find_quote(lines, step["line"], str(step["code"]))
+        if number is None:
             raise ToolError(f"{step['file']}:{step['line']} does not say that; read the file and copy the line exactly")
-        step["code"] = lines[step["line"] - 1]
+        step["line"], step["code"] = number, lines[number - 1]
 
 
 class ProofTools:

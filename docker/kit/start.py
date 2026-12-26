@@ -43,6 +43,7 @@ PASSWORD_A = "Practice-pass-A1"  # The hunter may know its own password. The oth
 POSTGRES, DATABASE = Path("/deps/pixeltable_pgserver/pginstall/bin"), "/tmp/postgres"
 START_SECONDS = 15  # The manager gives a real app 20 seconds until port 8080 opens.
 MAX_REQUEST, MAX_REPLY = 1024 * 1024, 4 * 1024 * 1024
+BUSY_SECONDS = 10  # How long a proof watches one request that should keep the server busy.
 
 
 class SetupError(Exception):
@@ -152,7 +153,7 @@ def fill(value, names):
     exact = USED.fullmatch(value)
     if exact and exact[1] in names:
         return names[exact[1]]  # Keeps a number a number.
-    for name in ("secret", "password_a", "password_b", "password_c", "password_admin", "mark", "number", "number2", "outside_file", "made_file"):
+    for name in ("secret", "password_a", "password_b", "password_c", "password_admin", "mark", "number", "number2", "outside_file", "made_file", "inside_port"):
         value = value.replace("{%s}" % name, str(names.get(name, "{%s}" % name)))
     value = USED.sub(swap, value)
     return re.sub(r"(?s)\{b64:(.*?):b64\}", lambda found: base64.b64encode(found[1].encode()).decode(), value)
@@ -214,7 +215,7 @@ def multipart(form, files):
 
 
 def send(port, step, names):
-    step = {key: fill(value, names) for key, value in step.items() if key not in ("save", "note", "built_in", "look", "wait")}
+    step = {key: fill(value, names) for key, value in step.items() if key not in ("save", "note", "built_in", "look", "wait", "busy")}
     headers, body = {"Accept": "*/*", **{key: str(value) for key, value in step.get("headers", {}).items()}}, None
     path = step["path"]
     if "json" in step:
@@ -296,11 +297,70 @@ def look(step, headers, body, names):
     result = str(names["number"] * names["number2"]) if "number2" in names else None
     server = {"kept": bool(names.get("kept")) and names["kept"] in body, "result": bool(result) and result in body.replace(",", ""),
               "made": bool(made) and made.exists(), "made_mark": names["mark"] in written, "made_result": bool(result) and result in written}
+    if "opened" in names:
+        server.update(reached=bool(names["opened"]), inside=names["inside_text"] in body)
     return {**server, "mark": names["mark"] in body or bool(re.search(rf"(?<!\d){names['number']}(?!\d)", body)), "tag": tags.found,
             "carries": sorted(name for name, value in hard.items() if name in named or (len(value) >= 8 and json.dumps(value, ensure_ascii=False)[1:-1] in text))}
 
 
-def ask(port, asked, names):
+def open_inside(names):
+    """A small web server that only the app itself can reach, on a random port. Every connection is written down."""
+    server, names["opened"] = socket.create_server(("::", 0), family=socket.AF_INET6, dualstack_ipv6=True) if socket.has_dualstack_ipv6() else socket.create_server(("127.0.0.1", 0)), []
+    names["inside_port"], body = server.getsockname()[1], names["inside_text"].encode()
+
+    def serve():
+        while True:
+            client, _ = server.accept()
+            names["opened"].append(True)  # Before the answer, so that it is there when the app replies.
+            with client:
+                try:
+                    client.settimeout(2)
+                    client.recv(65536)
+                    client.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: %d\r\nConnection: close\r\n\r\n" % len(body) + body)
+                except OSError:
+                    pass
+    threading.Thread(target=serve, daemon=True).start()
+
+
+def work():
+    """Seconds that the processors have worked for the app and its database, but not for this program."""
+    ticks = 0
+    for path in Path("/proc").glob("[0-9]*/stat"):
+        try:
+            if path.parent.name != str(os.getpid()):
+                ticks += sum(map(int, path.read_text().rsplit(")", 1)[1].split()[11:15]))  # Its own time, and that of its children that ended.
+        except (OSError, ValueError, IndexError):
+            pass  # It ended just now.
+    return ticks / os.sysconf("SC_CLK_TCK")
+
+
+def watch(port, step, names, ready):
+    """Send one request and see how much work it makes, for at most BUSY_SECONDS. No answer counts as status 0."""
+    done, others = {}, None
+
+    def go():
+        try:
+            done["answer"] = send(port, step, names)
+        except (OSError, http.client.HTTPException):
+            done["answer"] = 0, [], ""
+        except Exception as error:
+            done["error"] = error
+    before, began = work(), time.monotonic()
+    thread = threading.Thread(target=go, daemon=True)
+    thread.start()
+    thread.join(2)
+    if thread.is_alive():
+        asking = threading.Thread(target=lambda: done.update(other=send(port, {"path": ready}, {})[0]), daemon=True)
+        asking.start()
+        asking.join(5)
+        others = "other" in done
+        thread.join(max(0, began + BUSY_SECONDS - time.monotonic()))
+    if "error" in done:
+        raise done["error"]
+    return done.get("answer", (0, [], "")), {"seconds": round(time.monotonic() - began, 1), "work": round(work() - before, 1), "others": others}
+
+
+def ask(port, asked, names, ready="/"):
     """Send a reviewer's requests in order and print what came back. Any status is an answer."""
     names.update(asked.get("values", {}))
     if "outside_file" in names:
@@ -309,11 +369,19 @@ def ask(port, asked, names):
         place.parent.mkdir(parents=True, exist_ok=True)
         for ending in ("", ".txt", ".json", ".html", ".csv", ".md", ".png", ".jpg", ".pdf", ".yml", ".log"):
             Path(f"{place}{ending}").write_text(names["kept"] + "\n", encoding="utf-8")
+    if "inside_text" in names and "{inside_port}" in json.dumps(asked["requests"]):
+        open_inside(names)
     for number, step in enumerate(asked["requests"], 1):
         try:
             time.sleep(min(5, step.get("wait", 0)))
-            status, headers, body = send(port, step, names)
+            (status, headers, body), busy = watch(port, step, names, ready) if step.get("busy") else (send(port, step, names), None)
+            if step.get("busy") == "warm" and busy["work"] >= 1 and 200 <= status < 400:  # The first use of a page can be slow because the app still loads parts of itself.
+                again = watch(port, step, names, ready)
+                if 200 <= again[0][0] < 400:
+                    (status, headers, body), busy = again
             answer = {"status": status, "headers": [[name, value[:300]] for name, value in headers if name.lower() in ("location", "content-type", "set-cookie")], "body": body[:1500], "length": len(body)}
+            if busy:
+                answer["busy"] = busy
             if step.get("look"):
                 answer.update(look(step, headers, body, names))
             for name, source in step.get("save", {}).items():
@@ -460,7 +528,7 @@ def main():
             run(port, config["checks"], names, "checks")
             print(json.dumps({"ok": True, "saved": sorted(name for name in names if NAME.fullmatch(name))}), flush=True)
             if sys.argv[1] == "--ask":
-                ask(port, json.loads(Path(os.environ["BUGHUNTER_REQUESTS"]).read_text(encoding="utf-8")), names)
+                ask(port, json.loads(Path(os.environ["BUGHUNTER_REQUESTS"]).read_text(encoding="utf-8")), names, config["ready"])
             app.kill()
             return 0
     except (SetupError, OSError, ValueError, re.error) as error:

@@ -1,6 +1,8 @@
 """The general starter, against a small app that makes a new random login token each time."""
+import contextlib
 import http.client
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -11,6 +13,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 KIT = Path(__file__).resolve().parents[1] / "docker/kit"
 spec = importlib.util.spec_from_file_location("kit_start", KIT / "start.py")
@@ -35,6 +38,13 @@ class App(BaseHTTPRequestHandler):
         if url.path == "/health": return self.answer(200, {})
         if url.path == "/echo": return self.answer(200, {"path": self.path, "headers": self.headers.items(), "body": raw.decode()})
         if url.path == "/read": return self.answer(200, {"text": open(query["name"][0]).read() if query["name"][0] != "none" else ""})
+        if url.path == "/open":  # On purpose, like the next one.
+            import urllib.request
+            return self.answer(200, {"text": urllib.request.urlopen(body["url"], timeout=5).read().decode()})
+        if url.path == "/repeat":
+            count, done = body["count"], 0
+            while done != count: done += 1
+            return self.answer(200, {"done": done})
         if url.path == "/run":  # On purpose: the tests need an app that really has this hole.
             import base64
             code = body["code"] if "code" in body else base64.b64decode(body["packed"]).decode()
@@ -189,6 +199,43 @@ class KitTests(unittest.TestCase):
         found = [json.loads(line[4:]) for line in done.stdout.splitlines() if line.startswith("MARK")]
         seen = [[name for name in ("kept", "result", "made", "made_mark", "made_result") if item.get(name)] for item in found]
         self.assertEqual(seen, [[], ["kept"], [], [], ["result"], ["result"], ["made", "made_mark"], ["made", "made_result"]], done.stdout + done.stderr)
+
+    def test_a_proof_sees_that_the_server_opened_an_address(self):
+        values = {"mark": "bh0123456789abcdef", "number": 482130, "inside_text": "7a" * 16}
+        step = {"method": "POST", "path": "/open", "look": True}
+        requests = [{**step, "path": "/echo", "json": {"url": "http://127.0.0.1:{inside_port}/"}}, {**step, "json": {"url": f"http://127.0.0.1:{self.config['port']}/health"}},
+                    {**step, "json": {"url": "http://127.0.0.1:{inside_port}/x"}}, {"path": "/health", "look": True}]
+        (self.root / "requests.json").write_text(json.dumps({"mark": "MARK", "values": values, "requests": requests}))
+        done = subprocess.run([sys.executable, str(KIT / "start.py"), "--ask"], env={**self.environment(), "BUGHUNTER_REQUESTS": str(self.root / "requests.json")}, capture_output=True, text=True, timeout=30)
+        found = [json.loads(line[4:]) for line in done.stdout.splitlines() if line.startswith("MARK")]
+        self.assertEqual([(item["reached"], item["inside"]) for item in found], [(False, False), (False, False), (True, True), (True, False)], done.stdout + done.stderr)
+
+    def test_a_request_that_never_ends_is_watched_and_left(self):
+        app = subprocess.Popen(self.config["start"], cwd=self.root)
+        self.addCleanup(lambda: (app.kill(), app.wait()))
+        for _ in range(100):
+            try:
+                kit.send(self.config["port"], {"path": "/health"}, {})
+                break
+            except OSError:
+                time.sleep(0.05)
+        step = {"method": "POST", "path": "/repeat", "json": {"count": 3}, "busy": True}
+        with mock.patch.object(kit, "BUSY_SECONDS", 4):
+            (status, _, body), busy = kit.watch(self.config["port"], step, {}, "/health")
+            self.assertEqual((status, body, busy["others"]), (200, '{"done": 3}', None))
+            (status, _, body), busy = kit.watch(self.config["port"], {**step, "json": {"count": -1}}, {}, "/health")
+        self.assertEqual((status, body), (0, ""))
+        self.assertGreaterEqual(busy["seconds"], 4)
+        self.assertGreater(busy["work"], 1)
+        self.assertIn(busy["others"], (True, False))
+
+    def test_a_harmless_request_that_was_slow_once_is_measured_again(self):
+        slow, quick, broken = ((200, [], "slow"), {"work": 5.3}), ((204, [], "quick"), {"work": 0.1}), ((500, [], "no"), {"work": 0.1})
+        for busy, answers, kept in (("warm", [slow, quick], 0.1), ("warm", [slow, slow], 5.3), ("warm", [slow, broken], 5.3), ("warm", [quick], 0.1), (True, [slow], 5.3)):
+            out = io.StringIO()
+            with self.subTest(busy=busy, answers=answers), mock.patch.object(kit, "watch", side_effect=answers) as watched, contextlib.redirect_stdout(out):
+                kit.ask(1, {"mark": "MARK", "requests": [{"path": "/", "busy": busy}]}, {})
+                self.assertEqual((json.loads(out.getvalue().split("MARK")[1])["busy"]["work"], watched.call_count), (kept, len(answers)))
 
     def test_only_a_live_tag_counts(self):
         tag = "<img src=x onerror=alert('bh1')>"

@@ -28,7 +28,7 @@ def main():
         return 64
     try:
         payload = json.loads(sys.argv[2])
-        status, body = request_manager(payload)
+        status, body = request_manager(payload, timeout=60)
     except Exception as error:
         print(f"CLIENT_ERROR: {type(error).__name__}: {error}")
         return 1

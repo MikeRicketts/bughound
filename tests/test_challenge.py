@@ -127,6 +127,21 @@ class ChallengeTests(unittest.TestCase):
         self.assertIn("onerror=alert('{mark}')", asked[0]["messages"][0]["content"])
         self.assertEqual(json.loads(sent), {"requests": [{"path": "/admin"}]})
 
+    def test_every_group_has_its_own_budget_and_the_last_ones_are_not_rushed(self):
+        for limit, groups in ((None, 3), (10, 3), (2.5, 2), (1.2, 1)):
+            config = llm.load_config()
+            client, seen = llm.Client(self.root / f"cost-{limit}.jsonl", config), []
+
+            def spend(client, role, start, tools, folder, **more):
+                settings = client.config["roles"][role]
+                self.assertEqual(client.ledger.spent(settings["cap_group"]), 0)
+                client.ledger.reserve(settings["cap_group"], 1.00, settings["cap_usd"], settings["max_requests"])
+                seen.append(settings["cap_group"])
+                return {"usd": 1.0, "turns": 5, "seconds": 9.0, "stopped": "cost limit"}
+            with self.subTest(limit=limit), mock.patch.object(challenge.loop, "run", spend):
+                verdicts, summary = challenge.run(client, self.root / "snap", self.root / "run", [finding(n) for n in range(12)], limit=limit)
+                self.assertEqual((len(set(seen)), summary["usd"], len(verdicts)), (groups, float(groups), 12))
+
     def test_without_a_copy_there_is_nothing_to_test_with(self):
         verdicts, _, asked, _ = self.talk([reply(calls=[call("judge", claim=1, verdict="unsure", reason="r", severity="low")]), reply("Done.")], [finding(1)], None)
         self.assertEqual(verdicts[0]["verdict"], "unsure")

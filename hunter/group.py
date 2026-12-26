@@ -46,7 +46,7 @@ def opening(findings):
     return [{"role": "system", "content": PROMPT.read_text(encoding="utf-8")}, {"role": "user", "content": loop.UNTRUSTED + "\n".join(lines)}]
 
 
-def run(client, folder, findings, role="challenge"):
+def run(client, folder, findings, role="group"):
     groups = Groups(len(findings))
     summary = loop.run(client, role, opening(findings), groups.tools(), folder, max_turns=30)
     return groups.groups, summary

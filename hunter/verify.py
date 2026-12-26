@@ -250,7 +250,7 @@ class Handler(BaseHTTPRequestHandler):
                 reset_request = {"action": "reset", "case_id": case_id, "secret": secrets.token_hex(32)}
                 if round_auth is not None:
                     reset_request["credentials"] = round_auth
-                status, body = request_manager(reset_request, timeout=30)
+                status, body = request_manager(reset_request, timeout=60)
                 if status != 200:
                     self.send_json(502, {"error": "PREPARE_FAILED"})
                     return
@@ -333,7 +333,7 @@ class Handler(BaseHTTPRequestHandler):
             reset_request = {"action": "reset", "case_id": execution_case, "secret": secret}
             if round_auth is not None:
                 reset_request["credentials"] = round_auth
-            status, body = request_manager(reset_request, timeout=30)
+            status, body = request_manager(reset_request, timeout=60)
             if status != 200:
                 return {"output": "", "error": "PREPARE_FAILED", "facts": {}}
             status, body = request_manager(
