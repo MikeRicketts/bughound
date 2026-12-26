@@ -21,7 +21,7 @@ kit = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(kit)
 
 APP = '''
-import json, secrets, sys
+import json, secrets, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 users, tokens, notes, LEAKY = {}, {}, {}, sys.argv[2] == "leaky"
@@ -45,6 +45,9 @@ class App(BaseHTTPRequestHandler):
             count, done = body["count"], 0
             while done != count: done += 1
             return self.answer(200, {"done": done})
+        if url.path == "/later":  # Answers first and works afterwards, like a background job.
+            threading.Thread(target=lambda ends: [None for _ in iter(lambda: time.process_time() < ends, False)], args=(time.process_time() + body["seconds"],), daemon=True).start()
+            return self.answer(202, {})
         if url.path == "/run":  # On purpose: the tests need an app that really has this hole.
             import base64
             code = body["code"] if "code" in body else base64.b64decode(body["packed"]).decode()
@@ -136,6 +139,30 @@ class KitTests(unittest.TestCase):
         (self.root / "app.py").write_text(text.replace("class App", "import os; users.update(A=os.environ['PASSWORD_A'], B=os.environ['PASSWORD_B'])\nclass App", 1))
         self.assertEqual(self.check().returncode, 0)
 
+    def test_background_workers_run_next_to_the_app(self):
+        """The worker does a job that the app only leaves for it, and a worker that ends is a mistake in the setup."""
+        self.config["env"] = {"JOBS": str(self.root)}
+        (self.root / "worker.py").write_text("import os, pathlib, time\njobs = pathlib.Path(os.environ['JOBS'])\nwhile True:\n    (jobs / 'done').write_text(os.environ['PASSWORD_A'])\n    time.sleep(0.1)\n")
+        self.config["workers"] = [[sys.executable, "worker.py"]]
+        self.config["checks"][0]["wait"] = 0.5
+        done = self.check()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual((self.root / "done").read_text(), kit.PASSWORD_A)
+        (self.root / "done").unlink()
+        time.sleep(0.3)
+        self.assertFalse((self.root / "done").exists(), "the worker still runs")
+        self.config["workers"].append([sys.executable, "-c", "raise SystemExit(4)"])
+        done = self.check()
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("worker 2 stopped by itself with exit code 4", done.stderr)
+        for step, seconds, words in ((0, 9, "at most 5"), (0, True, "at most 5"), (1, 1, "only the first check may wait")):
+            self.config["checks"][step]["wait"] = seconds
+            self.assertIn(words, self.check().stderr)
+            del self.config["checks"][step]["wait"]
+        for wrong in ("worker.py", ["worker.py"], [[]], [["a"], ["b"], ["c"]]):
+            self.config["workers"] = wrong
+            self.assertIn("workers must be a list of at most 2 commands", self.check().stderr)
+
     def test_a_setup_that_shows_the_secret_to_the_hunter_is_refused(self):
         self.config["start"][-1] = "leaky"
         done = self.check()
@@ -210,6 +237,10 @@ class KitTests(unittest.TestCase):
         found = [json.loads(line[4:]) for line in done.stdout.splitlines() if line.startswith("MARK")]
         self.assertEqual([(item["reached"], item["inside"]) for item in found], [(False, False), (False, False), (True, True), (True, False)], done.stdout + done.stderr)
 
+    def only(self, app):
+        """In a copy only the app runs. Here other programs do too, and they must not count."""
+        return lambda: sum(map(int, Path(f"/proc/{app.pid}/stat").read_text().rsplit(")", 1)[1].split()[11:15])) / os.sysconf("SC_CLK_TCK")
+
     def test_a_request_that_never_ends_is_watched_and_left(self):
         app = subprocess.Popen(self.config["start"], cwd=self.root)
         self.addCleanup(lambda: (app.kill(), app.wait()))
@@ -220,7 +251,7 @@ class KitTests(unittest.TestCase):
             except OSError:
                 time.sleep(0.05)
         step = {"method": "POST", "path": "/repeat", "json": {"count": 3}, "busy": True}
-        with mock.patch.object(kit, "BUSY_SECONDS", 4):
+        with mock.patch.object(kit, "BUSY_SECONDS", 4), mock.patch.object(kit, "work", self.only(app)):
             (status, _, body), busy = kit.watch(self.config["port"], step, {}, "/health")
             self.assertEqual((status, body, busy["others"]), (200, '{"done": 3}', None))
             (status, _, body), busy = kit.watch(self.config["port"], {**step, "json": {"count": -1}}, {}, "/health")
@@ -228,6 +259,26 @@ class KitTests(unittest.TestCase):
         self.assertGreaterEqual(busy["seconds"], 4)
         self.assertGreater(busy["work"], 1)
         self.assertIn(busy["others"], (True, False))
+
+    def test_work_after_the_answer_counts_when_the_app_has_workers(self):
+        app = subprocess.Popen(self.config["start"], cwd=self.root)
+        self.addCleanup(lambda: (app.kill(), app.wait()))
+        for _ in range(100):
+            try:
+                kit.send(self.config["port"], {"path": "/health"}, {})
+                break
+            except OSError:
+                time.sleep(0.05)
+        step = {"method": "POST", "path": "/later", "json": {"seconds": 2.5}, "busy": True}
+        with mock.patch.object(kit, "PICKUP_SECONDS", 1), mock.patch.object(kit, "work", self.only(app)):
+            (status, _, _), busy = kit.watch(self.config["port"], step, {}, "/health", [app])
+            self.assertEqual(status, 202)
+            self.assertGreater(busy["later"], 2)
+            self.assertGreaterEqual(busy["work"], busy["later"])
+            (_, _, _), busy = kit.watch(self.config["port"], {**step, "json": {"seconds": 0}}, {}, "/health", [app])
+            self.assertLess(busy["later"], 1)
+            (_, _, _), busy = kit.watch(self.config["port"], step, {}, "/health")
+            self.assertNotIn("later", busy)
 
     def test_a_harmless_request_that_was_slow_once_is_measured_again(self):
         slow, quick, broken = ((200, [], "slow"), {"work": 5.3}), ((204, [], "quick"), {"work": 0.1}), ((500, [], "no"), {"work": 0.1})

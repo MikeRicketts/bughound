@@ -39,7 +39,7 @@ import confirm
 import group
 import llm
 
-ASK_SECONDS, OUTPUT = 90, 400_000
+ASK_SECONDS, OUTPUT = 120, 400_000
 IMAGE = "bughunter/real-project:1.0.0"
 
 
@@ -50,7 +50,11 @@ def answers(accounts, requests, image=IMAGE, values=None):
                                  ["docker", "rm", "-f", auto_setup.CHECK], OUTPUT)
     found = [line[len(mark):] for line in text.splitlines() if line.startswith(mark)]
     if code or len(found) != len(requests):
-        return {"ok": False, "text": f"The copy did not answer all requests, so this tested nothing. The end of its output:\n{text[-2000:]}"}
+        if found:  # Most often the copy ran into its own limits, such as the number of processes.
+            shown = "\n".join(found)[-6000:]
+            return {"ok": False, "text": f"The copy stopped by itself (exit code {code}) after {len(found)} of {len(requests)} requests. That is a limit of this copy and says nothing about the app. "
+                    f"Do not repeat the same request; test in another way, or judge from the code. The answers until then:\n{shown}"}
+        return {"ok": False, "text": f"The copy did not answer any request, so this tested nothing. The end of its output:\n{text[-2000:]}"}
     return {"ok": True, "text": "\n".join(found)}
 
 
@@ -76,8 +80,8 @@ class Proofs:
         self.done.append({**{key: value for key, value in result.items() if key != "answers"}, "proof": proof})
         return {**result, "number": len(self.done) - 1, "changed": changed}
 
-    def saved(self, number, app):
-        return {**self.done[number], "app": app}
+    def saved(self, number, app, commit=None):
+        return {**self.done[number], "app": app, **({"commit": commit} if commit else {})}
 
 
 def rerun(data, folder, app, accounts):
@@ -102,7 +106,9 @@ def about(app):
         raise ValueError(f"{app} was not set up by auto_setup.py")
     accounts = passed[-1]["accounts"]
     names = sorted({name for part in ("steps", "plant") for step in accounts[part] for name in step.get("save", {})})
-    return accounts, {"notes": passed[-1]["notes"], "names": names}
+    workers = "; ".join(f"`{' '.join(command)[:200]}`" for command in accounts.get("workers", []))
+    jobs = f"The app's background work is done by {workers}. Give it time with `wait` before you look at the result." if workers else "No separate background worker runs in this copy, so a job that the app only puts in a queue is never done."
+    return accounts, {"notes": f"{passed[-1]['notes'].strip()}\n\n{jobs}", "names": names}
 
 
 def waiting(findings, everything=False):
@@ -131,7 +137,7 @@ def main():
     parser.add_argument("snapshot", type=Path)
     parser.add_argument("folder", type=Path)
     parser.add_argument("--app", help="name in runs/apps of a copy made by auto_setup.py")
-    parser.add_argument("--role", choices=("challenge", "challenge_other"), help="choose the model instead of using another one than the finder")
+    parser.add_argument("--role", choices=("challenge", "challenge_other", "challenge_glm", "challenge_hy4", "challenge_ember"), help="choose the model instead of using another one than the finder")
     parser.add_argument("--limit", type=float, default=10, help="never spend more than this many dollars; what no longer fits stays unchecked (default: 10)")
     parser.add_argument("--all", action="store_true", help="also check findings rated low")
     parser.add_argument("--group", action="store_true", help="only fold repeats, without checking anything")
@@ -211,7 +217,7 @@ def main():
     for n, verdict in verdicts.items():
         number = (verdict or {}).pop("proof", None)
         if number is not None and proofs.done[number]["proven"]:
-            data["findings"][n]["proof"] = proofs.saved(number, options.app)
+            data["findings"][n]["proof"] = proofs.saved(number, options.app, source.get("commit"))
     combine.add_opinions(data, [verdicts.get(n) for n in range(len(data["findings"]))])
     combine.save(data, options.folder)
     summary, given = result["summary"], [verdict for verdict in result["verdicts"] if verdict]

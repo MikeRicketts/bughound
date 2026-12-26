@@ -32,7 +32,7 @@ CASE = "project-access"
 MAX_TRIES, MAX_CHECKS = 8, 16  # Tries that were built, and suggestions in total.
 CHECK_SECONDS, BUILD_SECONDS = 150, 1500
 MAX_LINE, SHOWN = 100_000, 5000
-APP_FIELDS = {"packages", "requirements", "directory", "build", "python", "postgres"}
+APP_FIELDS = {"packages", "requirements", "directory", "build", "python", "postgres", "redis"}
 
 spec = importlib.util.spec_from_file_location("kit_start", ROOT / "docker/kit/start.py")
 kit = importlib.util.module_from_spec(spec)
@@ -75,7 +75,7 @@ def check_command(image, asking=False):
             f'os.execvp("python3", ["python3", "/opt/bughunter/start.py", "{"--ask" if asking else "--check"}"])')
     return ["docker", "run", "--rm", "-i", "--pull=never", "--name", CHECK, "--runtime", "runsc", "--network", "none", "--log-driver", "none",
             "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true", "--user", f"{build_app.UID}:{build_app.UID}",
-            "--tmpfs", "/tmp:rw,noexec,nosuid,size=67108864", "--init", "--memory", "536870912", "--cpus", "2", "--pids-limit", "64",
+            "--tmpfs", "/tmp:rw,noexec,nosuid,size=67108864", "--init", "--memory", "536870912", "--cpus", "2", "--pids-limit", "128",
             "--env", "BUGHUNTER_ACCOUNTS=/tmp/accounts.json", "--env", "BUGHUNTER_REQUESTS=/tmp/requests.json", image, "python3", "-c", copy]
 
 

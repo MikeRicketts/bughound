@@ -8,7 +8,10 @@
   "prices_usd_per_million": {
     "moonshotai/kimi-k3.1-pro": {"input": 2.00, "cached": 0.20, "output": 10.00},
     "deepseek/deepseek-v4.1-flash-1214": {"input": 0.30, "cached": 0.006, "output": 1.20},
-    "deepseek-flash": {"input": 0.30, "cached": 0.006, "output": 1.20}
+    "deepseek-flash": {"input": 0.30, "cached": 0.006, "output": 1.20},
+    "z-ai/glm-5.3": {"input": 1.40, "cached": 0.26, "output": 4.40},
+    "tencent/hy4.1-flash": {"input": 0.06, "cached": 0.003, "output": 0.25},
+    "meta/muse-ember-1.1": {"input": 0.10, "cached": 0.004, "output": 0.50}
   },
   "roles": {
     "map": {"provider": "ollama", "model": "muse-glimmer-1.5:30b", "num_ctx": 16384, "max_output": 2000, "max_requests": 400},
@@ -24,6 +27,9 @@
     "challenge": {"provider": "openrouter", "model": "deepseek/deepseek-v4.1-flash-1214", "effort": "high", "max_output": 16000, "cap_usd": 1.20, "max_requests": 100},
     "group": {"provider": "openrouter", "model": "deepseek/deepseek-v4.1-flash-1214", "effort": "high", "max_output": 16000, "cap_usd": 0.30, "max_requests": 40},
     "challenge_other": {"provider": "openrouter", "model": "moonshotai/kimi-k3.1-pro", "effort": "high", "max_output": 16000, "cap_usd": 1.20, "cap_group": "challenge", "max_requests": 100},
+    "challenge_glm": {"provider": "openrouter", "model": "z-ai/glm-5.3", "effort": "high", "max_output": 16000, "cap_usd": 1.20, "cap_group": "challenge", "max_requests": 100},
+    "challenge_hy4": {"provider": "openrouter", "hosts": ["deepinfra", "tencent"], "model": "tencent/hy4.1-flash", "effort": "high", "max_output": 16000, "cap_usd": 1.20, "cap_group": "challenge", "max_requests": 100},
+    "challenge_ember": {"provider": "openrouter", "hosts": ["meta", "azure", "google-vertex"], "model": "meta/muse-ember-1.1", "effort": "high", "max_output": 16000, "cap_usd": 1.20, "cap_group": "challenge", "max_requests": 100},
     "report": {"provider": "ollama", "model": "muse-glimmer-1.5:30b", "num_ctx": 16384, "max_output": 4000, "max_requests": 40}
   },
   "repo_cap_usd": 5.00

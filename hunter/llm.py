@@ -204,6 +204,8 @@ class Client:
                 limit = self.config["prices_usd_per_million"][role["model"]]
                 body["provider"] = {**provider["routing"], "max_price": {
                     "prompt": limit["input"], "completion": limit["output"]}}
+                if role.get("hosts"):  # A model that none of the usual hosts serves.
+                    body["provider"]["only"] = role["hosts"]
                 body["session_id"] = self.session
         data = json.dumps(body, ensure_ascii=False).encode("utf-8")
         price = None if local else self.config["prices_usd_per_million"][role["model"]]

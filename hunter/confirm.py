@@ -24,12 +24,14 @@ KINDS = {
     "server_runs": "the server runs what the attacker sent",
     "server_opens": "the server opens an address of its own network that the attacker picked",
     "busy": "one small request keeps the server busy",
+    "at_once": "the same request, sent several times at the same moment, gets past a limit",
 }
 SERVER = ("file_read", "file_write", "server_runs", "server_opens")
 SMALL, IDLE, BUSY = 5_000, 1, 5  # The most characters of a small request, and seconds of work for a harmless one and for the attack.
+TRIES = 3  # Copies that get the requests at the same moment. Chance decides who comes first, so two of them must show it.
 # Two random numbers that only the server multiplies. An app that adds up a price sends them apart, so they must stand together.
 SUM = re.compile(r"""\{number\}[\s'"\\)(]*\*[\s'"\\)(]*\{number2\}|widthratio\s+\{number\}\s+1\s+\{number2\}""")
-FIELDS = {"as", "method", "path", "headers", "json", "form", "files", "save", "expect", "decides", "control", "ends", "wait", "note"}
+FIELDS = {"as", "method", "path", "headers", "json", "form", "files", "save", "expect", "decides", "control", "ends", "wait", "times", "note"}
 EXPECT = ("shows", "hides", "refused")
 PEOPLE = re.compile(r"visitor|admin|[a-h]")
 USED = re.compile(r"\$\{([^}]*)\}")
@@ -216,6 +218,7 @@ def check(proof, accounts):
             need(isinstance(step.get("path"), str) and step["path"].startswith("/"), f"{where}path must start with /")
             need(step.get("expect") in (None, *EXPECT), f"{where}expect must be one of {', '.join(EXPECT)}")
             need(type(step.get("wait", 0)) in (int, float) and 0 <= step.get("wait", 0) <= 5, f"{where}wait is a number of seconds up to 5")
+            need("times" not in step or kind == "at_once" and type(step["times"]) is int and 2 <= step["times"] <= 6, f"{where}times is for the kind at_once, and a whole number from 2 to 6")
             need(isinstance(step.get("save", {}), dict), f"{where}save must map a NAME to where its value is")
             for name in USED.findall(json.dumps({key: value for key, value in step.items() if key != "note"})):
                 need(name in known, f"{where}nothing saved {name} before")
@@ -269,6 +272,12 @@ def check(proof, accounts):
         place = [(step.get("method", "GET").upper(), re.sub(r"\d+", "#", USED.sub("#", step["path"].partition("?")[0]))) for step in steps]
         fair = [n for n in controls if n < at and steps[n]["as"] == attacker and place[n] == place[at] and asked(steps[n]) != asked(last)]
         need(fair, 'before it, one request with "control": true must send harmless values to the same address with the same method, as the attacker')
+    if kind == "at_once":
+        often = [n for n, step in enumerate(steps) if "times" in step]
+        need(len(often) == 1 and often[0] < at and steps[often[0]]["as"] == attacker, 'exactly one request of the attacker, before the deciding one, needs "times"')
+        need(last.get("expect") == "shows" and last.get("method", "GET").upper() == "GET" and not marked(last), 'the deciding request opens a page or a list (GET) with "expect": "shows", and must not send the mark itself')
+        need(any("{mark}" in json.dumps(step) for step in steps[:at]), "an earlier request must send {mark}: the proof counts how often the deciding answer contains it")
+        return at
     if kind in ("write", "markup"):
         need(not any(marked(step) for step in steps[:at] if step["as"] != attacker), "only the attacker may send the mark: otherwise somebody else may have saved it")
         need(not marked(last), "the deciding request must not send the mark itself: the app may only repeat what it was just sent")
@@ -348,12 +357,12 @@ def check(proof, accounts):
     return at
 
 
-def to_send(proof):
+def to_send(proof, together=False):
     """The same requests in the form that the starter in the copy understands."""
     sent = []
     for step in proof["steps"]:
-        step = {key: value for key, value in step.items() if key in ("method", "path", "headers", "json", "form", "files", "save", "wait")}
-        sent.append({**step, "look": True})
+        step = {key: value for key, value in step.items() if key in ("method", "path", "headers", "json", "form", "files", "save", "wait", "times")}
+        sent.append({**step, "look": True, **({"together": True} if together and "times" in step else {})})
     for step, given in zip(sent, proof["steps"]):
         if proof["kind"] == "busy" and (given.get("control") or given.get("decides")):
             step["busy"] = "warm" if given.get("control") else True
@@ -412,7 +421,10 @@ def judge(proof, at, answers, accounts):
                 return f"{where}: this made the server work for {busy['work']} seconds, and it takes {BUSY} to count (status {status or 'none'} after {busy['seconds']} seconds)", needs, notes
             if step.get("decides"):
                 notes.append("the server was still busy when we stopped watching" if not status else "the app answered in the end")
-                notes.append("nobody else got an answer meanwhile" if busy.get("others") is False else "others still got answers meanwhile")
+                if busy.get("later", 0) >= BUSY:
+                    notes[-1] = "the app answered at once, and a background worker did the work afterwards, so other jobs had to wait"
+                else:
+                    notes.append("nobody else got an answer meanwhile" if busy.get("others") is False else "others still got answers meanwhile")
             continue
         if kind in ("file_write", "server_runs", "server_opens") and number > first and not step.get("decides") and step.get("expect") != "shows":
             shown = kind == "server_runs" and answer.get("result", False)  # The file of an earlier attack is still there.
@@ -451,17 +463,66 @@ def as_visitor(proof, at):
     return {"path": step["path"], "look": True}
 
 
+def in_a_row(proof, at):
+    """The repeated request one after the other, with a look at the deciding page after each one. Returns the requests and how to read their answers.
+
+    The page may also show the mark in a message such as "redeemed: ...", which is gone again after the next, refused request.
+    Only the most it ever shows is a fair comparison: at the same moment, the accepted request can be the last one to finish."""
+    sent = to_send(proof)
+    first = next(number for number, step in enumerate(sent) if "times" in step)
+    times, once = sent[first]["times"], {key: value for key, value in sent[first].items() if key != "times"}
+    look = {key: value for key, value in sent[at].items() if key not in ("save", "wait")}
+
+    def read(answers):
+        tries, looks = answers[first:first + 2 * times:2], answers[first + 1:first + 2 * times:2]
+        chosen = next((answer for answer in tries if 200 <= answer.get("status", 0) < 400), tries[0])
+        kept = answers[:first] + [chosen] + answers[first + 2 * times:]
+        return kept, max(answer.get("count", 0) for answer in [*looks, kept[at]])
+    return sent[:first] + [once, look] * times + sent[first + 1:], read
+
+
+def compare(proof, at, accounts, ask, new_mark):
+    """One copy gets the repeated request one after the other, which shows the limit. The others get it at the same moment and must end up with more."""
+    row, read = in_a_row(proof, at)
+    result, counts, all_needs, all_notes = {"proven": False, "kind": proof["kind"], "copies": 0, "needs": {}, "notes": []}, [], {}, set()
+    times = next(step["times"] for step in proof["steps"] if "times" in step)
+    for number in range(1 + TRIES):
+        reply = ask(to_send(proof, together=True) if number else row, new_mark())
+        if not reply["ok"]:
+            return {**result, "reason": reply["text"] if len(reply["text"]) < 1500 else f"{reply['text'][:500]}\n...\n{reply['text'][-1000:]}", "answers": ""}
+        answers, how = [json.loads(line) for line in reply["text"].splitlines()], "at the same moment" if number else "one after the other"
+        answers, count = (answers, answers[at].get("count", 0)) if number else read(answers)
+        reason, needs, notes = judge(proof, at, answers, accounts)
+        if reason:
+            return {**result, "reason": f"Copy {number + 1}, with the requests {how}, {reason}", "answers": reply["text"]}
+        counts.append(count)
+        all_needs.update(needs)
+        all_notes |= set(notes)
+        won = [count for count in counts[1:] if count > counts[0]]
+        result.update(answers=reply["text"], copies=len(counts), counts=counts, needs=all_needs,
+                      notes=sorted(all_notes) + [f"{times} requests one after the other never left more than {counts[0]}" + (f"; at the same moment they left {', '.join(map(str, counts[1:]))}" if counts[1:] else "")])
+        if not number and not counts[0]:
+            return {**result, "reason": "Copy 1, with the requests one after the other: the mark itself is not in the deciding answer. Send {mark}, not {number}"}
+        if not number and counts[0] >= times:
+            return {**result, "reason": f"Copy 1, with the requests one after the other: the deciding answer has the mark {counts[0]} times after {times} requests, so the app keeps no limit that could be broken. If the page shows it more than once for each, open one that does not"}
+        if len(won) == 2:
+            return {**result, "proven": True, "reason": "Sent at the same moment, the requests got past the limit on two copies."}
+    return {**result, "reason": f"Sent at the same moment, the requests got past the limit on {len(won)} of {TRIES} copies, and it takes two. Counts of the mark: {counts[0]} one after the other, then {', '.join(map(str, counts[1:]))}"}
+
+
 def run(proof, accounts, ask, new_mark):
     """Returns the result. ask(requests, values) starts a fresh copy; new_mark() makes the random values of one copy."""
     proof = copy.deepcopy(proof)
     proof.setdefault("needs", {})
     at = check(proof, accounts)
+    if proof["kind"] == "at_once":
+        return compare(proof, at, accounts, ask, new_mark)
     requests, extra, result = to_send(proof), as_visitor(proof, at), {"proven": False, "kind": proof["kind"], "copies": 0, "needs": {}, "notes": []}
     for number in (1, 2):
         sent = requests + ([extra] if extra and number == 2 else [])  # Last, so that it cannot change anything that counts.
         reply = ask(sent, new_mark())
         if not reply["ok"]:
-            return {**result, "reason": reply["text"][-1500:], "answers": ""}
+            return {**result, "reason": reply["text"] if len(reply["text"]) < 1500 else f"{reply['text'][:500]}\n...\n{reply['text'][-1000:]}", "answers": ""}
         answers = [json.loads(line) for line in reply["text"].splitlines()]
         reason, needs, notes = judge(proof, at, answers[:len(requests)], accounts)
         result.update(needs=needs, notes=sorted(set(result["notes"]) | set(notes)), answers=reply["text"])

@@ -486,6 +486,9 @@ For every bug that was proven, and that nothing in the project's own guides expl
 that shows the bug on a local copy: `runs/hunts/NAME-all/reports/ID.md` and `ID.py`. A person still has to try each one,
 check that it is new, and send it. `python3 setup/drafts.py runs/hunts/NAME-all` writes missing ones for an older list, for free.
 
+`--version TAG` scans an older version, and `--blind` leaves public reports out and keeps the result out of the spreadsheet. Together they
+show which known bugs the tool finds by itself.
+
 `--notes FILE` tells the hunters what the app is and who matters, instead of the general text.
 The sections below explain each stage, for running one by hand.
 
@@ -629,12 +632,13 @@ a model, outside the reviewer's container:
   somebody who may see the data sends the very same request and gets it.
 - It works on two fresh copies, each with its own random mark.
 
-It knows ten kinds: `read`, `ended` (old access still works), `write`, `markup` (a live tag on another
+It knows eleven kinds: `read`, `ended` (old access still works), `write`, `markup` (a live tag on another
 user's page; no browser runs it), `redirect`, four about the server itself: `file_read` (a secret file outside
 the app), `file_write` (a file at a place the attacker chose), `server_runs` (the server works out a product of two
 random numbers, for commands, unsafe loading and templates) and `server_opens` (the server opens an address that only it can
-reach), and `busy` (one small request makes the server work for 5 seconds or more). A proof shows what the app did. Whether the project wants that
-is for you to decide. Repeat all saved proofs for free, also on a newer version of the project:
+reach), `busy` (one small request makes the server or its background worker work for 5 seconds or more) and `at_once` (a limit that holds when
+requests come one after the other breaks when they come at the same moment; this takes three to four copies).
+A proof shows what the app did. Whether the project wants that is for you to decide. Repeat all saved proofs for free, also on a newer version of the project:
 
 ```bash
 python3 setup/second_opinion.py runs/snapshots/APP runs/APP-all --app APP-NEW --rerun
@@ -650,6 +654,8 @@ change to the prompts or the proof code:
 python3 setup/known_answers.py runs/known-answers --check        # free: the answers themselves
 python3 setup/known_answers.py runs/known-answers --run before   # loads the real keys itself, and puts the fake ones back
 ```
+
+Add `--role challenge` (DeepSeek), `challenge_glm` (GLM), `challenge_hy4` (Hy4.1 flash) or `challenge_ember` (Muse Ember) to give another model the same test.
 
 The model answers a little differently every time, so a difference of one finding means nothing.
 
@@ -726,20 +732,22 @@ You write `app.json`. It stays in the uncommitted `runs/` folder:
 | `base` | With `"install": "image"`: start from the image the app's developers publish, pinned as `name:tag@sha256:...`. For Python apps that need system libraries. Nothing else is downloaded, and the app's source from the snapshot is put in `/app`. |
 | `requirements`, `packages` | For Python: another requirements file, or a list of packages |
 | `postgres` | For Python apps that use `docker/kit`: `true` adds PostgreSQL 16 from a pinned Python package. The kit starts it empty before the app: `127.0.0.1:5432`, user, password and database `app`, at most 8 connections. |
+| `redis` | The same for Redis 6.2, on `127.0.0.1:6379` without a password. Needs `python` 3.11 or 3.12. |
 | `env` | Practice values only, never real keys |
 | `proof_files` | A folder of setup and check programs for a proof, copied to `/opt/bughunter` |
 | `smoke` | Normal requests that show the app works. Replaces `runs/real-a/smoke.json`. |
 
 **Proof cases.** A case such as `real-a-proof` in `docker/manager/cases.json` has a bug
 type, a harmless `control_payload`, and `control_status` if the app answers that request
-with another status. `"heavy": true` gives a large app 2 processor cores, 512 MB and 20
+with another status. `"heavy": true` gives a large app 2 processor cores, 512 MB, 128 processes instead of 64, and 35
 seconds to start, instead of half a core, 256 MB and 10 seconds. Set `"case"` in the config file to build for it. `proof_files` must
 contain `seed.py`; it may also hold the app's practice settings. The builder also puts the
 source in the `bughunter_case_sources` volume, which the verifier reads to check citations,
 so start the project's containers first.
 
 **Accounts without custom code.** `docker/kit/` starts any app and creates its accounts with
-ordinary requests, listed in `accounts.json`: how to start it, the requests that sign up, log in
+ordinary requests, listed in `accounts.json`: how to start it, up to two
+background `workers` that run next to it, the requests that sign up, log in
 and add records, the request that saves the secret as the other user, and checks that the owner
 can see it and the hunter cannot. The hunter sends a stand-in such as `TOKEN_A`, and the kit swaps
 in the real login, so random tokens are no problem. It never swaps in the other user's,

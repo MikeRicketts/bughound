@@ -42,7 +42,7 @@ class KnownAnswerTests(unittest.TestCase):
     def fake(self, *command, log=None):
         if command[0] == "pgrep":
             return 1, ""
-        place = Path(command[3])
+        place, self.command = Path(command[3]), command
         self.sent = json.loads((place / "all.json").read_text())
         data = json.loads(json.dumps(self.sent))
         for item, verdict, proven in zip(data["findings"], ("holds", "holds", "holds", "wrong"), (True, False, False, False)):
@@ -76,6 +76,14 @@ class KnownAnswerTests(unittest.TestCase):
         data["apps"][0]["claims"][2]["answer"] = "unclear"  # A corrected answer counts for the runs before it too.
         (self.folder / "cases.json").write_text(json.dumps(data))
         self.assertIn("| before | 1 of 2 | 2 of 2 | 0 of 1 |", self.go("--show")[1])
+
+    def test_another_model_can_take_the_same_test(self):
+        self.go("--run", "usual")
+        self.assertNotIn("--role", self.command)
+        self.assertEqual(self.go("--run", "cheap", "--role", "challenge")[0], 0)
+        self.assertEqual(self.command[-2:], ("--role", "challenge"))
+        roles = json.loads((ROOT / "hunter/config.json").read_text())["roles"]
+        self.assertEqual({roles[name]["cap_usd"] for name in ("challenge", "challenge_other", "challenge_glm", "challenge_hy4", "challenge_ember")}, {roles["challenge"]["cap_usd"]})
 
     def test_the_fake_keys_come_back_after_a_failure(self):
         with mock.patch.object(known.scan, "run", side_effect=[(1, ""), OSError("gone")]):

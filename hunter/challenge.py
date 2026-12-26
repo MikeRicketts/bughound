@@ -58,7 +58,11 @@ Four kinds show what the server itself does. Control for all four, before the at
 
 One kind shows that a single request can stop the app for everybody:
 
-- `busy`: control: the attacker sends harmless values, and the app answers quickly. Deciding, and the last request: the attacker sends a small request with bad values to the same address. It counts when the server works on it for 5 seconds or more; waiting does not count. No `expect` is needed. Use the smallest values that do this, and keep them out of `try_requests`, where a request that hangs only gives an error.
+- `busy`: control: the attacker sends harmless values, and the app answers quickly. Deciding, and the last request: the attacker sends a small request with bad values to the same address. It counts when the server works on it for 5 seconds or more, also in a background job after the answer; waiting does not count. No `expect` is needed. Use the smallest values that do this, and keep them out of `try_requests`, where a request that hangs only gives an error.
+
+One kind shows that a limit breaks when requests overlap, such as a one-time code, a quota or a balance:
+
+- `at_once`: write the story once, with `"times": 5` on the attacker's request that the app should only accept once, or a few times. Plain code sends it five times one after the other on one copy, and five times at the same moment on others. Put `{mark}` where the deciding page shows it once for every request that got through, such as in a name or a note. Deciding: that page or list, with `"expect": "shows"`. It counts when the mark is there more often after the requests at the same moment. `try_requests` sends one after the other, so use it only to see that the app keeps the limit then. No control is needed.
 
 `{b64:TEXT:b64}` becomes TEXT in base64, after the values are put in. Paths in `/tmp` start with a slash already: write `../../../..{outside_file}`.
 
@@ -71,7 +75,8 @@ STEP = {"type": "object", "required": ["as", "path"], "properties": {
     "save": {"type": "object", "description": "NAME to where its value is"},
     "expect": {"type": "string", "enum": list(confirm.EXPECT)},
     "decides": {"type": "boolean"}, "control": {"type": "boolean"}, "ends": {"type": "boolean"},
-    "wait": {"type": "number", "description": "Seconds to wait first"}}}
+    "wait": {"type": "number", "description": "Seconds to wait first"},
+    "times": {"type": "integer", "description": "Only for at_once: how often this request is sent, 2 to 6"}}}
 READING = "You cannot run the app here. Judge from the code, and answer `unsure` when only a running copy can decide."
 
 
@@ -134,6 +139,13 @@ class Review:
         self.verdicts[claim] = {"verdict": verdict, "reason": reason[:3000], "severity": severity, "trace": trace or [], "tests": self.tests.get(claim, []), "known_as": known_as, "proof": self.proofs.get(claim)}
         left = self.missing()
         return "Saved. " + (left or "All claims are judged. Finish now.")
+
+    def keep_proven(self):
+        """A reviewer that ran out of turns right after a proof must not take the proof with it. Whether the app intends this is still open."""
+        for claim in self.proofs.keys() - self.verdicts.keys():
+            severity = self.findings[claim - 1].get("severity")
+            self.judge(claim, "unsure", "Proven on two fresh copies, but the reviewer ran out of turns before it could judge whether the project intends this.",
+                       severity if severity in SEVERITIES else "medium")
 
     def missing(self):
         left = [str(n) for n in range(1, len(self.findings) + 1) if n not in self.verdicts]
@@ -221,6 +233,7 @@ def run(client, snapshot, folder, findings, about=None, role=None, live=None, li
         review = Review(files, group, live if about else None)
         summary = loop.run(client, own, opening(group, about, texts), [*files.tools(), *review.tools()], Path(folder) / f"group-{number}",
                            max_turns=15 + 16 * len(group), missing=review.missing)
+        review.keep_proven()
         summaries.append(summary)
         verdicts += [{**review.verdicts[n], "model": client.config["roles"][name]["model"]} if n in review.verdicts else None for n in range(1, len(group) + 1)]
     verdicts += [None] * (len(findings) - len(verdicts))

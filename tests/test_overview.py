@@ -29,6 +29,8 @@ class OverviewTests(unittest.TestCase):
         self.save("one-all", "one", [finding(1, "high", "holds", "medium"), finding(2, "medium", "wrong", "none"), finding(3, "low", title="=1+1 <b>\x01&"), finding(4, "high", "holds", proof={"proven": True})])
         self.save("one-test", "one", [finding(1, "critical")])  # A smaller list of the same version.
         self.save("two-all", "two", [finding(1, "critical", state="REPRODUCED")])
+        self.save("old-all", "old", [finding(1, "critical")])
+        (self.root / "old-all/blind").touch()  # A test on an old version must not look like a result.
         self.save("one-read", "one", [], "findings.json")
         (self.root / "one-read/cost.jsonl").write_text('{"event": "reserve", "usd": 5}\n{"event": "settle", "usd": 0.5}\n')
         (self.root / "one-all/opinions/a").mkdir(parents=True)

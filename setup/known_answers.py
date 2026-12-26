@@ -113,7 +113,7 @@ def measure(apps, folder):
     return {**total, "usd": round(usd, 2), "minutes": round(seconds / 60), "why": why.most_common(), "rows": rows}
 
 
-def ask(apps, folder):
+def ask(apps, folder, role=None):
     if folder.exists():
         raise ValueError(f"{folder} exists already. Choose another name")
     if scan.run("pgrep", "-f", "tests/run.sh|full-run.sh")[0] == 0:
@@ -129,7 +129,7 @@ def ask(apps, folder):
         scan.keys(True)
         for app in apps:
             print(f"{app['app']}: {len(app['claims'])} findings", flush=True)
-            code, text = scan.run(sys.executable, ROOT / "setup/second_opinion.py", ROOT / app["snapshot"], folder / app["app"], "--app", app["app"], "--all", log=folder / f"{app['app']}.log")
+            code, text = scan.run(sys.executable, ROOT / "setup/second_opinion.py", ROOT / app["snapshot"], folder / app["app"], "--app", app["app"], "--all", *(["--role", role] if role else []), log=folder / f"{app['app']}.log")
             print("  " + (text.strip().splitlines() or ["no output"])[-1][:200], flush=True)
             if scan.REFUSED.search(text):
                 raise ValueError("The model account refused the requests. Check the credit")
@@ -155,6 +155,7 @@ def main(arguments=None):
     what.add_argument("--check", action="store_true", help="test the answers themselves, without a model")
     what.add_argument("--run", metavar="NAME", help="ask the model. This costs money")
     what.add_argument("--show", action="store_true", help="compare the runs so far")
+    parser.add_argument("--role", choices=("challenge", "challenge_other", "challenge_glm", "challenge_hy4", "challenge_ember"), help="with --run: ask this model from hunter/config.json instead of the usual one")
     options = parser.parse_args(arguments)
     options.folder = options.folder.resolve()
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # So that the fake keys come back.
@@ -167,7 +168,7 @@ def main(arguments=None):
         if options.run:
             if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,40}", options.run):
                 raise ValueError("a run's name has small letters, digits and dashes")
-            result = ask(apps, options.folder / "results" / options.run)
+            result = ask(apps, options.folder / "results" / options.run, options.role)
             for row in result["rows"]:
                 print(f"  {row['answer']}: {row['verdict']}{', PROVEN' if row['proven'] else ''} | {row['app']} {row['id']}")
             print("Why proofs did not work:\n" + "\n".join(f"  {count} x {reason}" for reason, count in result["why"]))

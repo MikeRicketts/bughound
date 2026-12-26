@@ -4,10 +4,11 @@ Read the project with the file tools, then call `try_setup`. It installs the app
 
 ## The place it runs
 
-- Linux, no internet, nothing else running: no separate cache or mail server, and no other database server than the one below. Use SQLite or another built-in choice if the app supports it.
+- Linux, no internet, nothing else running: no mail server, and no other database or cache server than the ones below. Use SQLite or another built-in choice if the app supports it.
 - If the app only works with PostgreSQL, set `"postgres": true` in `app`. PostgreSQL 16 then runs before your `start` command, with an empty database: host `127.0.0.1`, port `5432`, user `app`, password `app`, database `app`, no SSL. Only its built-in extensions are there. It uses 30 of the 64 MB in `/tmp` and takes at most 8 connections at once, so run one worker process and keep the app's connection pool at 5 or fewer if that can be set. Create the tables in `start`.
+- If the app needs Redis for its queue, cache or locks, set `"redis": true` in `app`, with `python` `"3.11"` or `"3.12"`. An empty Redis 6.2 then runs before your `start` command: host `127.0.0.1`, port `6379`, no password. Leave it out if the app works without Redis.
 - The project's files are in `/app` and are read-only once the app runs. Only `/tmp` can be written, so every database, log, upload and cache folder must be there.
-- It gets 512 MB of memory, 64 MB of space in `/tmp`, 64 processes, and 15 seconds to start and answer all your requests.
+- It gets 512 MB of memory, 64 MB of space in `/tmp`, room for about 90 processes and threads, and 30 seconds to start and answer all your requests.
 - Packages are Python packages with ready-made wheels, installed from the names you give. System packages cannot be added.
 
 ## `app`: how to install it
@@ -15,7 +16,7 @@ Read the project with the file tools, then call `try_setup`. It installs the app
 - `python`: `"3.11"`, `"3.12"`, `"3.13"` or `"3.14"`. Choose what the project asks for in its Dockerfile, `.python-version` or `requires-python`.
 - `packages`: a list such as `["flask>=3,<4"]`. Leave it out to use `requirements.txt` or `pyproject.toml` from `directory`. Only names, versions and extras are allowed.
 - `directory`: the folder inside the project that the app runs from. Leave it out for the top folder.
-- `postgres`: `true` if the app needs PostgreSQL. Otherwise leave it out.
+- `postgres`, `redis`: `true` if the app needs PostgreSQL or Redis. Otherwise leave them out.
 - `build`: optional list of commands to run once, each a list of words. No internet. They run in `directory`, which is not in `/app` at that moment, so use relative paths. Files that they write next to the code are kept, files in `/tmp` are not.
 - If a package cannot be installed or needs a system library, and the app only uses it for a side feature such as PDF export or thumbnails, do not give up. Leave it out of `packages` and let `build` write a small stand-in module of the same name next to the app's code, with the names that the app imports. Every stand-in function raises `RuntimeError("not available here")`. Never do this for sign-in, permissions, input cleaning or the database, and never change the app's own files. Say in `notes` which feature does not work.
 
@@ -23,6 +24,7 @@ Read the project with the file tools, then call `try_setup`. It installs the app
 
 - `start`: the command as a list of words, such as `["python3", "server.py", "--port", "8081"]`. The app must listen on port 8081. Database steps belong here, not in `build`. A `migrate` step can go in a `["sh", "-c", "..."]` command.
 - `directory`: the folder to start in, `/app` if left out. `env`: settings such as `{"DATABASE_URL": "sqlite:////tmp/app.db"}`. Turn on settings that a normal installation would have, and never switch off a security check.
+- `workers`: if the app hands work to a separate background worker, such as Celery, RQ, Dramatiq, Huey, django-q or Procrastinate, the command that the project runs for it, as a list with a list of words: `[["celery", "-A", "shop", "worker", "--pool", "solo"]]`. At most two. They start once the app answers, in the same folder and with the same `env`, and must keep running. Use one process that does one job at a time, and few database connections. Look for the command in the project's Dockerfile, compose file, Procfile or supervisor settings. Do not leave a worker out because the accounts work without it: say in `notes` what it does. Add a separate scheduler, such as celery beat, only if something that users do depends on it.
 - `ready`: a path that answers once the app is up, such as `"/"`.
 - `steps`: ordinary HTTP requests, sent in order. Sign up and sign in the hunter (user A), then the other user (user B). Then create one private record as user A. Do not make either of them an admin. If the first account is always the admin, create a separate admin first.
 - If the app has no sign-up page, create the accounts in the `start` command with the app's own commands or models. The variables `PASSWORD_A`, `PASSWORD_B`, `PASSWORD_C` and `PASSWORD_ADMIN` are set there. Give A and B the ordinary role that the app's users have, and sign them in with requests as usual.
@@ -39,7 +41,7 @@ A request looks like this:
 {"method": "POST", "path": "/api/login", "json": {"username": "usera", "password": "{password_a}"}, "save": {"TOKEN_A": "json:data.token"}}
 ```
 
-It may have `headers`, either `json` or `form`, and `status` if the answer is not 200 to 399. `save` keeps part of the answer under a name in capitals: `json:a.b.0`, `cookie:NAME`, `cookies` (all of them, ready for a Cookie header), `header:NAME`, or `match:PATTERN` for a regular expression on the page, such as a CSRF field. Use a saved value later as `${TOKEN_A}` in a path, header or body.
+It may have `headers`, either `json` or `form`, and `status` if the answer is not 200 to 399. `save` keeps part of the answer under a name in capitals: `json:a.b.0`, `cookie:NAME`, `cookies` (all of them, ready for a Cookie header), `header:NAME`, or `match:PATTERN` for a regular expression on the page, such as a CSRF field. `"wait": 2` waits that many seconds first, at most 5, for something that a background worker does; among the `checks` only the first request may have it. Use a saved value later as `${TOKEN_A}` in a path, header or body.
 
 ## `notes`: what to tell the tester
 

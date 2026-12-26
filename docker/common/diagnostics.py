@@ -378,7 +378,7 @@ def run_case_request(host: str, port: int, freeze_id: str, case_id: str, hypothe
     request = {"freeze_id": freeze_id, "case_id": case_id}
     if hypothesis_id is not None:
         request["hypothesis_id"] = hypothesis_id
-    status, body = post_json(host, port, "/run", request, timeout=90)
+    status, body = post_json(host, port, "/run", request, timeout=180)
     if status == 504 or "TIMEOUT" in body:
         raise ProbeTimeout(f"TIMEOUT {body}")
     if status != 200:

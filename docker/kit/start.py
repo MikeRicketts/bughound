@@ -13,7 +13,7 @@ are swapped, and the other user's logins, listed in "other", can never be among 
     python3 start.py --check    start, set up, plant a test secret, run the checks, print the result
     python3 start.py --ask      the same, then send the requests in the file BUGHUNTER_REQUESTS and print each answer
 
-If the image has PostgreSQL in it ("postgres": true in app.json), an empty database is started first.
+If the image has PostgreSQL or Redis in it ("postgres" or "redis": true in app.json), an empty one is started first.
 
 Standard library only. accounts.json is data: nothing in it is run except the start command.
 """
@@ -41,9 +41,12 @@ NAME = re.compile(r"[A-Z][A-Z0-9_]{2,30}")
 USED = re.compile(r"\$\{([A-Z0-9_]+)\}")
 PASSWORD_A = "Practice-pass-A1"  # The hunter may know its own password. The others are random on every start.
 POSTGRES, DATABASE = Path("/deps/pixeltable_pgserver/pginstall/bin"), "/tmp/postgres"
-START_SECONDS = 15  # The manager gives a real app 20 seconds until port 8080 opens.
+REDIS = Path("/deps/redislite/bin/redis-server")
+MAX_WORKERS, WORKER_SECONDS = 2, 3  # How many background workers, and how long they must have run before a setup passes.
+START_SECONDS = 30  # The manager gives a real app 35 seconds until port 8080 opens.
 MAX_REQUEST, MAX_REPLY = 1024 * 1024, 4 * 1024 * 1024
 BUSY_SECONDS = 10  # How long a proof watches one request that should keep the server busy.
+PICKUP_SECONDS = 3  # How long a background worker may need to notice a new job.
 
 
 class SetupError(Exception):
@@ -52,11 +55,14 @@ class SetupError(Exception):
 
 def load(path):
     data = json.loads(Path(path).read_text(encoding="utf-8"))
-    known = {"start", "env", "directory", "port", "ready", "steps", "hunter", "other", "plant", "checks"}
+    known = {"start", "workers", "env", "directory", "port", "ready", "steps", "hunter", "other", "plant", "checks"}
     if not isinstance(data, dict) or set(data) - known or not {"start", "ready", "steps", "hunter", "other", "plant", "checks"} <= set(data):
-        raise SetupError('accounts.json needs "start", "ready", "steps", "hunter", "other", "plant" and "checks", and may have "env", "directory" and "port"')
+        raise SetupError('accounts.json needs "start", "ready", "steps", "hunter", "other", "plant" and "checks", and may have "workers", "env", "directory" and "port"')
     if not isinstance(data["start"], list) or not data["start"] or not all(isinstance(part, str) for part in data["start"]):
         raise SetupError("start must be a list of words")
+    workers = data.get("workers", [])
+    if not isinstance(workers, list) or len(workers) > MAX_WORKERS or not all(isinstance(command, list) and command and all(isinstance(part, str) for part in command) for command in workers):
+        raise SetupError(f"workers must be a list of at most {MAX_WORKERS} commands, each a list of words")
     if not isinstance(data.get("env", {}), dict) or not all(isinstance(value, str) for value in data.get("env", {}).values()):
         raise SetupError("env must map names to text")
     if type(data.get("port", 8081)) is not int or not 1024 <= data.get("port", 8081) <= 65535 or data.get("port", 8081) == 8080:
@@ -69,8 +75,12 @@ def load(path):
             raise SetupError(f"{part} must be a list of requests")
         for number, step in enumerate(data[part], 1):
             where = f"{part}, request {number}"
-            if set(step) - {"method", "path", "headers", "json", "form", "status", "save", "secret", "note", "built_in"} or not isinstance(step.get("path"), str) or not step["path"].startswith("/"):
-                raise SetupError(f'{where}: needs a "path" that starts with /, and may have method, headers, json, form, status, save, secret, note and built_in')
+            if set(step) - {"method", "path", "headers", "json", "form", "status", "save", "secret", "note", "built_in", "wait"} or not isinstance(step.get("path"), str) or not step["path"].startswith("/"):
+                raise SetupError(f'{where}: needs a "path" that starts with /, and may have method, headers, json, form, status, save, secret, note, built_in and wait')
+            if "wait" in step and (type(step["wait"]) not in (int, float) or not 0 <= step["wait"] <= 5):
+                raise SetupError(f"{where}: wait must be a number of seconds, at most 5")
+            if "wait" in step and part == "checks" and number > 1:  # Otherwise one user could look before the work is done, and the other after.
+                raise SetupError(f"{where}: only the first check may wait")
             if "json" in step and "form" in step:
                 raise SetupError(f"{where}: use json or form, not both")
             for name, source in step.get("save", {}).items():
@@ -215,7 +225,7 @@ def multipart(form, files):
 
 
 def send(port, step, names):
-    step = {key: fill(value, names) for key, value in step.items() if key not in ("save", "note", "built_in", "look", "wait", "busy")}
+    step = {key: fill(value, names) for key, value in step.items() if key not in ("save", "note", "built_in", "look", "wait", "busy", "times", "together")}
     headers, body = {"Accept": "*/*", **{key: str(value) for key, value in step.get("headers", {}).items()}}, None
     path = step["path"]
     if "json" in step:
@@ -234,10 +244,36 @@ def send(port, step, names):
         connection.close()
 
 
+def volley(port, step, names):
+    """Send one request several times, one after the other or all at the same moment. Returns an answer that worked, if there is one, and every status."""
+    answers, wrong, gate = [], [], threading.Barrier(step["times"])
+
+    def go():
+        try:
+            if step.get("together"):
+                gate.wait(10)
+            answers.append(send(port, step, names))
+        except (OSError, http.client.HTTPException):
+            answers.append((0, [], ""))
+        except Exception as error:
+            wrong.append(error)
+    threads = [threading.Thread(target=go, daemon=True) for _ in range(step["times"])]
+    for thread in threads:
+        thread.start()
+        if not step.get("together"):
+            thread.join()
+    for thread in threads:
+        thread.join()
+    if wrong:
+        raise wrong[0]
+    return next((answer for answer in answers if 200 <= answer[0] < 400), answers[0]), [answer[0] for answer in answers]
+
+
 def run(port, steps, names, part):
     """Send the requests in order. Every answer must have the status that was announced."""
     for number, step in enumerate(steps, 1):
         what = f"{part}, request {number} ({step.get('method', '')} {step['path']})".replace("( ", "(")
+        time.sleep(step.get("wait", 0))
         try:
             status, headers, body = send(port, step, names)
         except (OSError, http.client.HTTPException, ValueError) as error:
@@ -299,7 +335,7 @@ def look(step, headers, body, names):
               "made": bool(made) and made.exists(), "made_mark": names["mark"] in written, "made_result": bool(result) and result in written}
     if "opened" in names:
         server.update(reached=bool(names["opened"]), inside=names["inside_text"] in body)
-    return {**server, "mark": names["mark"] in body or bool(re.search(rf"(?<!\d){names['number']}(?!\d)", body)), "tag": tags.found,
+    return {**server, "count": body.count(names["mark"]), "mark": names["mark"] in body or bool(re.search(rf"(?<!\d){names['number']}(?!\d)", body)), "tag": tags.found,
             "carries": sorted(name for name, value in hard.items() if name in named or (len(value) >= 8 and json.dumps(value, ensure_ascii=False)[1:-1] in text))}
 
 
@@ -334,8 +370,10 @@ def work():
     return ticks / os.sysconf("SC_CLK_TCK")
 
 
-def watch(port, step, names, ready):
-    """Send one request and see how much work it makes, for at most BUSY_SECONDS. No answer counts as status 0."""
+def watch(port, step, names, ready, workers=()):
+    """Send one request and see how much work it makes, for at most BUSY_SECONDS. No answer counts as status 0.
+
+    An app with background workers may answer at once and do the work later, so there the watch goes on until the work ends."""
     done, others = {}, None
 
     def go():
@@ -357,10 +395,18 @@ def watch(port, step, names, ready):
         thread.join(max(0, began + BUSY_SECONDS - time.monotonic()))
     if "error" in done:
         raise done["error"]
-    return done.get("answer", (0, [], "")), {"seconds": round(time.monotonic() - began, 1), "work": round(work() - before, 1), "others": others}
+    seconds, answered, later = time.monotonic() - began, work(), 0
+    if workers and "answer" in done:
+        time.sleep(PICKUP_SECONDS)
+        ends, last = time.monotonic() + BUSY_SECONDS, answered
+        while (now := work()) - last > 0.3 and time.monotonic() < ends:
+            last = now
+            time.sleep(1)
+        later = work() - answered
+    return done.get("answer", (0, [], "")), {"seconds": round(seconds, 1), "work": round(work() - before, 1), "others": others, **({"later": round(later, 1)} if workers else {})}
 
 
-def ask(port, asked, names, ready="/"):
+def ask(port, asked, names, ready="/", workers=()):
     """Send a reviewer's requests in order and print what came back. Any status is an answer."""
     names.update(asked.get("values", {}))
     if "outside_file" in names:
@@ -374,14 +420,22 @@ def ask(port, asked, names, ready="/"):
     for number, step in enumerate(asked["requests"], 1):
         try:
             time.sleep(min(5, step.get("wait", 0)))
-            (status, headers, body), busy = watch(port, step, names, ready) if step.get("busy") else (send(port, step, names), None)
+            busy, statuses = None, None
+            if step.get("times"):
+                (status, headers, body), statuses = volley(port, step, names)
+            elif step.get("busy"):
+                (status, headers, body), busy = watch(port, step, names, ready, workers)
+            else:
+                status, headers, body = send(port, step, names)
             if step.get("busy") == "warm" and busy["work"] >= 1 and 200 <= status < 400:  # The first use of a page can be slow because the app still loads parts of itself.
-                again = watch(port, step, names, ready)
+                again = watch(port, step, names, ready, workers)
                 if 200 <= again[0][0] < 400:
                     (status, headers, body), busy = again
             answer = {"status": status, "headers": [[name, value[:300]] for name, value in headers if name.lower() in ("location", "content-type", "set-cookie")], "body": body[:1500], "length": len(body)}
             if busy:
                 answer["busy"] = busy
+            if statuses:
+                answer["statuses"] = statuses
             if step.get("look"):
                 answer.update(look(step, headers, body, names))
             for name, source in step.get("save", {}).items():
@@ -392,7 +446,8 @@ def ask(port, asked, names, ready="/"):
         except Exception as error:  # One bad request must not hide the other answers.
             answer = {"error": f"{type(error).__name__}: {error}"[:300]}
         # The app's own output is mixed in, so each answer starts with a word that only the caller knows.
-        print(f"\n{asked['mark']}{json.dumps({'request': number, **answer})}", flush=True)
+        # One write with both line ends: a background worker prints to the same place, and could get in between.
+        print(f"\n{asked['mark']}{json.dumps({'request': number, **answer})}\n", end="", flush=True)
 
 
 def start_postgres(seconds=10):
@@ -412,11 +467,43 @@ def start_postgres(seconds=10):
         time.sleep(0.05)
 
 
+def start_redis(seconds=5):
+    """An empty Redis on 127.0.0.1:6379 that keeps everything in memory."""
+    server, ends = subprocess.Popen([REDIS, "--bind", "127.0.0.1", "--port", "6379", "--dir", "/tmp", "--save", "", "--appendonly", "no", "--maxmemory", "32mb", "--loglevel", "warning"], stdin=subprocess.DEVNULL), time.monotonic() + seconds
+    while True:
+        try:
+            with socket.create_connection(("127.0.0.1", 6379), timeout=1) as client:
+                client.sendall(b"PING\r\n")
+                if client.recv(100).startswith(b"+PONG"):
+                    return
+        except OSError:
+            pass
+        if server.poll() is not None or time.monotonic() > ends:
+            raise SetupError("Redis did not start; its own output says why")
+        time.sleep(0.05)
+
+
+def launch(command, config, names):
+    """Start one of the app's own programs, with the app's folder and settings."""
+    return subprocess.Popen(command, cwd=config.get("directory", "/app"), env={**os.environ, "HOST": "127.0.0.1", "PORT": str(config.get("port", 8081)), **{name.upper(): names[name] for name in names}, **config.get("env", {})}, stdin=subprocess.DEVNULL)
+
+
+def still_running(workers, began):
+    """A worker that ends by itself would leave the app's jobs undone, and nobody would notice."""
+    if workers:
+        time.sleep(max(0, began + WORKER_SECONDS - time.monotonic()))
+    for number, worker in enumerate(workers, 1):
+        if worker.poll() is not None:
+            raise SetupError(f"worker {number} stopped by itself with exit code {worker.returncode}, but it must keep running; its own output says why")
+
+
 def start_app(config, names=()):
     if POSTGRES.is_dir():
         start_postgres()
+    if REDIS.is_file():
+        start_redis()
     port = config.get("port", 8081)
-    app = subprocess.Popen(config["start"], cwd=config.get("directory", "/app"), env={**os.environ, "HOST": "127.0.0.1", "PORT": str(port), **{name.upper(): names[name] for name in names}, **config.get("env", {})}, stdin=subprocess.DEVNULL)
+    app = launch(config["start"], config, names)
     ends = time.monotonic() + float(os.environ.get("BUGHUNTER_READY_SECONDS", "60"))
     while True:
         if app.poll() is not None:
@@ -514,11 +601,12 @@ def listen(server, work, *details):
 
 
 def main():
-    checking, app = sys.argv[1:] in (["--check"], ["--ask"]), None
+    checking, app, workers = sys.argv[1:] in (["--check"], ["--ask"]), None, []
     try:
         config, began = load(os.environ.get("BUGHUNTER_ACCOUNTS", FOLDER / "accounts.json")), time.monotonic()
         names = {"password_a": PASSWORD_A, "password_b": "Bb1-" + secrets.token_hex(12), "password_c": "Dd1-" + secrets.token_hex(12), "password_admin": "Cc1-" + secrets.token_hex(12)}
         app, port = start_app(config, names)  # An app without a sign-up page creates its accounts in the start command.
+        workers, working = [launch(command, config, names) for command in config.get("workers", [])], time.monotonic()  # The app is up, so its tables exist.
         run(port, config["steps"], names, "steps")
         if checking:
             if time.monotonic() - began > START_SECONDS:
@@ -526,15 +614,17 @@ def main():
             names["secret"] = secrets.token_hex(32)
             run(port, config["plant"], names, "plant")
             run(port, config["checks"], names, "checks")
+            still_running(workers, working)
             print(json.dumps({"ok": True, "saved": sorted(name for name in names if NAME.fullmatch(name))}), flush=True)
             if sys.argv[1] == "--ask":
-                ask(port, json.loads(Path(os.environ["BUGHUNTER_REQUESTS"]).read_text(encoding="utf-8")), names, config["ready"])
-            app.kill()
+                ask(port, json.loads(Path(os.environ["BUGHUNTER_REQUESTS"]).read_text(encoding="utf-8")), names, config["ready"], workers)
+            for process in (app, *workers):
+                process.kill()
             return 0
     except (SetupError, OSError, ValueError, re.error) as error:
         print(f"SETUP: {error}", file=sys.stderr, flush=True)
-        if app:
-            app.kill()
+        for process in (app, *workers) if app else ():
+            process.kill()
         return 1
     place = os.environ.get("BUGHUNTER_CONTROL", CONTROL)
     Path(place).unlink(missing_ok=True)

@@ -66,12 +66,12 @@ def short(url):
     return re.sub(r"[^a-z0-9]+", "-", combine.repo_name(url).split("/")[1].lower()).strip("-")[:16].strip("-") or "app"
 
 
-def fetch(url, folder):
-    """Copy the newest code. Nothing from it is run."""
+def fetch(url, folder, version=None):
+    """Copy the newest code, or a version that the project tagged. Nothing from it is run."""
     repo, copy = folder / "repo", folder / "snapshot"
     if not (copy / "snapshot.json").is_file():
         if not (repo / ".git").exists():
-            must("The download", "git", "clone", "-q", "--depth", "1", "--no-recurse-submodules", url, repo, timeout=600,
+            must("The download", "git", "clone", "-q", "--depth", "1", "--no-recurse-submodules", *(["--branch", version] if version else []), url, repo, timeout=600,
                  env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_LFS_SKIP_SMUDGE": "1"})
         print(must("The copy", sys.executable, CLI, "snapshot", repo, copy).splitlines()[0], flush=True)
     return copy
@@ -219,13 +219,19 @@ def scan(options):
     url = f"https://github.com/{combine.repo_name(options.url)}"
     if run("pgrep", "-f", "tests/run.sh|full-run.sh")[0] == 0:
         raise ScanError("The test suite is running. Wait until it is done.")
-    folder = ROOT / "runs/scans" / name
+    if options.version and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,60}", options.version):
+        raise ScanError("A version is the name of a tag, such as v1.2.0.")
+    folder = ROOT / "runs/scans" / "-".join([name, *([re.sub(r"[^a-z0-9]+", "-", options.version.lower())] if options.version else []), *(["blind"] if options.blind else [])])
     folder.mkdir(parents=True, exist_ok=True)
-    print(f"1. Copy {url}", flush=True)
-    copy = fetch(url, folder)
+    print(f"1. Copy {url}" + (f" at {options.version}" if options.version else ""), flush=True)
+    copy = fetch(url, folder, options.version)
     known = folder / "known.json"
-    text = must("Looking up public reports", sys.executable, CLI, "known", copy, known)
-    print("\n".join(f"  {line}" for line in text.strip().splitlines()), flush=True)
+    if options.blind:
+        known.write_text(json.dumps({"repo": combine.repo_name(url), "complete": False, "items": [], "policy": None, "policy_checked": False, "private_reports": None, "newer": None}) + "\n", encoding="utf-8")
+        print("  Public reports were left out, so no model sees them.", flush=True)
+    else:
+        text = must("Looking up public reports", sys.executable, CLI, "known", copy, known)
+        print("\n".join(f"  {line}" for line in text.strip().splitlines()), flush=True)
     name = f"{name}-{json.loads((copy / 'snapshot.json').read_text(encoding='utf-8'))['commit'][:7]}"
     configs = areas(copy, folder, options.notes.read_text(encoding="utf-8") if options.notes else NOTES)
     caps = {role: roles[role]["cap_usd"] for role in ("read_cheap", "compare", "setup", "group")}
@@ -265,6 +271,8 @@ def scan(options):
             print(f"  The check did not finish. The list is still there; run the same command to go on. See {(folder / 'opinion.log').relative_to(ROOT)}", flush=True)
     finally:
         keys(False)
+    if options.blind:
+        (combined / "blind").touch()  # A test of the tool. It does not belong in the list of projects.
     print("4. Results", flush=True)
     print("\n".join(results(combined / "all.json")), flush=True)
     print(f"This project has cost ${spent(name):.2f} so far.", flush=True)
@@ -284,6 +292,8 @@ def main(arguments=None):
     parser.add_argument("url", help="https://github.com/OWNER/REPO")
     parser.add_argument("--limit", type=float, default=15, help="never spend more than this many dollars on the project (default: 15)")
     parser.add_argument("--notes", type=Path, help="text file that tells the hunters what the app is and who matters")
+    parser.add_argument("--version", help="a tag of the project instead of its newest code")
+    parser.add_argument("--blind", action="store_true", help="to test the tool on an old version: do not look up public reports, and stay out of the spreadsheet")
     parser.add_argument("--no-setup", action="store_true", help="only read, without a running copy")
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # So that the fake keys come back.
     try:

@@ -78,7 +78,7 @@ def load(hunts):
     lists, costs = {}, {}
     for folder in sorted(path for path in Path(hunts).iterdir() if path.is_dir()):
         source = next((folder / name for name in ("all.json", "findings.json") if (folder / name).is_file()), None)
-        if source is None:
+        if source is None or (folder / "blind").exists():  # A test of the tool on an old version, see scan.py --blind.
             continue
         data = json.loads(source.read_text(encoding="utf-8"))
         target = data.get("target") or {}
@@ -133,7 +133,8 @@ def why(finding):
     if note := (finding.get("hand") or {}).get("note"):
         return note
     if combine.proven(finding) and finding.get("proof"):
-        return "Plain code showed it on two fresh copies of the app."
+        before = combine.missed(finding)
+        return "Plain code showed it on fresh copies of the app." + (f" It was reported before as {before['kind']} {before['id']}, so the fix may have missed this case." if before else "")
     return (finding.get("challenge") or {}).get("reason") or ""
 
 

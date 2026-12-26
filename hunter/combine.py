@@ -45,11 +45,12 @@ def fetch_known(url, get=_get, pages=MAX_PAGES):
         for page in range(1, pages + 1):
             found = get(f"/repos/{name}/issues?state=all&sort=created&direction=desc&per_page=100&page={page}")
             items += [{"kind": "pull request" if "pull_request" in i else "issue", "id": f"#{i['number']}", "title": i["title"] or "",
-                       "state": i["state"], "date": i["created_at"][:10], "url": i["html_url"], "body": (i.get("body") or "")[:20000]} for i in found]
+                       "state": "merged" if (i.get("pull_request") or {}).get("merged_at") else i["state"], "date": i["created_at"][:10], "url": i["html_url"], "body": (i.get("body") or "")[:20000]} for i in found]
             if len(found) < 100:
                 complete = True
                 break
         items += [{"kind": "advisory", "id": i["ghsa_id"], "title": i["summary"] or "", "state": i["state"], "date": (i["published_at"] or "")[:10],
+                   "fixed_in": ", ".join(sorted({v["patched_versions"] for v in i.get("vulnerabilities") or [] if v.get("patched_versions")})),
                    "url": i["html_url"], "body": (i.get("description") or "")[:20000]} for i in get(f"/repos/{name}/security-advisories?per_page=100")]
     except (urllib.error.URLError, OSError, ValueError, KeyError, TypeError) as error:
         raise report.ReportError(f"GitHub could not be read: {error}") from error
@@ -116,7 +117,7 @@ def look_up(findings, known, limit=5):
                     score[n] += (3 if word in titles[n] else 1) * (2 if known["items"][n]["state"] == "open" else 1) / len(has[word]) ** 0.5
                     shared.setdefault(n, []).append(word)
         best = sorted((n for n in score if different(shared[n], finding) > 1 or known["items"][n]["kind"] == "advisory" or shared[n][0] in titles[n]), key=lambda n: (-score[n], n))[:limit]
-        found.append([{**{key: known["items"][n][key] for key in ("kind", "id", "title", "state", "date", "url")}, "shared": sorted(shared[n])} for n in best])
+        found.append([{**{key: known["items"][n][key] for key in ("kind", "id", "title", "state", "date", "url", "fixed_in") if key in known["items"][n]}, "shared": sorted(shared[n])} for n in best])
     return found
 
 
@@ -144,6 +145,12 @@ def maybe_known(finding):
 def proven(finding):
     """By the verifier in a hunt, or by hunter/confirm.py during the second opinion."""
     return finding["state"] == "REPRODUCED" or bool((finding.get("proof") or {}).get("proven"))
+
+
+def missed(finding):
+    """The closed report or merged fix that this finding was recognised as, although our proof still works. The fix then missed a case."""
+    same_as = (finding.get("challenge") or {}).get("known_as")
+    return next((item for item in finding.get("known") or [] if item["id"] == same_as and item["state"] != "open"), None) if same_as and proven(finding) else None
 
 
 def doubted(finding):
@@ -209,6 +216,8 @@ def render(data):
         elif finding.get("missing"):
             lines.append(f"- **Still to show:** {text(finding['missing'])}")
         lines += [f"- **Similar, probably the same bug:** {text(title)}" for title in finding["also"]]
+        if missed(finding):
+            lines.append(f"- **Reported before, but it still works here.** The fix may have missed this case, or our copy is older than the fix")
         lines += [f"- **May be known:** {item['kind']} {text(item['id'])} ({text(item['state'])}, {text(item['date'])}): {text(item['title'])}. Shares {', '.join(map(text, item['shared']))}" for item in maybe_known(finding)]
         if finding.get("changed"):
             lines.append(f"- **May be fixed:** the project changed {', '.join(map(text, finding['changed']))} after this copy")

@@ -169,6 +169,17 @@ class ScanTests(unittest.TestCase):
                 self.assertNotEqual(code, 0)
         self.assertEqual(self.asked("clone"), [])
 
+    def test_an_old_version_is_scanned_without_public_reports(self):
+        code, out, err = self.go("--version", "v1.7.0", "--blind")
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("--branch v1.7.0 https://github.com/Some-Owner/My.App", self.asked("clone")[0])
+        self.assertEqual(self.asked(" known "), [])
+        self.assertEqual(json.loads((self.root / "runs/scans/my-app-v1-7-0-blind/known.json").read_text())["items"], [])
+        self.assertTrue((self.root / "runs/hunts/my-app-abcdef1-all/blind").exists())
+        self.assertFalse((self.root / "runs/scans/my-app").exists())
+        self.assertIn("name of a tag", self.go("--version=--upload-pack=x")[2])
+        self.assertEqual(len(self.asked("clone")), 1)
+
     def test_names_fit_every_part(self):
         for repo in ("My.App", "x" * 60, "UPPER_case", "---", "a-very-long-name--here"):
             self.assertRegex(scan.short(f"https://github.com/o/{repo}") + "-abcdef1", r"^[a-z0-9][a-z0-9-]{0,24}$")

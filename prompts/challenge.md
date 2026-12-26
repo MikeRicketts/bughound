@@ -20,7 +20,7 @@ When you have checked a claim, call `judge` once for it:
 - `wrong`: a step fails. Show it with a test, or with the exact line that stops it. Not finding the problem yourself is not enough.
 - `unsure`: neither can be shown. Say what would decide it.
 
-Some claims list `maybe_known`: public issues that share a few names with the claim. Most have nothing to do with it. If one clearly describes the same problem, give its ID as `known_as`.
+Some claims list `maybe_known`: public issues that share a few names with the claim. Most have nothing to do with it. If one clearly describes the same problem, give its ID as `known_as`. A closed report or a published advisory does not mean that the problem is gone: a fix can miss a case. If the claim still works here, judge it like any other, still give the ID, and say in the reason which case the fix missed.
 
 Give the severity you would defend to the app's developers: `critical` only for control of the server or everyone's data by an ordinary user or visitor, `high` for other people's private data or accounts, `medium` for harm that needs unusual conditions, `low` for little harm, `none` if it is not a security problem. Rate only harm that you showed with a test, or that every line of the path supports. If a larger harm comes from reading alone, say so in the reason and rate the smaller one. Harm to the attacker's own account is `low` or `none`. Judge each claim by itself. There is no target number of right or wrong claims.
 

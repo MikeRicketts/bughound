@@ -56,6 +56,10 @@ HANGS = {"kind": "busy", "attacker": "a", "needs": {}, "steps": [
     {"as": "a", "method": "POST", "path": "/plans/2", "headers": key("A"), "json": {"count": 10 ** 9}, "decides": True}]}
 
 
+AT_ONCE = {"kind": "at_once", "attacker": "a", "needs": {}, "steps": [
+    {"as": "a", "method": "POST", "path": "/redeem", "headers": key("A"), "json": {"code": "ONE", "note": "{mark}"}, "times": 5}, {"as": "a", "path": "/redeemed", "headers": key("A"), "decides": True, "expect": "shows"}]}
+
+
 def ok(status=200, **more):
     return {"status": status, "headers": [], "mark": False, "tag": False, "carries": [], **more}
 
@@ -274,12 +278,50 @@ class ConfirmTests(unittest.TestCase):
                 result = self.go(HANGS, self.changed("busy", position, **change))
                 self.assertFalse(result["proven"])
                 self.assertIn(words, result["reason"])
+        result = self.go(HANGS, self.changed("busy", 1, status=202, busy={"seconds": 0.1, "work": 9.8, "others": None, "later": 9.7}))
+        self.assertTrue(result["proven"])
+        self.assertEqual(result["notes"], ["the app answered at once, and a background worker did the work afterwards, so other jobs had to wait"])
         self.bad("a big one is slow everywhere", HANGS, 1, json={"text": "x" * 6000})
         self.bad("harmless values to the same address", HANGS, 0, path="/other/1")
         self.bad("harmless values to the same address", HANGS, 0, method="PUT")
         self.bad("harmless values to the same address", HANGS, 0, path="/plans/2", json={"count": 10 ** 9})
         self.bad("not a made-up one", HANGS, 0, headers={"X-Key": "invalid"})
         self.bad("the last one", HANGS, steps=[*HANGS["steps"], {"as": "b", "path": "/", "headers": key("B")}])
+
+    def test_a_limit_must_hold_one_after_the_other_and_break_twice_at_the_same_moment(self):
+        def go(*counts, status=200):
+            sent = []
+
+            def ask(requests, values):
+                sent.append(requests)
+                count = counts[len(sent) - 1]
+                each = count if isinstance(count, tuple) else (count,) * 6  # What the page shows after every request, and at the end.
+                rows = [answer for n in range(5) for answer in (ok(status), ok(count=each[n]))] if len(sent) == 1 else [ok(status)]
+                return {"ok": True, "text": "\n".join(json.dumps(answer) for answer in (*rows, ok(mark=each[-1] > 0, count=each[-1])))}
+            return confirm.run(AT_ONCE, ACCOUNTS, ask, second_opinion.new_mark), sent
+        result, sent = go(1, 3, 5)
+        self.assertTrue(result["proven"], result["reason"])
+        self.assertEqual((result["counts"], result["notes"]), ([1, 3, 5], ["5 requests one after the other never left more than 1; at the same moment they left 3, 5"]))
+        self.assertEqual([step["path"] for step in sent[0]], ["/redeem", "/redeemed"] * 5 + ["/redeemed"])
+        self.assertFalse(any("times" in step or "together" in step for step in sent[0]))
+        self.assertEqual([(copy[0]["times"], copy[0]["together"], len(copy)) for copy in sent[1:]], [(5, True, 2)] * 2)
+        # A safe page that also repeats the mark in "redeemed: ..." shows two until the next request is refused.
+        self.assertIn("on 0 of 3 copies", go((2, 1, 1, 1, 1, 1), 2, 2, 2)[0]["reason"])
+        self.assertTrue(go((2, 1, 1, 1, 1, 1), 3, 4)[0]["proven"])
+        self.assertTrue(go(1, 1, 2, 2)[0]["proven"])  # Chance decides who comes first.
+        for counts, words in (((1, 1, 2, 1), "on 1 of 3 copies"), ((5,), "keeps no limit"), ((0,), "mark is not in the answer"), ((2, 2, 2, 1), "on 0 of 3 copies")):
+            with self.subTest(counts=counts):
+                result = go(*counts)[0]
+                self.assertFalse(result["proven"])
+                self.assertIn(words, result["reason"])
+        self.assertIn("a crash proves nothing", go(1, status=500)[0]["reason"])
+        self.bad('needs "times"', AT_ONCE, 0, drop=["times"])
+        self.bad('needs "times"', AT_ONCE, 0, **{"as": "b", "headers": key("B")})
+        self.bad("from 2 to 6", AT_ONCE, 0, times=100)
+        self.bad("times is for the kind at_once", READ, 0, times=5)
+        self.bad("must not send the mark itself", AT_ONCE, 1, path="/redeemed?q={mark}")
+        self.bad(r"a page or a list \(GET\)", AT_ONCE, 1, method="POST")
+        self.bad("must send {mark}", AT_ONCE, 0, json={"code": "ONE", "note": "{number}"})
 
     def test_mistakes_are_explained(self):
         self.bad("nothing saved other_name", READ, 2, path="/x/${other_name}")

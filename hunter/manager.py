@@ -196,7 +196,8 @@ class Docker:
             "witness": "172.31.10.4",
             "canary": "172.31.11.3",
         }[role]
-        # A large app needs more to start in time. Only the operator can mark a case as heavy.
+        # A large app needs more to start in time, and more processes: the sandbox itself takes about 32, and it stops the whole
+        # copy when an app, its database and a worker reach the limit together. Only the operator can mark a case as heavy.
         heavy = role == "app" and CASE.get("heavy") is True
         host_config = {
             "CapDrop": ["ALL"],
@@ -208,7 +209,7 @@ class Docker:
             "Init": True,
             "NanoCPUs": 2000000000 if heavy else 500000000,
             "Memory": 536870912 if heavy else 268435456,
-            "PidsLimit": 64,
+            "PidsLimit": 128 if heavy else 64,
             "Tmpfs": {"/tmp": "rw,noexec,nosuid,size=67108864"},
             "Dns": ["127.0.0.1"],
             "ExtraHosts": {
@@ -257,7 +258,7 @@ class Docker:
         self.request("POST", f"/containers/{quote(name)}/start", {})
 
     def wait_app_ready(self):
-        deadline = time.monotonic() + (20 if CASE.get("heavy") is True else 10)
+        deadline = time.monotonic() + (35 if CASE.get("heavy") is True else 10)
         while time.monotonic() < deadline:
             state = self.inspect(NAMES["app"])
             if state is None or not state["State"]["Running"]:

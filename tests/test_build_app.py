@@ -139,6 +139,17 @@ class BuildAppTest(unittest.TestCase):
             with self.assertRaisesRegex(b.BuildError, "postgres must be"):
                 self.config(**wrong)
 
+    def test_redis_is_one_more_pinned_package_for_some_versions(self):
+        self.write("requirements.txt", "flask>=3\n")
+        files, _, _ = b.install_plan(self.config(postgres=True, redis=True, python="3.12"))
+        self.assertEqual(files, {"requirements.txt": f"flask>=3\n{b.POSTGRES}\n{b.REDIS}\n".encode()})
+        self.assertRegex(b.REDIS, r"==[0-9.]+$")
+        self.assertTrue(set(b.REDIS_PYTHONS) <= set(b.PYTHONS))
+        for wrong, words in (({"redis": "yes"}, "redis must be"), ({"redis": True, "install": "npm"}, "redis must be"), ({"redis": True}, "redis only works"), ({"redis": True, "python": "3.14"}, "redis only works")):
+            with self.assertRaisesRegex(b.BuildError, words):
+                self.config(**wrong)
+        self.config(redis=False, python="3.14")
+
     def test_requirements_must_stay_in_the_snapshot(self):
         (self.dir / "outside.txt").write_text("flask")
         with self.assertRaises(b.BuildError):

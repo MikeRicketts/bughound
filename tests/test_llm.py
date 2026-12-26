@@ -88,6 +88,14 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(first["session_id"], second["session_id"])
         self.assertFalse({"provider", "session_id"} & set(deepseek))
 
+    def test_a_role_with_its_own_hosts_keeps_the_other_limits(self):
+        self.ask("challenge_hy4")
+        self.ask("hunt")
+        own, usual = (body["provider"] for _, _, body in self.server.seen)
+        self.assertEqual(own["only"], ["deepinfra", "tencent"])
+        self.assertEqual((own["data_collection"], own["max_price"]), ("deny", {"prompt": 0.06, "completion": 0.25}))
+        self.assertIn("moonshotai", usual["only"])
+
     def test_reported_cost_is_used_only_when_it_makes_sense(self):
         ours = (100 * 2.00 + 900 * 0.20 + 100 * 10.00) / 1e6
         for reported, expected in ((0.0123, 0.0123), (0, 0), (-1, ours), ("free", ours), (True, ours), (None, ours)):

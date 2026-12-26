@@ -44,9 +44,9 @@ flowchart LR
 | Reading every part of an app with a cheap model, with a second look at what it dismissed | Working |
 | Comparing places that do the same job, such as signing up and logging in | New. It costs a few cents per project and gave some leads, but it missed the three practice bugs it was tried on |
 | Second-model review of every serious finding | Working |
-| Proofs: private data read or changed, access that should have ended, script injection (XSS), redirects, files read or written, attacker's code run by the server, server opening an attacker's address, one request that hangs the server | Working; seven of the ten kinds have shown something in a real app |
+| Proofs: private data read or changed, access that should have ended, script injection (XSS), redirects, files read or written, attacker's code run by the server, server opening an attacker's address, one request that hangs the server, a limit that breaks when requests overlap | Working; seven of the eleven kinds have shown something in a real app |
 | Unsafe loading of data (deserialization) | Readers look for it, and the proof for "attacker's code run by the server" covers it. No real case found yet |
-| Race conditions | Saved as unproven leads only |
+| Race conditions | New: a proof for limits that break when the same request arrives several times at once. Tried on a small test app only |
 | Draft report and script for each proven bug | Working; a person checks and sends them |
 | One spreadsheet over all projects | Working |
 

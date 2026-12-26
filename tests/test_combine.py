@@ -80,17 +80,27 @@ class CombineTests(unittest.TestCase):
         known = {"repo": "example/notes", "complete": True, "items": [self.item(n, "About note_store and share.py") for n in range(60)]}
         self.assertEqual(combine.look_up([finding("Notes leak", [10])], known), [[]])
 
+    def test_a_proven_bug_that_was_reported_and_closed_is_not_hidden(self):
+        there = {**finding("Notes leak", [10]), "known": [self.item(7, "Notes leak", state="merged")], "challenge": {"known_as": "#7", "verdict": "holds"}, "proof": {"proven": True}}
+        self.assertEqual(combine.missed(there)["id"], "#7")
+        for change in ({"proof": None}, {"challenge": {"verdict": "holds"}}, {"challenge": {"known_as": ""}}, {"known": [self.item(7, "Notes leak", state="open")]}, {"known": []}):
+            with self.subTest(change):
+                self.assertIsNone(combine.missed({**there, **change}))
+
     def test_github_is_asked_for_the_project_only(self):
         asked = []
 
         def get(path):
             asked.append(path)
             if "advisories" in path:
-                return [{"ghsa_id": "GHSA-x", "summary": "Leak", "state": "published", "published_at": "2026-01-01T00:00:00Z", "html_url": "u", "description": None}]
-            return [{"number": n, "title": "t", "state": "open", "created_at": "2026-01-01T00:00:00Z", "html_url": "u", "body": None, **({"pull_request": {}} if n else {})} for n in range(100)]
+                return [{"ghsa_id": "GHSA-x", "summary": "Leak", "state": "published", "published_at": "2026-01-01T00:00:00Z", "html_url": "u", "description": None, "vulnerabilities": [{"patched_versions": "1.2"}, {"patched_versions": None}]}]
+            return [{"number": n, "title": "t", "state": "open", "created_at": "2026-01-01T00:00:00Z", "html_url": "u", "body": None, **({"pull_request": {"merged_at": "2026-02-01" if n == 2 else None}} if n else {})} for n in range(100)]
         known = combine.fetch_known(TARGET["repo"] + ".git", get, pages=2)
         self.assertEqual((len(known["items"]), known["complete"], len(asked)), (201, False, 3))
         self.assertEqual([known["items"][n]["kind"] for n in (0, 1, 200)], ["issue", "pull request", "advisory"])
+        self.assertEqual([known["items"][n]["state"] for n in (0, 1, 2, 200)], ["open", "open", "merged", "published"])
+        self.assertEqual(known["items"][200]["fixed_in"], "1.2")
+        self.assertEqual(combine.look_up([finding("Leak", [10])], {**known, "items": [{**known["items"][200], "title": "note_store share.py leak"}]})[0][0]["fixed_in"], "1.2")
         self.assertTrue(all(path.startswith("/repos/example/notes/") for path in asked))
         for bad in (None, "https://gitlab.com/a/b", "https://github.com/a/..", "https://github.com/a/b/c", "https://github.com/a/b?x=1"):
             with self.subTest(bad), self.assertRaises(report.ReportError):

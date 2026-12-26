@@ -79,6 +79,16 @@ class ChallengeTests(unittest.TestCase):
         review.prove(1, "read", "a", []), review.prove(1, "read", "a", [])
         self.refused("judge it now", review.prove, 1, "read", "a", [])
 
+    def test_a_proof_stays_when_the_reviewer_runs_out_of_turns(self):
+        review = self.review(3)
+        review.judge(1, "holds", "read it", "low")
+        self.answer = {"proven": True, "reason": "", "answers": "", "number": 4}
+        review.prove(2, "read", "a", [])
+        review.keep_proven()
+        self.assertEqual(sorted(review.verdicts), [1, 2])
+        self.assertEqual((review.verdicts[1]["verdict"], review.verdicts[1]["proof"]), ("holds", None))
+        self.assertEqual((review.verdicts[2]["verdict"], review.verdicts[2]["proof"]), ("unsure", 4))
+
     def test_the_reviewer_knows_the_guides(self):
         """They say what is meant to be that way. The code and its tests do not."""
         for name in ("README.md", "docs/guide.md", "docs/deep/api.rst", "LICENSE.md", "CONTRIBUTING.md", "CLAUDE.md", "node_modules/x/README.md", "tests/notes.md", "docs/logo.png"):
@@ -173,6 +183,17 @@ class ChallengeTests(unittest.TestCase):
             self.assertEqual(challenge.role_for([finding(1, model=name)], config), "challenge_other")
         self.assertEqual(challenge.role_for([finding(1, model="moonshotai/kimi-k3.1-pro")], config), "challenge")
 
+    def test_the_reviewer_knows_whether_background_work_is_done(self):
+        for workers, words in ((None, "No separate background worker runs"), ([["celery", "-A", "shop", "worker"]], "done by `celery -A shop worker`")):
+            folder = self.root / f"app{bool(workers)}/tries"
+            folder.mkdir(parents=True)
+            accounts = {"steps": [{"save": {"TOKEN_A": "cookies"}}], "plant": [], **({"workers": workers} if workers else {})}
+            (folder / "1.json").write_text(json.dumps({"ok": True, "accounts": accounts, "notes": "Notes. "}))
+            known = second_opinion.about(folder.parent)[1]
+            self.assertTrue(known["notes"].startswith("Notes.\n\n"))
+            self.assertIn(words, known["notes"])
+            self.assertEqual(known["names"], ["TOKEN_A"])
+
     def test_only_serious_findings_without_an_opinion_are_checked(self):
         findings = [finding(1, severity="high", challenge={"verdict": "holds"}), finding(2, severity="medium"), finding(3, severity="low")]
         self.assertEqual(second_opinion.waiting(findings), [1])
@@ -185,7 +206,12 @@ class ChallengeTests(unittest.TestCase):
             return 0, f'{{"request": 1, "status": 200}}\nlog\n{mark}{{"request": 1, "status": 401}}\n'
         with mock.patch.object(second_opinion.auto_setup, "tail", tail):
             self.assertEqual(second_opinion.answers({}, [{"path": "/"}]), {"ok": True, "text": '{"request": 1, "status": 401}'})
-            self.assertFalse(second_opinion.answers({}, [{"path": "/"}, {"path": "/"}])["ok"])
+            stopped = second_opinion.answers({}, [{"path": "/"}, {"path": "/"}])
+            self.assertFalse(stopped["ok"])
+            self.assertIn("stopped by itself (exit code 0) after 1 of 2 requests", stopped["text"])
+            self.assertIn('{"request": 1, "status": 401}', stopped["text"])
+        with mock.patch.object(second_opinion.auto_setup, "tail", lambda *_: (1, "SETUP: the app did not answer")):
+            self.assertIn("did not answer any request", second_opinion.answers({}, [{"path": "/"}])["text"])
 
 
 if __name__ == "__main__":

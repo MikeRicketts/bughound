@@ -26,7 +26,7 @@ import report
 import second_opinion
 
 KIT = ROOT / "docker/kit/start.py"
-NEEDED = ("fill", "pick", "pack", "sheet", "multipart", "send", "Tags", "leads_to")
+NEEDED = ("fill", "pick", "pack", "sheet", "multipart", "send", "volley", "Tags", "leads_to")
 LOGIN = re.compile(r"(?i)cookie|authorization|csrf|xsrf|token|api-?key|session|referer|origin|content-type|hx-request|^accept$")
 RESULTS = {  # What happens, and what should happen.
     "read": ("The attacker gets data that is private to somebody else.", "The app should refuse the request, or leave that data out."),
@@ -38,10 +38,11 @@ RESULTS = {  # What happens, and what should happen.
     "file_write": ("The server writes a file at the place that the attacker chose.", "The app should only write to its own folder, under a name it chose."),
     "server_opens": ("The server opens an address that only it can reach, because the attacker asked for it.", "The app should refuse addresses of its own machine and network."),
     "busy": ("One small request keeps the server working, so it cannot do that work for anybody else.", "The app should limit the value and refuse the request."),
+    "at_once": ("Sent one after the other, the app keeps its limit. Sent at the same moment, more of the requests get through.", "The app should check the limit and save the change in one step that others wait for, such as a transaction with a lock or a unique constraint."),
     "server_runs": ("The server calculates what the attacker sent, so it runs their input as code.", "The app should treat the input as plain text."),
 }
 SHOWN = {"redirect": "**The app redirects to the other site.**", "markup": "**The tag is live on this page.**", "file_read": "**The answer contains the server's file.**",
-         "file_write": "**The file is there.**", "server_runs": "**The answer contains the calculated result.**", "server_opens": "**The server has opened the address.**", "busy": "**The server keeps working on this one request.**", "write": "**The attacker's text is on this page.**",
+         "file_write": "**The file is there.**", "server_runs": "**The answer contains the calculated result.**", "server_opens": "**The server has opened the address.**", "busy": "**The server keeps working on this one request.**", "at_once": "**It contains that text more often than the app allows.**", "write": "**The attacker's text is on this page.**",
          "read": "**The answer contains that private text.**", "ended": "**It still works: the answer contains that text.**"}
 SCRIPT = '''#!/usr/bin/env python3
 """%(title)s
@@ -61,12 +62,14 @@ import json
 import re
 import secrets
 import sys
+import threading
 import time
 from urllib.parse import quote_plus, urlsplit
 from xml.sax.saxutils import escape
 import zipfile
 
 KIND = %(kind)r
+LIMIT = %(limit)r  # For at_once: how often the text is there after the same requests one after the other.
 SETUP = json.loads(%(setup)r)
 PROOF = json.loads(%(proof)r)
 USED = re.compile(%(used)r)
@@ -85,6 +88,8 @@ def shows(step, status, headers, body, names):
     """Whether this answer shows what the proof is about."""
     if KIND == "busy":
         return names["seconds"] >= 5
+    if KIND == "at_once" and step.get("decides"):
+        return body.count(names["mark"]) > LIMIT
     if KIND == "redirect":
         place = next((value for name, value in headers if name.lower() == "location"), None)
         return 300 <= status < 400 and any((leads_to(place, scheme) or "").endswith("%(outside)s") for scheme in ("https", "http"))
@@ -108,7 +113,10 @@ def main():
             for _ in range(2 if KIND == "busy" and step.get("control") else 1):  # The first use of a page can be slow.
                 began = time.monotonic()
                 try:
-                    status, headers, body = send(int(sys.argv[1]), step, names)
+                    if step.get("times"):
+                        (status, headers, body), _ = volley(int(sys.argv[1]), {**step, "together": True}, names)
+                    else:
+                        status, headers, body = send(int(sys.argv[1]), step, names)
                 except TimeoutError:
                     status, headers, body = 0, [], ""  # No answer within 15 seconds.
                 names["seconds"] = time.monotonic() - began
@@ -161,10 +169,11 @@ def script(finding, accounts, name):
     proof = finding["proof"]["proof"]
     setup = account_steps(proof, accounts)
     note = "\nIt keeps the app busy, so restart the copy afterwards." if proof["kind"] == "busy" else ""
+    note += "\nChance decides who comes first, so try again on another fresh copy if it does not work at once." if proof["kind"] == "at_once" else ""
     note += "\nIf signing in fails, create the accounts in SETUP by hand first, with the passwords below." if setup else ""
     if proof["kind"] in ("file_read", "file_write", "server_opens"):
         return None  # These need a file or a port on the server itself.
-    return SCRIPT % {"title": re.sub(r'["\\]', "'", report.text(finding["title"]).replace("\\", "")), "name": name, "note": note, "kind": proof["kind"], "used": confirm.USED.pattern, "outside": confirm.OUTSIDE,
+    return SCRIPT % {"title": re.sub(r'["\\]', "'", report.text(finding["title"]).replace("\\", "")), "name": name, "note": note, "kind": proof["kind"], "limit": (finding["proof"].get("counts") or [1])[0], "used": confirm.USED.pattern, "outside": confirm.OUTSIDE,
                      "setup": json.dumps(setup), "proof": json.dumps(proof["steps"]), "functions": functions()}
 
 
@@ -189,7 +198,7 @@ def request_lines(proof):
         other = {name: value for name, value in step.get("headers", {}).items() if not LOGIN.search(name)}
         if other:
             line += f", with the headers {code(json.dumps(other))}"
-        line += "."
+        line += f", {step['times']} times at the same moment." if step.get("times") else "."
         if step.get("ends"):
             line += " This should end the old access."
         if step.get("decides"):
@@ -213,19 +222,25 @@ def draft(finding, data, has_script):
     proof, target, challenge = finding["proof"]["proof"], data.get("target") or {}, finding.get("challenge") or {}
     happens, should = RESULTS[proof["kind"]]
     severity = challenge.get("severity") if challenge.get("severity") in report.SEVERITIES else finding.get("severity")
-    known, policy = finding.get("known") or [], (data.get("checked") or {}).get("policy")
+    before, known, policy = combine.missed(finding), finding.get("known") or [], (data.get("checked") or {}).get("policy")
     todo = ["Run the script on your own copy, and check that you can explain the bug.", "Check that the newest release still has it."]
     if policy:
         todo.append(f"Read the project's rules in {policy}. Some want a certain form, or have rules about AI.")
-    if known:
+    if before:
+        todo.insert(0, f"Read {before['kind']} {before['id']} first ({report.prose(before['title'])}{', fixed in ' + report.prose(before['fixed_in']) if before.get('fixed_in') else ''}). It is about the same problem, and the bug still works in the tested version. "
+                       "Make sure that this version is newer than the fix, and name the case that the fix missed.")
+    elif known:
         todo.append("Make sure it is not reported already. The closest public items are " + ", ".join(f"{item['kind']} {item['id']} ({report.prose(item['title'])})" for item in known[:3]) + ".")
     todo.append("Read every sentence. An AI wrote this draft.")
     lines = ["**Before you send this (delete this part):**", "", *(f"- [ ] {item}" for item in todo), "", "---", "", f"# {report.prose(finding['title'])}", ""]
     if finding.get("summary"):
         lines += [report.prose(finding["summary"]), ""]
-    commit, repo = str(target.get("commit") or ""), str(target.get("repo") or "TODO").removesuffix(".git")
-    lines += [f"- **Suggested severity:** {str(severity or 'TODO').capitalize()}", f"- **Tested version:** {report.prose(repo)}" + (f", commit `{commit}`" if re.fullmatch(r"[a-f0-9]{40}", commit) else ""),
+    commit, repo = str((finding.get("proof") or {}).get("commit") or target.get("commit") or ""), str(target.get("repo") or "TODO").removesuffix(".git")
+    older = target.get("commit") if target.get("commit") and target["commit"] != commit else None  # The code was read in one version and the bug shown in another.
+    lines += [f"- **Suggested severity:** {str(severity or 'TODO').capitalize()}", f"- **Tested version:** {report.prose(repo)}" + (f", commit `{commit}`" if re.fullmatch(r"[a-f0-9]{40}", commit) else "") + (f". The code lines below are from commit `{older[:12]}`" if older else ""),
               f"- **Where:** {report.prose(finding['entry_point'])}", f"- **What an attacker needs:** {report.prose(finding['attacker_needs'])}"]
+    if before:
+        lines.append(f"- **Related:** {before['kind']} {before['id']}, {report.prose(before['title'])}. The case below still works in the tested version.")
     for name, why in (finding["proof"].get("needs") or {}).items():
         lines.append(f"- **How the attacker gets {code(name)}:** {report.prose(why)}")
     lines += ["", "## Impact", "", report.prose(finding["impact"]), "", "## Steps to reproduce", ""]
@@ -239,9 +254,9 @@ def draft(finding, data, has_script):
         lines += ["Users A and B are two separate accounts on a fresh copy.", ""]
     if meant:
         lines += ["In the requests, " + ", and ".join(meant) + ".", ""]
-    seen = "; ".join(finding["proof"].get("notes") or []) if proof["kind"] in ("busy", "server_opens") else ""
+    seen = "; ".join(finding["proof"].get("notes") or []) if proof["kind"] in ("busy", "server_opens", "at_once") else ""
     lines += [*request_lines(proof), "", f"**What happens:** {happens}" + (f" In our test: {report.prose(seen)}." if seen else ""), "", f"**What should happen:** {should}", "",
-              f"This gave the same result on {'two' if finding['proof'].get('copies', 2) == 2 else finding['proof']['copies']} fresh local copies.", "", "## Cause", ""]
+              "Each round used a fresh local copy." if proof["kind"] == "at_once" else f"This gave the same result on {'two' if finding['proof'].get('copies', 2) == 2 else finding['proof']['copies']} fresh local copies.", "", "## Cause", ""]
     for number, step in enumerate(finding["trace"], 1):
         lines += [f"{number}. {report._link(data, step)}", "", report.block(str(step["code"]).strip()), ""]
     lines += ["## Suggested fix", "", report.prose(finding["fix"]) if finding.get("fix") else "TODO: suggest a fix, or remove this part.", "", "## How this was found", "",
@@ -253,7 +268,7 @@ def ready(finding):
     """Proven by our own code, and nobody has a reason to think that it is intended or no bug."""
     proof = finding.get("proof") or {}
     return bool(combine.proven(finding) and proof.get("proof") and re.fullmatch(r"[a-z0-9][a-z0-9-]{0,80}", str(finding.get("id")))
-                and (finding.get("challenge") or {}).get("verdict") == "holds" and not (finding.get("challenge") or {}).get("known_as")
+                and (finding.get("challenge") or {}).get("verdict") == "holds" and (not (finding.get("challenge") or {}).get("known_as") or combine.missed(finding))
                 and (finding.get("hand") or {}).get("verdict") in (None, "", "real"))
 
 
