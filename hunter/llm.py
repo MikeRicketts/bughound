@@ -206,6 +206,10 @@ class Client:
                     "prompt": limit["input"], "completion": limit["output"]}}
                 if role.get("hosts"):  # A model that none of the usual hosts serves.
                     body["provider"]["only"] = role["hosts"]
+                first = provider.get("first", {}).get(role["model"])
+                if first:  # Some hosts sell spare capacity for less. The others stay as a fallback.
+                    # An overloaded first choice sends the whole conversation to a full-price host, so name one that has room.
+                    body["provider"]["order"] = first
                 body["session_id"] = self.session
         data = json.dumps(body, ensure_ascii=False).encode("utf-8")
         price = None if local else self.config["prices_usd_per_million"][role["model"]]

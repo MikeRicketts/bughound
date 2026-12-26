@@ -96,6 +96,19 @@ class ClientTests(unittest.TestCase):
         self.assertEqual((own["data_collection"], own["max_price"]), ("deny", {"prompt": 0.06, "completion": 0.25}))
         self.assertIn("moonshotai", usual["only"])
 
+    def test_the_cheaper_host_comes_first_and_the_others_stay_allowed(self):
+        self.ask("challenge_other")
+        self.ask("read_cheap")
+        kimi, deepseek = (body["provider"] for _, _, body in self.server.seen)
+        self.assertEqual(kimi["order"][0], "fireworks/us/spot")
+        self.assertTrue({slug.split("/")[0] for slug in kimi["order"]} < set(kimi["only"]))
+        self.assertNotIn("allow_fallbacks", kimi)
+        self.assertEqual(deepseek["order"][0], "together/spot")
+        self.assertTrue({slug.split("/")[0] for slug in deepseek["order"]} < set(deepseek["only"]))
+        # Together and BaseTen ask $0.24 and more at full price. Such a request must find another host.
+        self.assertLess(deepseek["max_price"]["prompt"], 0.24)
+        self.assertGreaterEqual(deepseek["max_price"]["prompt"], 0.15)  # Fireworks, which always has room.
+
     def test_reported_cost_is_used_only_when_it_makes_sense(self):
         ours = (100 * 2.00 + 900 * 0.20 + 100 * 10.00) / 1e6
         for reported, expected in ((0.0123, 0.0123), (0, 0), (-1, ours), ("free", ours), (True, ours), (None, ours)):

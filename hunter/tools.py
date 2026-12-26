@@ -18,6 +18,13 @@ MAX_LINE = 400
 MAX_READ_LINES = 600
 MAX_READ_BYTES = 30_000
 SEARCH_SECONDS = 20
+MAX_PARTS = 8  # Functions opened in one call.
+MAX_SAME_NAMES = 3
+MAX_LINKS = 10
+MAX_RECORDS = 4
+LONG = 80  # Lines. A longer class is shown without the code of its methods.
+SKIP_FROM = 6  # Lines the model already has are left out when there are at least this many together.
+PAGES = (".html", ".htm", ".jinja", ".jinja2", ".j2", ".txt", ".xml")
 TYPES = {"string": str, "integer": int, "number": (int, float), "boolean": bool, "array": list, "object": dict}
 
 
@@ -32,6 +39,7 @@ class Tool:
     run: Callable[..., str]
     properties: dict = field(default_factory=dict)
     required: tuple = ()
+    forget: Callable[[], None] = None  # Called when the model no longer has earlier answers.
 
     def schema(self):
         return {"type": "function", "function": {
@@ -70,6 +78,28 @@ class FileTools:
         self.root = (snapshot / "source").resolve(strict=True)
         details = json.loads((snapshot / "snapshot.json").read_text(encoding="utf-8"))
         self.excluded = details["excluded_from_search"]
+        self.had, self.skipped, self._code = {}, set(), None
+
+    def forget(self):
+        """The model lost its earlier answers, or this is a new conversation."""
+        self.had, self.skipped = {}, set()
+
+    def code(self):
+        """The map of the Python code, made once."""
+        if self._code is None:
+            from calls import Code  # Not at the top: the search runs this file on its own.
+            texts, pages, skip = {}, [], set(self.excluded)
+            for base, _, names in os.walk(self.root, followlinks=False):
+                for name in names:
+                    file = Path(base, name)
+                    if file.is_symlink() or not file.is_file() or self.name(file) in skip:
+                        continue
+                    if name.endswith(".py"):
+                        texts[self.name(file)] = self.text(file) or ""
+                    elif name.endswith(PAGES):
+                        pages.append(self.name(file))
+            self._code = Code(texts, pages)
+        return self._code
 
     def tools(self):
         path = {"type": "string", "description": "Path inside the app, such as src/server.js"}
@@ -83,7 +113,12 @@ class FileTools:
                   "ignore_case": {"type": "boolean"}}, ("pattern",)),
             Tool("read_file", f"Read part of a file with line numbers, up to {MAX_READ_LINES} lines at a time.",
                  self.read_file, {"path": path, "start": {"type": "integer", "description": "First line, from 1"},
-                                  "end": {"type": "integer", "description": "Last line"}}, ("path",)),
+                                  "end": {"type": "integer", "description": "Last line"}}, ("path",), self.forget),
+            Tool("outline", "List the functions, classes and top-level names of a Python file, with their lines.", self.outline, {"path": path}, ("path",)),
+            Tool("read_function", f"Open up to {MAX_PARTS} Python functions or classes at once. Under each one: what it leads to, what uses it, "
+                 "and which other functions use the same saved data.", self.read_function,
+                 {"names": {"type": "array", "items": {"type": "string"},
+                            "description": "Such as save_note, Note.save, app/notes.py:save_note, or app/notes.py:40 for the function around line 40"}}, ("names",)),
         ]
 
     def resolve(self, path):
@@ -137,16 +172,106 @@ class FileTools:
             return "[empty file]"
         if start < 1 or start > len(lines) or end < start:
             raise ToolError(f"choose lines between 1 and {len(lines)}")
-        shown, size, last = [], 0, start - 1
-        for number in range(start, end + 1):
+        shown, last = self.numbered(self.name(file), lines, start, end, MAX_READ_BYTES)
+        return "\n".join([*shown, f"[lines {start} to {last} of {len(lines)}]"])
+
+    def numbered(self, name, lines, start, end, room, leave_out=()):
+        """Lines with their numbers, and the last one that fitted.
+
+        Lines from an earlier answer are named instead of sent again. Whoever asks a second time gets them.
+        """
+        had, key = self.had.setdefault(name, set()), (name, start, end)
+        again, shown, size, number, skipped = key in self.skipped, [], 0, start, False
+        while number <= end:
+            if number in leave_out:
+                number += 1
+                continue
+            run = number
+            while not again and run <= end and run in had and run not in leave_out:
+                run += 1
+            if run - number >= SKIP_FROM:
+                shown.append(f"[lines {number} to {run - 1}: in an earlier answer, look there. If you cannot find them, ask for exactly this again]")
+                number, skipped = run, True
+                continue
             line = f"{number}: {shorten(lines[number - 1])}"
             size += len(line.encode("utf-8")) + 1
-            if size > MAX_READ_BYTES:
+            if size > room:
                 break
             shown.append(line)
-            last = number
-        shown.append(f"[lines {start} to {last} of {len(lines)}]")
-        return "\n".join(shown)
+            had.add(number)
+            number += 1
+        (self.skipped.add if skipped else self.skipped.discard)(key)
+        return shown, number - 1
+
+    def outline(self, path):
+        file = self.resolve(path)
+        name, code = self.name(file), self.code()
+        if not code.inside.get(name):
+            raise ToolError("there is no outline for this file; use read_file")
+        lines, out = self.text(file).split("\n"), []
+        for part in code.inside[name]:
+            if part.kind == "value":
+                out.append(f"{part.line}: {lines[part.line - 1].strip()[:120]}")
+                continue
+            marks = " ".join(line.strip() for line in lines[part.start - 1:part.line - 1])[:200]
+            out.append(f"{part.start}-{part.end}: {part.kind} {part.name}" + (f"  {marks}" if marks else ""))
+        return "\n".join(out)
+
+    def read_function(self, names):
+        if not 1 <= len(names) <= MAX_PARTS or not all(isinstance(name, str) and name.strip() for name in names):
+            raise ToolError(f"give 1 to {MAX_PARTS} names")
+        code, out, room = self.code(), [], MAX_READ_BYTES
+        for name in dict.fromkeys(name.strip().removesuffix("()")[:300] for name in names):
+            found = code.find(name)
+            if not found:
+                out.append(f"== {name[:120]}\n[not in the Python code of this app. Use search]")
+            elif len(found) > MAX_SAME_NAMES:
+                out.append(f"== {name[:120]}\n[{len(found)} places have this name. Ask for one of them: " + ", ".join(f"{p.file}:{p.name}" for p in found[:15]) + "]")
+            else:
+                line = int(name.rpartition(":")[2]) if name.rpartition(":")[2].isdigit() else None
+                for part in found:
+                    text = self.part(part, line, room)
+                    room -= len(text.encode("utf-8"))
+                    out.append(text)
+        return "\n\n".join(out)
+
+    def part(self, part, line, room):
+        code, lines = self.code(), self.text(self.root / part.file).split("\n")
+        start, end, inner, near = part.start, part.end, (), None
+        if end - start >= LONG and part.kind == "value" and line:  # Such as a long list of addresses.
+            start, end = near = max(start, line - 15), min(end, line + 15)
+        elif end - start >= LONG and part.kind == "class":
+            inner = {n for p in code.inside[part.file] if p.kind == "function" and p.name.startswith(part.name + ".") for n in range(p.line + 1, p.end + 1)}
+        head = f"== {part.file}:{part.name} (lines {start} to {end})"
+        if room < 2_000:
+            return head + "\n[the answer was full. Ask for this one again]"
+        shown, last = self.numbered(part.file, lines, start, end, room - 1_500, inner)
+        if last < end:
+            shown.append(f"[cut. Use read_file from line {last + 1}]")
+        if inner:
+            shown.append("[the code inside its methods is left out. Ask for them by name]")
+        return "\n".join([head, *shown, *self.links(part, near)])
+
+    def links(self, part, near=None):
+        code = self.code()
+
+        def listed(parts, word=""):
+            parts = [p for p in parts if p is not part]
+            names = ", ".join(f"{p.name} ({'' if p.file == part.file else p.file + ':'}{p.line})" for p in parts[:MAX_LINKS])
+            return names + (f" and {len(parts) - MAX_LINKS} more{word}" if len(parts) > MAX_LINKS else "")
+
+        out = []
+        if leads := code.leads_to(part, near):
+            out.append("leads to: " + listed(leads))
+        if pages := code.shows(part):
+            out.append("shows: " + ", ".join(pages))
+        if users := code.used_by(part):
+            out.append("used by: " + listed(users))
+        if part.kind == "function":
+            for record, others in list(code.same_data(part).items())[:MAX_RECORDS]:
+                if others:
+                    out.append(f"also use {record}: " + listed(others))
+        return ["--", *out] if out else []
 
     def search(self, pattern, path=".", ignore_case=False):
         target = self.resolve(path or ".")
@@ -166,7 +291,12 @@ class FileTools:
             raise ToolError("the search took too long; use a simpler pattern or a smaller folder") from None
         if done.returncode:
             raise ToolError("the search failed; use a simpler pattern")
-        return done.stdout
+        return re.sub(r"(?m)^([^\n:]+\.py):(\d+): ", self.where, done.stdout)
+
+    def where(self, match):
+        """Say which function a hit is in, so that it can be opened by name."""
+        part = self.code().at(match[1], int(match[2]))
+        return f"{match[1]}:{match[2]} in {part.name}: " if part and part.kind != "value" else match[0]
 
 
 def search_files(root, path, pattern, ignore_case, excluded):

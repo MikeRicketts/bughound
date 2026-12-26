@@ -617,7 +617,8 @@ requests to a throwaway copy made from an automatic setup, in a container withou
 may only call a finding wrong with such a test, or with the exact line of code that stops it.
 Those go to the end of the list with the reason. Nothing is deleted, and a proven bug stays
 proven. Every group of four findings has its own cap of $1.20, and usually costs $0.30 to $0.70. `--limit` caps the
-whole run ($10 if you do not say): findings that no longer fit stay unchecked, and a second run goes on with them. Findings rated low are skipped unless you add `--all`, except those about other people's data (`idor`). Before the first check, a
+whole run ($10 if you do not say): findings that no longer fit stay unchecked, and a second run goes on with them. Findings rated low come last and go to DeepSeek, for about 2 cents each, except those about other people's data (`idor`). The reviewer
+also sees up to two sets of requests that already worked on this copy. Before the first check, a
 cheap model folds findings that one fix would solve into one; the others are kept inside it. On its first real list, 11 findings
 from one app, it agreed with all three answers already known from testing by hand, in 4 minutes for
 $0.28. It rated one other finding too high, from harm it had only read about.

@@ -86,6 +86,7 @@ One Python package, standard library first, no agent framework.
 | `verify.py` | Runs in the verifier container; freezes a proof script, generates fresh secrets, runs it, owns the verdict |
 | `sandbox.py` | The verifier's client for the manager |
 | `tools.py` | The tools the agent can call |
+| `calls.py` | The map of which Python function uses which, made by plain code |
 | `llm.py` | Model client, retries, cost ledger, budget cap |
 | `map.py` | Find entry points in code, have the local model rank them |
 | `hunt.py` | The agent loop, used for both hunting and escalation |
@@ -107,6 +108,8 @@ One Python package, standard library first, no agent framework.
 | `list_files` | List a folder | Snapshot only |
 | `search` | Regex search | Capped results |
 | `read_file` | Read a line range | Capped length |
+| `outline` | List the functions, classes and top-level names of a Python file | Snapshot only |
+| `read_function` | Open Python functions by name, with what they lead to, what uses them, and what else uses the same saved data | Up to 8 at once, capped length |
 | `run_proof` | Send a proof script to the verifier, which runs it against a fresh app and returns its output | 60s each; 15 attempts per hypothesis ID and 40 per hunter, so renaming a hypothesis cannot reset the budget |
 | `read_logs` | Read the app container's stdout and stderr for the last attempt, redacted and size-capped | So failed proofs are not debugged blind |
 | `record_finding` | Save a finding, proven or not | Must match the schema |
@@ -339,7 +342,7 @@ These are direct API prices. The reading trial ran through Ollama Cloud, and its
 
 Prices per 1M tokens (input / cached / output):
 
-- DeepSeek: $0.30 / $0.006 / $1.20 at peak, half that off-peak
+- DeepSeek: Together and Fireworks sell spare capacity for $0.06 to $0.09 / $0.0012 to $0.0019 / $0.24 to $0.38 (2026-12-26). These come first, then Fireworks at $0.15 / $0.003 / $0.60. The price limit refuses anything above that, such as Together's full price of $0.24 / $0.0048 / $0.96
 - Kimi: $2.00 / $0.20 / $10.00, checked on OpenRouter's price list on 2026-12-24 for Moonshot, Fireworks, Together and Baseten. Requests refuse any host that charges more.
 
 ### 5.5 Saving time and money
@@ -355,7 +358,7 @@ Prices per 1M tokens (input / cached / output):
 | Provider | Model ID | Must know |
 |---|---|---|
 | DeepSeek | `deepseek-flash` | Tool calls work with thinking on. Every later request must include the earlier `reasoning_content`, or the API returns an error. The name is a moving alias, so log the version returned. |
-| OpenRouter | `moonshotai/kimi-k3.1-pro` at `https://openrouter.ai/api/v1` | Used because there is no Moonshot account. Limited to four named hosts that may not keep or train on our data. Reports the real cost of each request. Thinking cannot be turned off; `reasoning_effort` is `low`, `high` or `max`. Leave out temperature and similar settings. Return assistant messages unchanged. |
+| OpenRouter | `moonshotai/kimi-k3.1-pro` at `https://openrouter.ai/api/v1` | Used because there is no Moonshot account. Limited to four named hosts that may not keep or train on our data. Reports the real cost of each request. `first` in `hunter/config.json` names the cheapest one that had room when we tried it (2026-12-26). Thinking cannot be turned off; `reasoning_effort` is `low`, `high` or `max`. Leave out temperature and similar settings. Return assistant messages unchanged. |
 | Z.ai (backup) | `glm-5.4` | Reasoning is always on. |
 | Ollama | `muse-glimmer-1.5:30b`, `gpt-oss:20b`, `qwen4:35b-a3b` | Set the context length explicitly. |
 

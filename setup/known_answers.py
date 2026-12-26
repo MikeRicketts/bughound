@@ -129,7 +129,7 @@ def ask(apps, folder, role=None):
         scan.keys(True)
         for app in apps:
             print(f"{app['app']}: {len(app['claims'])} findings", flush=True)
-            code, text = scan.run(sys.executable, ROOT / "setup/second_opinion.py", ROOT / app["snapshot"], folder / app["app"], "--app", app["app"], "--all", *(["--role", role] if role else []), log=folder / f"{app['app']}.log")
+            code, text = scan.run(sys.executable, ROOT / "setup/second_opinion.py", ROOT / app["snapshot"], folder / app["app"], "--app", app["app"], *(["--role", role] if role else []), log=folder / f"{app['app']}.log")
             print("  " + (text.strip().splitlines() or ["no output"])[-1][:200], flush=True)
             if scan.REFUSED.search(text):
                 raise ValueError("The model account refused the requests. Check the credit")

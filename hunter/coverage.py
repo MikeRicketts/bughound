@@ -22,6 +22,7 @@ from prove import check_trace
 from tools import Tool, ToolError
 
 SKIP = {"middleware", "controller"}  # These hold routes; they are not requests themselves.
+SLOW_KEYS = {"file", "line", "kind", "method", "path", "handler", "code"}
 DEFAULT_TESTS = 8
 AREA_SIZE = 12
 RESULTS = ("tested", "protected", "not_reachable")
@@ -45,12 +46,15 @@ Record each rule with `close_rule`."""
 
 def check_area(area):
     """Raise ValueError unless this is a usable "area" from a hunt config."""
-    if not isinstance(area, dict) or not {"name", "files"} <= set(area) <= {"name", "files", "lines", "focus", "min_tests", "min_rules", "min_suspicions", "fresh", "recheck"}:
-        raise ValueError('an area needs "name" and "files", and may have "lines", "focus", "min_tests", "min_rules", "min_suspicions", "fresh" and "recheck"')
+    if not isinstance(area, dict) or not {"name", "files"} <= set(area) <= {"name", "files", "lines", "focus", "slow", "min_tests", "min_rules", "min_suspicions", "fresh", "recheck"}:
+        raise ValueError('an area needs "name" and "files", and may have "lines", "focus", "slow", "min_tests", "min_rules", "min_suspicions", "fresh" and "recheck"')
     if not all(isinstance(area.get(key, ""), str) for key in ("name", "focus")) or not area["name"]:
         raise ValueError("the area's name and focus must be text")
     if not isinstance(area["files"], list) or not area["files"] or not all(isinstance(name, str) for name in area["files"]):
         raise ValueError("the area's files must be a list of paths inside the app")
+    slow = area.get("slow", [])  # Written by slow.py. Saved with the area, so that the numbers stay the same after a restart.
+    if not isinstance(slow, list) or not all(isinstance(item, dict) and set(item) == SLOW_KEYS and type(item["line"]) is int and all(isinstance(item[key], str) for key in SLOW_KEYS - {"line"}) for item in slow):
+        raise ValueError("slow must be a list of slow patterns, as the areas command writes them")
     if "lines" in area and not (isinstance(area["lines"], list) and len(area["lines"]) == 2 and all(type(n) is int for n in area["lines"]) and 1 <= area["lines"][0] <= area["lines"][1]):
         raise ValueError("lines must be the first and last line of the area")
     if type(area.get("min_tests", DEFAULT_TESTS)) is not int or not 1 <= area.get("min_tests", DEFAULT_TESTS) <= 30:
@@ -67,10 +71,10 @@ def check_area(area):
 
 
 def in_area(entries, area):
-    """The area's entry points in a fixed order, so their numbers survive a restart."""
+    """The area's entry points in a fixed order, so their numbers survive a restart. Its slow patterns come last."""
     first, last = area.get("lines") or (0, float("inf"))
     return sorted((e for e in entries if e["file"] in area["files"] and e["kind"] not in SKIP and first <= e["line"] <= last),
-                  key=lambda e: (e["file"], e["line"], e["method"], e["path"]))
+                  key=lambda e: (e["file"], e["line"], e["method"], e["path"])) + area.get("slow", [])
 
 
 def split(entries, size=AREA_SIZE):

@@ -2,7 +2,7 @@
 """Have another model look for what is wrong with each finding on a project's list.
 
     ./setup/use-real-keys.sh
-    python3 setup/second_opinion.py SNAPSHOT LIST_FOLDER [--app NAME] [--role challenge] [--all] [--group]
+    python3 setup/second_opinion.py SNAPSHOT LIST_FOLDER [--app NAME] [--role challenge] [--group]
     ./setup/use-real-keys.sh off
     python3 setup/second_opinion.py SNAPSHOT LIST_FOLDER --app NAME --rerun
 
@@ -10,8 +10,9 @@ LIST_FOLDER holds all.json from "cli.py combine". With --app, the reviewer can a
 to a throwaway copy of the app that setup/auto_setup.py prepared in runs/apps/NAME. Each copy runs
 in a locked container without a network and is removed afterwards.
 
-Findings rated medium or higher are checked, or every one with --all. Those that already have an
-opinion are skipped, so running it again goes on where the cost limit stopped it.
+Every finding is checked. Those rated low come last and go to the cheap model, unless they are about
+other people's data. Findings that already have an opinion are skipped, so running it again goes on
+where the cost limit stopped it.
 
 Before the first check, a cheap model folds findings that one fix would solve into one. --group does
 only that.
@@ -34,6 +35,7 @@ import auto_setup
 import build_app
 
 sys.path.insert(0, str(auto_setup.ROOT / "hunter"))
+import challenge
 import combine
 import confirm
 import group
@@ -111,9 +113,9 @@ def about(app):
     return accounts, {"notes": f"{passed[-1]['notes'].strip()}\n\n{jobs}", "names": names}
 
 
-def waiting(findings, everything=False):
-    """Positions of the findings that still need an opinion. Other people's data counts even when the finder rated it low."""
-    return [n for n, f in enumerate(findings) if not f.get("challenge") and (everything or f.get("severity") in ("critical", "high", "medium") or f.get("severity") == "low" and f.get("type") == "idor")]
+def waiting(findings):
+    """Positions of the findings that still need an opinion."""
+    return [n for n, finding in enumerate(findings) if not finding.get("challenge")]
 
 
 def fold(data, folder):
@@ -139,7 +141,6 @@ def main():
     parser.add_argument("--app", help="name in runs/apps of a copy made by auto_setup.py")
     parser.add_argument("--role", choices=("challenge", "challenge_other", "challenge_glm", "challenge_hy4", "challenge_ember"), help="choose the model instead of using another one than the finder")
     parser.add_argument("--limit", type=float, default=10, help="never spend more than this many dollars; what no longer fits stays unchecked (default: 10)")
-    parser.add_argument("--all", action="store_true", help="also check findings rated low")
     parser.add_argument("--group", action="store_true", help="only fold repeats, without checking anything")
     parser.add_argument("--rerun", action="store_true", help="repeat the saved proofs on --app, without a model")
     options = parser.parse_args()
@@ -163,11 +164,11 @@ def main():
         return 1
     if options.group:
         return 0
-    chosen = waiting(data["findings"], options.all)
+    chosen = waiting(data["findings"])
     if not chosen:
         print("Nothing is left to check.")
         return 0
-    least = llm.load_config()["roles"]["challenge"]["cap_usd"]
+    least = llm.load_config()["roles"]["challenge" if options.role or not any(challenge.minor(data["findings"][n]) for n in chosen) else "challenge_low"]["cap_usd"]
     if options.limit < least:
         print(f"Nothing was checked: ${options.limit:.2f} is left, and it takes up to ${least:.2f} for the next findings.", file=sys.stderr)
         return 3
@@ -175,6 +176,7 @@ def main():
     if options.app:
         app = auto_setup.ROOT / "runs/apps" / options.app
         accounts, known = about(app)
+        known["worked"] = [f["proof"]["proof"] for f in data["findings"] if (f.get("proof") or {}).get("proven") and f["proof"].get("app") == options.app]
         auto_setup.copy_kit(app)  # An older starter cannot answer requests.
         build_app.build(app / "app.json")  # Another project may have used the shared image since.
         if not (first := answers(accounts, [{"path": accounts["ready"]}]))["ok"]:

@@ -47,9 +47,10 @@ class CombineTests(unittest.TestCase):
         run = self.run_folder("one", finding("Read", [10, 20]), finding("Change", [10, 20], "data_change"), finding("Elsewhere", [40, 50]), finding("One line shared", [10, 60, 70, 80]))
         self.assertEqual(len(self.titles(run)), 4)
 
-    def test_an_unsure_type_needs_more_shared_code(self):
-        self.assertEqual(len(self.titles(self.run_folder("one", finding("A", [10, 20]), finding("B", [10, 20], "other")))), 1)
-        self.assertEqual(len(self.titles(self.run_folder("two", finding("A", [10, 20]), finding("B", [10, 90], "other")))), 2)
+    def test_another_type_in_the_same_lines_is_not_hidden(self):
+        one = self.run_folder("one", finding("Notes on another user's book", [432, 437, 438, 455], "data_change"))
+        two = self.run_folder("two", finding("The visibility check is always true", [437, 438, 439], "other", severity="low"))
+        self.assertEqual([(f["title"], f["also"]) for f in combine.combine([one, two])["findings"]], [("Notes on another user's book", []), ("The visibility check is always true", [])])
 
     def test_bugs_are_not_chained_together(self):
         run = self.run_folder("one", finding("A", [1, 2]), finding("B", [2, 1]), finding("C", [2, 3]), finding("D", [3, 4]))

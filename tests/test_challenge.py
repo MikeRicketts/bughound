@@ -49,7 +49,7 @@ class ChallengeTests(unittest.TestCase):
         self.assertIn("claim 2", review.judge(1, "wrong", "stopped", "none", [dict(LINE)]))
         self.refused("wrong needs", review.judge, 2, "wrong", "tested claim 1 only", "none")
         review.try_requests(2, [{"path": "/"}])
-        self.assertIn("Finish now", review.judge(2, "wrong", "refused", "none"))
+        self.assertIn("All claims are judged", review.judge(2, "wrong", "refused", "none"))
 
     def test_a_copy_that_did_not_answer_is_not_a_test(self):
         review, self.answer = self.review(1), {"ok": False, "text": "crashed"}
@@ -128,12 +128,14 @@ class ChallengeTests(unittest.TestCase):
     def test_another_model_tests_and_judges_every_finding(self):
         judge = [call("judge", n, claim=n + 1, verdict="holds", reason="r", severity="low") for n in range(4)]
         verdicts, summary, asked, sent = self.talk(
-            [reply(calls=[call("try_requests", claim=1, requests=[{"path": "/admin"}])]), reply(calls=judge), reply("Done."), reply(calls=judge[:1]), reply("Done.")],
+            [reply(calls=[call("try_requests", claim=1, requests=[{"path": "/admin"}])]), reply(calls=judge), reply(calls=judge[:1])],
             [finding(n) for n in range(5)], {"notes": "Two users.", "names": ["TOKEN_A"]}, [{"ok": True, "text": "status 401"}])
         self.assertEqual([v["verdict"] for v in verdicts], ["holds"] * 5)
         self.assertEqual((len(verdicts[0]["tests"]), len(verdicts[1]["tests"])), (1, 0))
         self.assertEqual({body["model"] for body in asked}, {"moonshotai/kimi-k3.1-pro"})
+        self.assertEqual(len(asked), 3)  # Nothing is asked after the last verdict of a group.
         self.assertIn("${NAME}", asked[0]["messages"][0]["content"])
+        self.assertIn("sends this whole conversation again", asked[0]["messages"][0]["content"])
         self.assertIn("onerror=alert('{mark}')", asked[0]["messages"][0]["content"])
         self.assertEqual(json.loads(sent), {"requests": [{"path": "/admin"}]})
 
@@ -153,7 +155,7 @@ class ChallengeTests(unittest.TestCase):
                 self.assertEqual((len(set(seen)), summary["usd"], len(verdicts)), (groups, float(groups), 12))
 
     def test_without_a_copy_there_is_nothing_to_test_with(self):
-        verdicts, _, asked, _ = self.talk([reply(calls=[call("judge", claim=1, verdict="unsure", reason="r", severity="low")]), reply("Done.")], [finding(1)], None)
+        verdicts, _, asked, _ = self.talk([reply(calls=[call("judge", claim=1, verdict="unsure", reason="r", severity="low")])], [finding(1)], None)
         self.assertEqual(verdicts[0]["verdict"], "unsure")
         self.assertNotIn("try_requests", json.dumps(asked[0]["tools"]))
 
@@ -194,11 +196,44 @@ class ChallengeTests(unittest.TestCase):
             self.assertIn(words, known["notes"])
             self.assertEqual(known["names"], ["TOKEN_A"])
 
-    def test_only_serious_findings_without_an_opinion_are_checked(self):
-        findings = [finding(1, severity="high", challenge={"verdict": "holds"}), finding(2, severity="medium"), finding(3, severity="low")]
-        self.assertEqual(second_opinion.waiting(findings), [1])
-        self.assertEqual(second_opinion.waiting(findings, everything=True), [1, 2])
-        self.assertEqual(second_opinion.waiting([finding(1, severity="low", type="idor"), finding(2, severity="low", type="other")]), [0])
+    def groups(self, findings, limit=None, role=None):
+        """Which model got which claims, in order, without asking one."""
+        seen, ids = [], {finding["title"]: n for n, finding in enumerate(findings)}
+
+        def note(client, own, start, tools, folder, **more):
+            text = start[1]["content"]
+            seen.append((client.config["roles"][own]["model"].split("/")[-1].split("-")[0], [n for title, n in ids.items() if f'"title": "{title}"' in text]))
+            return {"usd": 0.0, "turns": 1, "seconds": 1.0, "stopped": "finished"}
+        with mock.patch.object(challenge.loop, "run", note):
+            verdicts, _ = challenge.run(llm.Client(self.root / f"cost-{len(list(self.root.iterdir()))}.jsonl"), self.root / "snap", self.root / "run", findings, role=role, limit=limit)
+        self.assertEqual(len(verdicts), len(findings))
+        return seen
+
+    def test_low_findings_come_last_and_go_to_the_cheap_model(self):
+        self.assertEqual(second_opinion.waiting([finding(1, challenge={"verdict": "holds"}), finding(2, severity="low"), finding(3)]), [1, 2])
+        findings = [finding(1, severity="low"), finding(2), finding(3, severity="low", type="idor"), finding(4, severity="low")]
+        self.assertEqual(self.groups(findings), [("kimi", [1, 2]), ("deepseek", [0, 3])])
+        self.assertEqual(self.groups(findings, limit=0.5), [("deepseek", [0, 3])])  # Too little is left for the others.
+        self.assertEqual(self.groups(findings, role="challenge_other"), [("kimi", [0, 1, 2, 3])])
+
+    def test_a_verdict_goes_to_its_own_finding(self):
+        judge = lambda claim, reason: reply(calls=[call("judge", claim=claim, verdict="holds", reason=reason, severity="low")])
+        verdicts, *_ = self.talk([judge(1, "the serious one"), judge(1, "the low one")], [finding(1, severity="low"), finding(2)], None)
+        self.assertEqual([(v["reason"], v["model"].split("/")[1][:4]) for v in verdicts], [("the low one", "deep"), ("the serious one", "kimi")])
+
+    def test_claims_about_the_same_file_share_a_conversation(self):
+        at = lambda n, name: finding(n, trace=[{**LINE, "file": name}])
+        findings = [at(0, "a"), at(1, "b"), at(2, "b"), at(3, "a"), at(4, "b"), at(5, "a"), at(6, "c"), at(7, "a"), at(8, "b")]
+        self.assertEqual(challenge.grouped(findings, range(9)), [[0, 3, 5, 7], [1, 2, 4, 8], [6]])
+        far = [at(0, "a"), *(at(n, "b") for n in range(1, 12)), at(12, "a")]
+        self.assertNotIn(12, challenge.grouped(far, range(13))[0])  # Nothing serious waits for a claim from the end of the list.
+
+    def test_later_claims_see_the_requests_that_worked(self):
+        self.assertEqual(challenge.examples([{"steps": [{"path": "/" + "x" * 6000}]}]), "")
+        self.assertEqual(challenge.examples([{"steps": [{"path": path}]} for path in ("/long/one", "/a", "/bb", "/a")]), '[{"path": "/a"}]\n\n[{"path": "/bb"}]')
+        review, self.answer = self.review(1), {"proven": True, "reason": "", "answers": "", "number": 0}
+        review.prove(1, "read", "a", [{"path": "/sign-in"}])
+        self.assertIn("/sign-in", challenge.opening([finding(2)], {"notes": "", "names": []}, (), challenge.examples(review.worked))[1]["content"])
 
     def test_only_marked_lines_count_as_answers(self):
         def tail(command, seconds, data, stop, size):

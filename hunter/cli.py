@@ -18,6 +18,7 @@ import llm
 import map as mapper
 import report
 import score
+import slow
 import snapshot
 
 
@@ -147,7 +148,7 @@ def main(arguments=None):
             config = hunt.load_config(options.config)
             entries = hunt.entry_points(options.snapshot)["entry_points"]
             Path(options.folder).mkdir(parents=True)
-            for number, part in enumerate(coverage.split(entries), 1):
+            for number, part in enumerate(slow.share(coverage.split(entries), slow.find(options.snapshot)), 1):
                 area = {"name": f"area-{number:02}", **part}
                 target = Path(options.folder) / f"{area['name']}.json"
                 target.write_text(json.dumps({**({"role": config["role"]} if "role" in config else {}), "cases": config["cases"], "notes": config["notes"], "area": area}, indent=1) + "\n", encoding="utf-8")

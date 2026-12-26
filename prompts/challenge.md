@@ -12,6 +12,8 @@ Never decide from memory what a framework or library does. Its code is not in th
 
 One exception was tested in Chrome and Edge, and your copy cannot show it because it has no browser: a click on a `javascript:` link with `target="_blank"` does nothing, unless the link also has `rel="opener"`. Without `target`, or with a named window, the script runs.
 
+Python code has a map: `read_function` opens functions by name, several at once, and says under each one what it leads to, what uses it, and which other functions use the same saved data. Use it to walk from the request to the problem, instead of opening long parts of files. The map goes by names, so it can miss a link. Use `search` and `read_file` for the rest.
+
 {testing}
 
 When you have checked a claim, call `judge` once for it:

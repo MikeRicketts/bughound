@@ -144,6 +144,12 @@ class LoopTests(Base):
         self.assertIn("Refused: there is no such tool", second[5]["content"])
         self.assertEqual(json.loads((self.root / "run/run.json").read_text()), result)
 
+    def test_no_reply_is_paid_for_that_only_says_done(self):
+        saved = []
+        note = tools.Tool("note", "Save it.", lambda text: saved.append(text) or "Saved.", {"text": {"type": "string"}}, ("text",))
+        result = self.go([reply(calls=[call("read_file", path="src/app.js")]), reply(calls=[call("note", text="all of it")])], [note], done=lambda: bool(saved))
+        self.assertEqual((result["finished"], result["turns"], len(self.sent)), (True, 2, 2))
+
     def lines(self):
         numbers = iter(range(1, 1000))
         return lambda: reply(calls=[call("read_file", path="big.txt", start=(n := next(numbers)), end=n)])
@@ -269,6 +275,26 @@ class LoopTests(Base):
         rebuilt.handle.close()
         self.assertEqual(sum(m["content"] == loop.REMOVED for m in rebuilt.messages if m["role"] == "tool"),
                          sum(len(e["removed"]) for e in trims))
+
+    def trims(self):
+        return [e for e in map(json.loads, (self.root / "run/transcript.jsonl").read_text().splitlines()) if e["event"] == "trim"]
+
+    def test_a_role_can_keep_more_before_old_results_are_removed(self):
+        turns = iter(range(1, 1000))
+        client = self.client([lambda: reply(calls=[call("read_file", path="big.txt", start=(n := next(turns) * 500), end=n + 490)], tokens=150_000)])
+        client.config["roles"]["hunt"]["trim_at"] = 200_000
+        loop.run(client, "hunt", START, self.files.tools(), self.root / "run", max_turns=30)
+        self.assertEqual(self.trims(), [])
+
+    def test_lines_are_sent_again_once_old_results_are_removed(self):
+        self.go([reply(calls=[call("read_file", path="big.txt", start=1, end=100)]), reply(calls=[call("read_file", path="big.txt", start=51, end=150)]),
+                 *[reply(calls=[call("read_file", path="big.txt", start=n * 600, end=n * 600 + 500)], tokens=150_000 if n == 12 else 1000) for n in range(1, 13)],
+                 reply(calls=[call("read_file", path="big.txt", start=1, end=99)]), reply("Done.")])
+        self.assertEqual(len(self.trims()), 1)
+        results = [m["content"] for m in self.sent[-1]["messages"] if m["role"] == "tool"]
+        self.assertIn("in an earlier answer", [m["content"] for m in self.sent[2]["messages"] if m["role"] == "tool"][1])
+        self.assertNotIn("in an earlier answer", results[-1])
+        self.assertIn("\n60: ", results[-1])
 
     def test_huge_tool_output_and_too_many_calls_are_capped(self):
         noisy = tools.Tool("noisy", "", lambda n: "é" * 100_000, {"n": {"type": "integer"}}, ("n",))

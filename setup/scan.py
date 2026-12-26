@@ -88,6 +88,11 @@ def areas(copy, folder, notes):
     return found
 
 
+def checked(name):
+    """What the second opinion has cost so far."""
+    return sum(map(overview.spent, (ROOT / "runs/hunts" / f"{name}-all").glob("opinions/*/cost.jsonl")))
+
+
 def spent(name):
     """What this project has cost so far, over all runs."""
     places = [*(ROOT / "runs/hunts").glob(f"{name}-read-*/cost.jsonl"), *(ROOT / "runs/hunts" / f"{name}-all").glob("opinions/*/cost.jsonl"), ROOT / "runs/apps" / name / "tries/cost.jsonl"]
@@ -105,15 +110,19 @@ def read_done(folder):
 
 def read(copy, name, configs, folder, budget, cap):
     """Read every area with the cheap model, several at a time, while the budget lasts. Returns the result folders."""
-    refused, skipped, running, lock = [], [], [], threading.Lock()
+    refused, skipped, running, change = [], [], [], threading.Condition()
 
     def one(config):
         hunt = f"{name}-read-{config.stem.removeprefix('area-')}"
         out = ROOT / "runs/hunts" / hunt
         if read_done(out) or refused:
             return out
-        with lock:  # Every hunt that still runs counts with the most it can cost.
-            if spent(name) + (len(running) + 1) * cap > budget:
+        with change:  # Every hunt that still runs counts with the most it can cost. Most cost far less, so wait for them.
+            while spent(name) + (len(running) + 1) * cap > budget and running:
+                change.wait()
+            if refused:
+                return out
+            if spent(name) + cap > budget:
                 skipped.append(out)
                 return out
             running.append(out)
@@ -123,8 +132,9 @@ def read(copy, name, configs, folder, budget, cap):
                 refused.append(found[0])
             print(f"  {config.stem}: {'done' if read_done(out) else 'no result, see ' + str((folder / f'{config.stem}.log').relative_to(ROOT))}", flush=True)
         finally:
-            with lock:
+            with change:
                 running.remove(out)
+                change.notify_all()
         return out
     with ThreadPoolExecutor(AT_ONCE) as pool:
         outs = list(pool.map(one, configs))
@@ -237,7 +247,9 @@ def scan(options):
     caps = {role: roles[role]["cap_usd"] for role in ("read_cheap", "compare", "setup", "group")}
     caps["read_cheap"] += roles["recheck"]["cap_usd"]  # The same hunt runs both.
     before = spent(name)
-    budget = options.limit - CHECKING - (0 if options.no_setup else caps["setup"])  # What is left for reading.
+    checking = max(CHECKING - checked(name), roles["challenge"]["cap_usd"] + caps["group"])  # Checks of an earlier run are paid for.
+    done = options.no_setup or (ROOT / "runs/apps" / name / "hunt.json").is_file()
+    budget = options.limit - checking - (0 if done else caps["setup"])  # What is left for reading.
     print(f"  {len(configs)} areas. It stops before this project has cost more than ${options.limit:.2f}" + (f", of which ${before:.2f} is spent already." if before else "."), flush=True)
     if budget < caps["read_cheap"]:
         raise ScanError(f"${options.limit:.2f} is too low, so nothing was spent. It needs at least ${options.limit - budget + caps['read_cheap']:.2f}.")

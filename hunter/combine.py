@@ -122,13 +122,13 @@ def look_up(findings, known, limit=5):
 
 
 def same(one, other):
-    """Two hunts described the same bug: most of the shorter path through the code is shared.
-    A model that is unsure picks "other", so that may match another type when more of the path is shared."""
-    if one["type"] != other["type"] and "other" not in (one["type"], other["type"]):
+    """Two hunts described the same bug: the type is the same, and most of the shorter path through the code is shared.
+    Two different mistakes can sit in the same lines, so another type stays apart. The model that folds repeats decides about those."""
+    if one["type"] != other["type"]:
         return False
     paths = [{(step["file"], step["line"]) for step in finding["trace"]} for finding in (one, other)]
     shared, shorter = len(paths[0] & paths[1]), min(map(len, paths))
-    return shared >= (min(2, shorter) if one["type"] == other["type"] else 2) and shared * 2 >= shorter
+    return shared >= min(2, shorter) and shared * 2 >= shorter
 
 
 def severity(finding):

@@ -24,6 +24,7 @@ GROUP = 4  # Findings per conversation: enough to share the reading, few enough 
 TESTS_PER_FINDING, MAX_REQUESTS, MAX_BYTES = 4, 15, 30_000
 PROOFS_PER_FINDING = 4
 MAX_GUIDES = 25
+STORIES, MAX_STORY = 2, 5_000
 NO_GUIDE = re.compile(r"(?i)licen[cs]e|conduct|contribut|template|node_modules|vendor|(^|/)(claude|agents)\.md")
 SHOWN = ("title", "type", "entry_point", "attacker_needs", "impact", "summary", "trace", "reproduce", "missing", "severity")
 LIVE = """You can test. `try_requests` starts a fresh copy of the app, creates the practice accounts, sends your requests in order and shows the answers. Nothing is kept between calls. Test a claim whenever a few requests can settle it, and include a request that should work, so that a refusal means something. The copy is set up like this:
@@ -77,13 +78,21 @@ STEP = {"type": "object", "required": ["as", "path"], "properties": {
     "decides": {"type": "boolean"}, "control": {"type": "boolean"}, "ends": {"type": "boolean"},
     "wait": {"type": "number", "description": "Seconds to wait first"},
     "times": {"type": "integer", "description": "Only for at_once: how often this request is sent, 2 to 6"}}}
+WORKED = """## Requests that work on this copy
+
+Plain code has run these for other claims on this same copy. Use them to see how to sign in, send tokens and fill in forms. They say nothing about the claims above.
+
+"""
+TOGETHER = """
+
+Every reply sends this whole conversation again, and that is most of what a check costs. So put everything that you already know you need into one reply: all files and searches at once, the first tests of several claims, and the verdict on one claim together with the next step for another. Do not leave out a check to save a reply."""
 READING = "You cannot run the app here. Judge from the code, and answer `unsure` when only a running copy can decide."
 
 
 class Review:
     def __init__(self, files, findings, live=None):
         self.files, self.findings, self.live = files, findings, live
-        self.verdicts, self.tests, self.proofs, self.tried = {}, {}, {}, {}
+        self.verdicts, self.tests, self.proofs, self.tried, self.worked = {}, {}, {}, {}, []
 
     def _number(self, claim):
         if not 1 <= claim <= len(self.findings):
@@ -116,6 +125,7 @@ class Review:
         self.tried[claim] = self.tried.get(claim, 0) + 1
         if answer["proven"]:
             self.proofs[claim] = answer["number"]
+            self.worked.append(proof)
             return (f"PROVEN on two fresh copies. {changed}This shows what the app does, not whether it may. Before you judge, search the project's guides for this feature, "
                     "in the words that a user would use. If they describe this behaviour, answer `unsure` and give the file and line.")
         left = PROOFS_PER_FINDING - self.tried[claim]
@@ -138,7 +148,7 @@ class Review:
             raise ToolError("you proved this claim. If the project says that it is intended, answer unsure and give the place where it says so")
         self.verdicts[claim] = {"verdict": verdict, "reason": reason[:3000], "severity": severity, "trace": trace or [], "tests": self.tests.get(claim, []), "known_as": known_as, "proof": self.proofs.get(claim)}
         left = self.missing()
-        return "Saved. " + (left or "All claims are judged. Finish now.")
+        return "Saved. " + (left or "All claims are judged.")
 
     def keep_proven(self):
         """A reviewer that ran out of turns right after a proof must not take the proof with it. Whether the app intends this is still open."""
@@ -190,11 +200,18 @@ def listed(texts):
     return ", ".join(texts[:MAX_GUIDES]) + (f", and {len(texts) - MAX_GUIDES} more" if len(texts) > MAX_GUIDES else "")
 
 
-def opening(findings, about=None, texts=()):
+def examples(worked):
+    """The shortest proofs that worked so far, as a pattern for the next requests."""
+    texts = sorted({json.dumps(proof["steps"]) for proof in worked}, key=len)
+    return "\n\n".join(text for text in texts[:STORIES] if len(text) <= MAX_STORY)
+
+
+def opening(findings, about=None, texts=(), worked=""):
     testing = LIVE.format(notes=about["notes"], names=", ".join(about["names"]), proof=PROOF) if about else READING
     claims = "\n\n".join(f"## Claim {number}\n\n{json.dumps(shown(f), indent=1)}" for number, f in enumerate(findings, 1))
-    return [{"role": "system", "content": PROMPT.read_text(encoding="utf-8").replace("{testing}", testing)},
-            {"role": "user", "content": loop.UNTRUSTED + claims + (f"\n\n## The project's own guides\n\n{listed(texts)}" if texts else "")}]
+    return [{"role": "system", "content": PROMPT.read_text(encoding="utf-8").replace("{testing}", testing + TOGETHER)},
+            {"role": "user", "content": loop.UNTRUSTED + claims + (f"\n\n{WORKED}{worked}" if worked else "")
+             + (f"\n\n## The project's own guides\n\n{listed(texts)}" if texts else "")}]
 
 
 def guides(files):
@@ -215,27 +232,48 @@ def role_for(findings, config):
     return "challenge_other" if any(family(f.get("model")) == family(config["roles"]["challenge"]["model"]) for f in findings) else "challenge"
 
 
+def minor(finding):
+    """Low ones go to the cheap model, even if it made them. Before, nobody checked them. Other people's data always counts."""
+    return finding.get("severity") == "low" and finding.get("type") != "idor"
+
+
+def grouped(findings, positions):
+    """Claims about the same files go into one conversation. A claim moves forward only a little, because the money can run out."""
+    names = [{step["file"] for step in finding.get("trace") or []} for finding in findings]
+    left, groups = list(positions), []
+    while left:
+        group = [left.pop(0)]
+        while left and len(group) < GROUP:
+            seen = set().union(*(names[n] for n in group))
+            group.append(best := max(left[:2 * GROUP], key=lambda n: len(seen & names[n])))
+            left.remove(best)
+        groups.append(group)
+    return groups
+
+
 def run(client, snapshot, folder, findings, about=None, role=None, live=None, limit=None):
     """Returns one verdict for each finding, or None where the reviewer did not get to it.
 
     Every group has its own cap. With one cap for a whole list, the last groups were judged in seconds
     because the first ones had used it up. A group that no longer fits below limit is not started at all.
     """
-    files, verdicts, summaries = FileTools(snapshot), [], []
-    texts = guides(files)
-    for number, start in enumerate(range(0, len(findings), GROUP), 1):
-        group = findings[start:start + GROUP]
-        name = role or role_for(group, client.config)
+    files, verdicts, summaries, worked = FileTools(snapshot), [None] * len(findings), [], list((about or {}).get("worked", []))
+    texts, small = guides(files), [n for n, finding in enumerate(findings) if not role and minor(finding)]
+    groups = grouped(findings, [n for n in range(len(findings)) if n not in small]) + grouped(findings, small)
+    for number, places in enumerate(groups, 1):
+        group = [findings[n] for n in places]
+        name = role or ("challenge_low" if places[0] in small else role_for(group, client.config))
         settings, own = client.config["roles"][name], f"{name}-{number}"
         if limit is not None and client.ledger.spent() + settings["cap_usd"] > limit:
-            break
+            continue  # The cheap ones may still fit.
         client.config["roles"][own] = {**settings, "cap_group": own}
         review = Review(files, group, live if about else None)
-        summary = loop.run(client, own, opening(group, about, texts), [*files.tools(), *review.tools()], Path(folder) / f"group-{number}",
-                           max_turns=15 + 16 * len(group), missing=review.missing)
+        summary = loop.run(client, own, opening(group, about, texts, examples(worked) if about else ""), [*files.tools(), *review.tools()], Path(folder) / f"group-{number}",
+                           max_turns=15 + 16 * len(group), missing=review.missing, done=lambda: not review.missing())
         review.keep_proven()
         summaries.append(summary)
-        verdicts += [{**review.verdicts[n], "model": client.config["roles"][name]["model"]} if n in review.verdicts else None for n in range(1, len(group) + 1)]
-    verdicts += [None] * (len(findings) - len(verdicts))
+        worked += review.worked
+        for claim, verdict in review.verdicts.items():
+            verdicts[places[claim - 1]] = {**verdict, "model": settings["model"]}
     return verdicts, {"usd": round(sum(s["usd"] for s in summaries), 6), "turns": sum(s["turns"] for s in summaries), "seconds": round(sum(s["seconds"] for s in summaries), 1),
                       "stopped": [s["stopped"] for s in summaries]}

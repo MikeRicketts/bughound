@@ -75,7 +75,17 @@ def entry_points(snapshot):
     return json.loads(saved.read_text(encoding="utf-8")) if saved.exists() else mapper.list_entry_points(snapshot)
 
 
-def area_lines(found, area, reading=False):
+def handler(code, entries, entry):
+    """The function behind an address, for lists of addresses such as urls.py. Empty if the entry is in that function itself."""
+    part = code.at(entry["file"], entry["line"])
+    if not part or part.kind != "value":
+        return ""
+    later = [e["line"] for e in entries if e["file"] == entry["file"] and e["line"] > entry["line"]]
+    found = [p for p in code.leads_to(part, (entry["line"], min([*later, entry["line"] + 8]) - 1)) if p.kind != "value"]
+    return " -> " + ", ".join(f"{p.file}:{p.name}" for p in found[:3]) if found else ""
+
+
+def area_lines(found, area, reading=False, code=None):
     """The numbered entry points this hunt must close, and a short note about the rest."""
     mine = coverage.in_area(found["entry_points"], area)
     lines = [f"## Your area: {area['name']}", "", "Hunt here only. Read other files when the path leads there. Other hunts cover the rest of the app.", "",
@@ -93,7 +103,11 @@ def area_lines(found, area, reading=False):
               f"You cannot finish before that. In this area you have {tries} tries in total."
               + (" When you say you are finished, you get a second pass about access rules. Keep about 12 of your tries for it."
                  if area.get("min_rules", coverage.DEFAULT_RULES) else ""), ""]
-    listed = [f"{number}. {e['method'] or e['kind']} {e['path']} ({e['file']}:{e['line']}) {e['code']}" for number, e in enumerate(mine, 1)]
+    if area.get("slow"):
+        lines += ["A `slow pattern` below is not a page. Plain code timed that text pattern, and a short text like the one shown keeps it busy, twice as long for every few letters more. "
+                  "Find out whether somebody can send such a text to it, and whether anything limits its length before that line. A limit after it does not help. "
+                  "If nothing does, one small request can stop the app for everybody: save it as `other`, with who can send it.", ""]
+    listed = [f"{number}. {e['method'] or e['kind']} {e['path']} ({e['file']}:{e['line']}) {e['code']}{handler(code, found['entry_points'], e) if code else ''}" for number, e in enumerate(mine, 1)]
     return lines + (listed or ["The script found no entry points in these files. Find out which routes lead into them."])
 
 
@@ -112,7 +126,7 @@ def opening(snapshot, notes="", area=None, extra="", reading=False):
     about = readme.read_text(encoding="utf-8", errors="replace")[:MAX_README] if readme else "There is no README."
     task = "\n".join([
         "Review this app.", "", "## Notes for testing this app", "", *([READING, ""] if reading else []), notes or "None. Proofs are not set up, so record leads only.",
-        "", loop.UNTRUSTED.strip(), "", *(area_lines(found, area, reading) if area else
+        "", loop.UNTRUSTED.strip(), "", *(area_lines(found, area, reading, FileTools(snapshot).code()) if area else
                                           ["## Entry points", "", *(lines or ["None were found by the script. Look for them yourself."])]),
         "", "## Top folder", "", *tree, "", "## README", "", about]) + extra
     return [{"role": "system", "content": PROMPT.read_text(encoding="utf-8")}, {"role": "user", "content": task}]

@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -20,7 +21,7 @@ class ScanTests(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        self.root, self.calls, self.fail, self.areas = Path(folder.name), [], {}, 3
+        self.root, self.calls, self.fail, self.areas, self.cost, self.slow, self.busy = Path(folder.name), [], {}, 3, 0.25, 0, [0, 0]
         for change in (mock.patch.object(scan, "ROOT", self.root), mock.patch.object(scan, "run", self.fake), mock.patch.object(scan.signal, "signal")):
             change.start()
             self.addCleanup(change.stop)
@@ -45,12 +46,16 @@ class ScanTests(unittest.TestCase):
                 (Path(words[-1]) / f"area-{number + 1:02}.json").write_text("{}")
         elif "hunt.sh" in words[0]:
             out = self.root / "runs/hunts" / words[2]
+            self.busy[0] += 1
+            self.busy[1] = max(self.busy)
+            time.sleep(self.slow)
+            self.busy[0] -= 1
             out.mkdir(parents=True)
             (out / "run.json").write_text(json.dumps({"finished": True, "error": None}))
             (out / "findings.json").write_text("[]")
             check = {"file": "a.py", "line": 1, "code": "check()"}
             (out / "coverage.json").write_text(json.dumps({"closed": {"1": {"entry": f"1. GET /{words[2]}", "result": "protected", "check": check}}}))
-            (out / "cost.jsonl").write_text('{"event": "settle", "usd": 0.25}\n')
+            (out / "cost.jsonl").write_text(json.dumps({"event": "settle", "usd": self.cost}) + "\n")
         elif "auto_setup.py" in text:
             app = self.root / "runs/apps" / words[-1]
             app.mkdir(parents=True)
@@ -116,6 +121,23 @@ class ScanTests(unittest.TestCase):
             self.assertIn("is spent already", self.go("--limit", "20")[1])
         self.assertEqual((len(self.asked("hunt.sh")), len(self.asked(" combine "))), (31, 2))
         self.assertEqual(json.loads(path.read_text())["findings"][0]["challenge"]["reason"], "Asked before")
+
+    def test_areas_wait_for_the_real_cost_of_the_ones_before(self):
+        self.areas, self.cost, self.slow = 9, 0.05, 0.1
+        out = self.go("--limit", "5")[1]  # At their most expensive, only three fit at once.
+        self.assertIn("Read 9 of 9 areas", out)
+        self.assertEqual(self.busy, [0, 3])
+
+    def test_checks_that_are_paid_for_leave_room_for_reading(self):
+        self.areas, self.cost = 9, 0.25
+        self.assertIn("were not read", self.go("--limit", "5")[1])
+        paid = self.root / "runs/hunts/my-app-abcdef1-all/opinions/1/cost.jsonl"
+        paid.parent.mkdir(parents=True)
+        paid.write_text('{"event": "settle", "usd": 1.5}\n')
+        before = len(self.asked("hunt.sh"))
+        self.go("--limit", "5.2")
+        self.assertGreater(len(self.asked("hunt.sh")), before)
+        self.assertLessEqual(sum(0.25 for _ in self.asked("hunt.sh")) + 1.5, 5.2)
 
     def test_opinions_from_reading_are_asked_again_once_the_app_runs(self):
         self.fail["auto_setup.py"] = (3, "gave up")
