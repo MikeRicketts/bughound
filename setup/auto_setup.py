@@ -32,7 +32,7 @@ CASE = "project-access"
 MAX_TRIES, MAX_CHECKS = 8, 16  # Tries that were built, and suggestions in total.
 CHECK_SECONDS, BUILD_SECONDS = 150, 1500
 MAX_LINE, SHOWN = 100_000, 5000
-APP_FIELDS = {"packages", "requirements", "directory", "build", "python"}
+APP_FIELDS = {"packages", "requirements", "directory", "build", "python", "postgres"}
 
 spec = importlib.util.spec_from_file_location("kit_start", ROOT / "docker/kit/start.py")
 kit = importlib.util.module_from_spec(spec)

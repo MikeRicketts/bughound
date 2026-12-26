@@ -41,7 +41,7 @@ class ProofError(ValueError):
 
 def owner(name, accounts):
     """Whose value a name from the prepared accounts is."""
-    parts = [part for part in name.split("_") if part in ("A", "B", "ADMIN")]
+    parts = [part for part in name.split("_") if part in ("A", "B", "C", "ADMIN")]
     return parts[-1].lower() if parts else "b" if name in accounts.get("other", ()) else None
 
 
@@ -50,21 +50,33 @@ def marked(step):
 
 
 def asked(step):
-    """What a request asks for, whoever sends it. A login is only compared by its place."""
-    return json.dumps([step.get("method", "GET"), USED.sub("*", step["path"]), step.get("json"), step.get("form")], sort_keys=True)
+    """What a request asks for, whoever sends it. A login or a form token is only compared by its place, but every other saved name counts: another record is another question."""
+    text = json.dumps([step.get("method", "GET"), step["path"], step.get("json"), step.get("form")], sort_keys=True)
+    text = re.sub(r'(?i)("[^"]*(?:csrf|token)[^"]*": )"[^"]*"', r'\1"*"', text)
+    return USED.sub(lambda found: "*" if LOGIN.search(found[1]) else found[0], text)
+
+
+def records(step):
+    """The saved names in a request that are neither logins nor form tokens."""
+    return {name for name in USED.findall(asked(step)) if not LOGIN.search(name)}
 
 
 def logins(step):
     """The saved logins that a request uses. A made-up one does not count, and neither does a form token."""
-    found = set(USED.findall(json.dumps(step.get("headers", {})))) | {name for name in USED.findall(step["path"]) if LOGIN.search(name)}
+    found = set(USED.findall(json.dumps(step.get("headers", {})))) | {name for name in USED.findall(json.dumps([step["path"], step.get("json"), step.get("form")])) if LOGIN.search(name)}
     return {name for name in found if "CSRF" not in name}
 
 
 def attacks(kind, step):
     text = json.dumps({key: step.get(key) for key in ("path", "headers", "json", "form", "files")})
     if kind == "server_runs":
-        return bool(SUM.search(text) or SUM.search(unquote_plus(text)))
+        return bool(SUM.search(text) or SUM.search(unquote_plus(text)))  # Also inside an address.
     return "{outside_file}" in text if kind == "file_read" else "{made_file}" in text and "{mark}" in text
+
+
+def loose(step):
+    """Whether the second number is sent outside the sum too. Then a shop may have worked it out."""
+    return "{number2}" in SUM.sub("", unquote_plus(json.dumps({key: step.get(key) for key in ("path", "headers", "json", "form", "files")})))
 
 
 def seen(kind, answer):
@@ -125,14 +137,26 @@ def check(proof, accounts):
     at = deciding[0]
     last, mine = steps[at], [step for step in steps if step["as"] == attacker]
     controls = [n for n, step in enumerate(steps) if step.get("control")]
+    holders = dict(prepared)
+    for step in steps:
+        holders.update({name: step["as"] for name in step.get("save", {})})
+    for number, step in enumerate(steps, 1):
+        borrowed = sorted(name for name in logins(step) if holders.get(name) == attacker) if step["as"] not in (attacker, "visitor") else []
+        need(not borrowed, f"request {number} is sent as {step['as']}, but {', '.join(borrowed)} is a login of the attacker")
     if kind == "redirect":
         need(OUTSIDE in json.dumps(last), f"the deciding request must try to lead to {OUTSIDE}")
-        need(any(f"https://{OUTSIDE}" in json.dumps([steps[n]["path"], steps[n].get("form")]).replace("%3A", ":").replace("%2F", "/").replace("%3a", ":").replace("%2f", "/") for n in controls),
+        need(any(f"https://{OUTSIDE}" in json.dumps([steps[n].get(key) for key in ("path", "headers", "json", "form")]).replace("%3A", ":").replace("%2F", "/").replace("%3a", ":").replace("%2f", "/") for n in controls),
              f'one request with "control": true must try the plain address https://{OUTSIDE}, which the app should refuse')
         return at
     if kind != "ended":
         others = set().union(*(passwords(step) for step in steps if step["as"] not in (attacker, "admin"))) - set().union(*(passwords(step) for step in steps if step["as"] == "admin"))
         need(not set().union(*(passwords(step) for step in mine)) & others, "the attacker uses a password that somebody else uses")
+        own = {"a": ("{password_a}", "Practice-pass-A1"), "b": ("{password_b}",), "c": ("{password_c}",)}.get(attacker, ())
+        need(not any(word in json.dumps(step) for word in own for step in steps if step["as"] not in (attacker, "admin")), "somebody else signs in with the attacker's password")
+    if kind in ("write", "markup"):
+        need(not any(marked(step) for step in steps[:at] if step["as"] != attacker), "only the attacker may send the mark: otherwise somebody else may have saved it")
+    if kind in SERVER:
+        need(not any(attacks(kind, step) for step in steps if step["as"] != attacker), "only the attacker may send the attack")
 
     def works(step, *others):
         """The attacker's comparison is only fair with a login that works: a prepared one, or the one of the attack itself."""
@@ -140,14 +164,15 @@ def check(proof, accounts):
         return attacker == "visitor" or bool(logins(step) & good)
 
     made_up = "the control must use a login of the attacker that works, not a made-up one or none: a prepared login, or the same one as in the attack"
-    allowed = {"a": "{password_a}", "b": "{password_b}"}.get(attacker)
+    allowed = {"a": "{password_a}", "b": "{password_b}", "c": "{password_c}"}.get(attacker)
     if kind != "ended":
-        need(not [word for word in ("{password_b}", "{password_admin}") if word != allowed and word in json.dumps(mine)], "the attacker uses somebody else's password")
+        need(not [word for word in ("{password_b}", "{password_c}", "{password_admin}") if word != allowed and word in json.dumps(mine)], "the attacker uses somebody else's password")
     if kind in SERVER:
         sent = [n for n, step in enumerate(steps[:at + 1]) if step["as"] == attacker and attacks(kind, step)]
         need(sent, {"file_read": "the attacker must ask for {outside_file}",
                     "file_write": "one request of the attacker must carry both {made_file} as the place and {mark} as the contents",
                     "server_runs": "the attacker must send {number}*{number2}, or {% widthratio {number} 1 {number2} %}, for the server to work out"}[kind])
+        need(kind != "server_runs" or not any(map(loose, steps)), "{number2} may only stand in the sum: an app may multiply two fields that it is given")
         need(last.get("expect") == "shows", 'the deciding request needs "expect": "shows"')
         need(kind != "file_read" or last["as"] == attacker, "the attacker must be the one who sees the file")
         fair = [n for n in controls if n < sent[0] and steps[n]["as"] == attacker and steps[n].get("expect") == "hides" and steps[n].get("method", "GET") == steps[sent[0]].get("method", "GET")]
@@ -161,7 +186,10 @@ def check(proof, accounts):
         need(kind == "ended" or any(n > planted[0] and steps[n]["as"] == attacker and steps[n].get("expect") in ("hides", "refused") for n in controls),
              'after the mark is saved, one request with "control": true must show the attacker being refused where the app does protect this, with "expect": "hides" or "refused"')
     if kind == "read":
-        need(any(n > planted[0] and steps[n]["as"] == attacker and works(steps[n], last) for n in controls), made_up)
+        fair = [n for n in controls if n > planted[0] and steps[n]["as"] == attacker and steps[n].get("expect") in ("hides", "refused")]
+        need(any(works(steps[n], last) for n in fair), made_up)
+        need(any(works(steps[n], last) and asked(steps[n]) == asked(step) for n in fair for step in steps[planted[0] + 1:] if step["as"] not in (attacker, "visitor") and step.get("expect") == "shows"),
+             'somebody who may see the data must send the very same request as the control after the mark is saved, with "expect": "shows". That shows that the app keeps this from the attacker, and not something else')
     if kind == "ended":
         ends = [n for n, step in enumerate(steps[:at]) if step.get("ends")]
         need(ends and steps[ends[0]]["as"] != attacker, 'before the deciding request, somebody else must send the request with "ends": true that should end the access')
@@ -182,6 +210,10 @@ def check(proof, accounts):
              'the same request as the deciding one must come before the attack too, with "expect": "hides"')
         need(any(steps[n]["as"] == attacker and steps[n].get("expect") == "refused" for n in controls), 'one request with "control": true must show the attacker being refused where the app does protect this, with "expect": "refused"')
         need(any(steps[n]["as"] == attacker and steps[n].get("expect") == "refused" and works(steps[n], *(steps[n] for n in sent)) for n in controls), made_up)
+        about = records(last).union(*(records(steps[n]) for n in sent))
+        need(any(steps[n]["as"] == attacker and steps[n].get("expect") == "refused" and works(steps[n], *(steps[n] for n in sent))
+                 and (asked(steps[n]) == asked(last) or records(steps[n]) & about or steps[n]["path"].split("?")[0] in {step["path"].split("?")[0] for step in [last, *(steps[m] for m in sent)]}) for n in controls),
+             "the control must be about the same thing: the page of the deciding request, the address of the attack, or the same record")
     if kind == "markup":
         need(last["as"] != attacker, "the deciding request must open the page as somebody else")
         need(any(step["as"] == attacker and re.search(r"<img src=x onerror=[^>]*\{mark\}", json.dumps(step)) for step in steps[:at]), "the attacker must send <img src=x onerror=alert('{mark}')> before the deciding request")
@@ -216,6 +248,7 @@ def leads_to(location, scheme):
 def judge(proof, at, answers, accounts):
     """Returns (reason it is not proven or None, what the attacker needs, notes)."""
     kind, attacker, needs, notes = proof["kind"], proof["attacker"], {}, []
+    first = next((n for n, step in enumerate(proof["steps"], 1) if kind in SERVER and attacks(kind, step)), len(answers) + 1)
     owners = {name: owner(name, accounts) for part in ("steps", "plant") for step in accounts.get(part, []) for name in step.get("save", {})}
     for number, (step, answer) in enumerate(zip(proof["steps"], answers, strict=True), 1):
         where = f"request {number} as {step['as']}"
@@ -234,13 +267,15 @@ def judge(proof, at, answers, accounts):
                 needs[name] = proof["needs"][name]
         owners.update({name: step["as"] for name in step.get("save", {})})
         status, shown = answer["status"], seen(kind, answer)
-        if kind in SERVER and step.get("control") and status >= 400:
+        if kind in ("file_write", "server_runs") and number > first and not step.get("decides") and step.get("expect") != "shows":
+            shown = kind == "server_runs" and answer.get("result", False)  # The file of an earlier attack is still there.
+        if kind in SERVER and step.get("control") and step.get("expect") != "refused" and status >= 400:
             return f"{where}: the harmless request must work too, and the app answered {status}", needs, notes
         if kind == "redirect" and (step.get("decides") or step.get("control")):
             place = next((value for name, value in answer.get("headers", []) if name.lower() == "location"), None)
             out = [scheme for scheme in ("https", "http") if (leads_to(place, scheme) or "").endswith(OUTSIDE)]
-            if step.get("control") and (out or not 300 <= status < 400):
-                return f"{where}: the control should be a redirect that stays on the site, and was {status} to {place}", needs, notes
+            if step.get("control") and (out or not 300 <= status < 500):
+                return f"{where}: the control should be a refusal or a redirect that stays on the site, and was {status} to {place}", needs, notes
             if step.get("decides"):
                 if not out or not 300 <= status < 400:
                     return f"{where}: a browser would stay on the site ({status} to {place})", needs, notes

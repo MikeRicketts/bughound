@@ -1,4 +1,6 @@
-"""The spreadsheet about all apps. Its saved numbers and its formulas must say the same."""
+"""The spreadsheet and the page for every hunt. Saved numbers, formulas and pages must say the same."""
+import contextlib
+import io
 import json
 from pathlib import Path
 import re
@@ -37,39 +39,67 @@ class OverviewTests(unittest.TestCase):
         (self.root / folder / file).write_text(json.dumps({"target": {"repo": f"https://example.test/x/{name}.git", "commit": "c" * 40}, "findings": findings}))
 
     def cells(self, apps):
-        overview.write(apps, self.root / "o.xlsx")
-        with zipfile.ZipFile(self.root / "o.xlsx") as book:
+        overview.write(apps, self.root / "out")
+        with zipfile.ZipFile(self.root / "out/overview.xlsx") as book:
             trees = {name: xml.etree.ElementTree.fromstring(book.read(name)) for name in book.namelist()}
+        self.links = [link.get("Target") for link in trees["xl/worksheets/_rels/sheet1.xml.rels"]]
         found = []
         for n in (1, 2):
             found.append({c.get("r"): ("".join(c.itertext()) if c.get("t") else c.findtext("m:v", namespaces=NS), c.findtext("m:f", namespaces=NS)) for c in trees[f"xl/worksheets/sheet{n}.xml"].iter(f"{{{overview.MAIN}}}c")})
         return found
 
+    def table(self, hunts):
+        heads = {hunts[f"{overview.column(n)}3"][0]: overview.column(n) for n in range(1, 11) if f"{overview.column(n)}3" in hunts}
+        return heads, [{name: hunts[f"{letter}{n}"][0] for name, letter in heads.items()} for n in range(4, 4 + len(self.links))]
+
     def test_counts_and_formulas_agree(self):
-        apps, findings = self.cells(overview.load(self.root))
-        heads = {apps[f"{overview.column(n)}3"][0]: overview.column(n) for n in range(1, 16)}
-        self.assertNotIn("Not rated", heads)
-        row = {name: apps[f"{letter}4"][0] for name, letter in heads.items()}
-        self.assertEqual([row[name] for name in ("App", "Findings", "Critical", "High", "Medium", "Low", "Proven", "Second model agrees", "Not checked", "Rejected", "Cost")], ["one", "4", "0", "1", "1", "1", "1", "1", "1", "1", "0.75"])
-        rows = [{name: findings[f"{letter}{n}"][0] for name, letter in (("A", "A"), ("B", "B"), ("C", "C"))} for n in range(2, 7)]
+        hunts, findings = self.cells(overview.load(self.root))
+        heads, (two, one) = self.table(hunts)
+        self.assertEqual(list(heads), ["Priority", "Hunt", "Critical", "High", "Medium", "Low", "Seen working", "Still to check", "Next step", "Last updated"])
+        self.assertEqual([two[name] for name in list(heads)[:8]], ["1", "two", "1", "0", "0", "0", "1", "0"])  # The worst one comes first.
+        self.assertEqual([one[name] for name in list(heads)[:8]], ["2", "one", "0", "1", "1", "0", "1", "1"])
+        rows = [{letter: findings[f"{letter}{n}"][0] for letter in "ABCD"} for n in range(2, 7)]
         checked = 0
-        for place, (value, formula) in apps.items():
-            if formula and formula.startswith("COUNTIFS"):  # Work the formula out again from the other sheet.
-                pairs = re.findall(r'Findings!\$([ABC])\$2:\$[ABC]\$6,(?:\$?([A-Z])\$?(\d+)|"<>(\w+)")', formula)
-                self.assertEqual(len(pairs), formula.count("Findings!"))
-                self.assertEqual(int(value), sum(all(r[c] != no if no else r[c] == apps[letter + number][0] for c, letter, number, no in pairs) for r in rows), place)
+        for place, (value, formula) in hunts.items():
+            if formula:  # Work the formula out again from the other sheet.
+                total = 0
+                for part in formula.split("+"):
+                    pairs = re.findall(r'Findings!\$([ABCD])\$2:\$[ABCD]\$6,(?:\$?([A-Z])\$?(\d+)|"([\w ]+)")', part)
+                    self.assertEqual(len(pairs), part.count("Findings!"))
+                    total += sum(all(r[c] == (word or hunts[letter + number][0]) for c, letter, number, word in pairs) for r in rows)
+                self.assertEqual(int(value), total, place)
                 checked += 1
-            elif formula:
-                letter, first, last = re.fullmatch(r"SUM\(([A-Z])(\d+):[A-Z](\d+)\)", formula).groups()
-                self.assertAlmostEqual(float(value), sum(float(apps[f"{letter}{n}"][0]) for n in range(int(first), int(last) + 1)), 2)
-        self.assertEqual(checked, 20)
+        self.assertEqual(checked, 12)
+
+    def test_every_hunt_links_to_its_page(self):
+        apps = overview.load(self.root)
+        self.cells(apps)
+        self.assertEqual(self.links, ["hunts/two.md", "hunts/one.md"])
+        page = (self.root / "out/hunts/one.md").read_text()
+        self.assertIn("| Real or likely real | - | 1 | 1 | - |", page)
+        self.assertIn("| Still to check | - | - | - | 1 |", page)
+        self.assertIn("$0.75", page)
+        self.assertLess(page.index("### High: Bug 4"), page.index("### Medium: Bug 1"))
+        self.assertLess(page.index("## Not bugs, or already public"), page.index("Bug 2"))
+
+    def test_own_notes_and_checks_count_for_more_than_a_model(self):
+        (self.root / "one-all/notes.md").write_text("Next: Send it\n\nMy note\n")
+        (self.root / "one-all/hand.json").write_text(json.dumps({"f1": {"verdict": "known", "note": "Issue 5"}, "f2": {"verdict": "real", "severity": "high", "note": "Seen"}, "f4": {"verdict": "no"}, "gone": {"verdict": "real"}}))
+        with contextlib.redirect_stdout(io.StringIO()) as said:
+            app = next(app for app in overview.load(self.root) if app["name"] == "one")
+        self.assertIn("is about gone", said.getvalue())
+        self.assertEqual({f["id"]: (overview.state(f), overview.level(f)) for f in app["findings"]}, {"f1": ("Already public", "Medium"), "f2": ("Checked by hand", "High"), "f3": ("Not checked", "Low"), "f4": ("Proven", "High")})
+        self.assertEqual((app["next"], app["notes"]), ("Send it", "My note"))
+        (self.root / "one-all/notes.md").write_text("Only a note\n")
+        app = next(app for app in overview.load(self.root) if app["name"] == "one")
+        self.assertEqual((app["next"], app["notes"]), ("Pick a bug to report", "Only a note"))
 
     def test_text_from_a_finding_stays_text(self):
         _, findings = self.cells(overview.load(self.root))
         self.assertIn(("=1+1 <b>&", None), findings.values())
 
     def test_a_missing_severity_gets_its_own_column_and_no_apps_is_fine(self):
-        self.save("three-all", "three", [finding(1, None)])
+        self.save("three-all", "three", [finding(1, None, "holds")])
         apps, _ = self.cells(overview.load(self.root))
         self.assertIn(("Not rated", None), apps.values())
         self.cells([])

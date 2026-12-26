@@ -57,22 +57,26 @@ def fetch_known(url, get=_get, pages=MAX_PAGES):
 
 
 def fetch_project(url, commit, get=_get):
-    """How the project wants bugs reported, and what it changed after our copy. None means that GitHub did not say."""
-    name = repo_name(url)
+    """How the project wants bugs reported, and what it changed after our copy. None means that GitHub did not say.
+    Only a clear "not found" counts as having no rules: GitHub also refuses to answer above its hourly limit."""
+    name, refused = repo_name(url), []
 
     def ask(path):
         try:
             return get(f"/repos/{name}/{path}")
-        except (urllib.error.URLError, OSError, ValueError):
+        except (urllib.error.URLError, OSError, ValueError) as error:
+            if getattr(error, "code", None) != 404:
+                refused.append(path)
             return None
     policy = None
     for path in (".github/SECURITY.md", "SECURITY.md", "docs/SECURITY.md"):
         if isinstance(found := ask(f"contents/{path}"), dict) and found.get("content"):
             policy = {"path": path, "text": base64.b64decode(found["content"]).decode("utf-8", "replace")[:50_000]}
             break
+    checked = bool(policy) or not refused
     newer = ask(f"compare/{commit}...HEAD") if re.fullmatch(r"[0-9a-f]{40}", commit or "") else None
     private = ask("private-vulnerability-reporting")
-    return {"policy": policy, "private_reports": private.get("enabled") if isinstance(private, dict) else None,
+    return {"policy": policy, "policy_checked": checked, "private_reports": private.get("enabled") if isinstance(private, dict) else None,
             "newer": {"commits": newer["ahead_by"], "files": sorted({name for item in newer.get("files", []) for name in (item["filename"], item.get("previous_filename")) if name})} if isinstance(newer, dict) and "ahead_by" in newer else None}
 
 

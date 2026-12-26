@@ -467,6 +467,22 @@ Never `export` the keys. They go only to the agent container, where anyone who c
 Docker as `mr` can read them. `start.sh` also returns to the fake keys, and the test
 suite refuses to run while real ones are loaded.
 
+## One command for a whole project
+
+```bash
+python3 setup/scan.py https://github.com/OWNER/REPO
+```
+
+It copies the newest code, looks up public reports, sets the app up, reads all of it with DeepSeek, lets Kimi check
+and prove what it can, and updates the spreadsheet. The app only runs in containers, and nothing is sent to the project.
+It loads the real keys itself and puts the fake ones back at the end, also after a failure or Ctrl+C.
+
+It stops before one project has cost more than $15, counted over all runs; `--limit` changes that. Areas that no longer fit
+are named, and the rest still gets its second opinion. Run the same command again, also with a higher limit, and it goes on
+where it was. If the app cannot be set up, the findings are only checked by reading. Once it can, those are checked again
+on the running copy. `--notes FILE` tells the hunters what the app is and who matters, instead of the general text.
+The sections below explain each stage, for running one by hand.
+
 ## Running a hunt
 
 The operator loads the real keys first and removes them afterwards:
@@ -580,7 +596,7 @@ requests to a throwaway copy made from an automatic setup, in a container withou
 may only call a finding wrong with such a test, or with the exact line of code that stops it.
 Those go to the end of the list with the reason. Nothing is deleted, and a proven bug stays
 proven. The cap is $3 per run, and a second run goes
-on with what is left. Findings rated low are skipped unless you add `--all`. Before the first check, a
+on with what is left. Findings rated low are skipped unless you add `--all`, except those about other people's data (`idor`). Before the first check, a
 cheap model folds findings that one fix would solve into one; the others are kept inside it. On its first real list, 11 findings
 from one app, it agreed with all three answers already known from testing by hand, in 4 minutes for
 $0.28. It rated one other finding too high, from harm it had only read about.
@@ -590,7 +606,9 @@ owner, an admin or a visitor) and which answer settles it. `hunter/confirm.py` t
 a model, outside the reviewer's container:
 
 - The attacker never uses a login or password of somebody else. Anything else that cannot be guessed is listed as something the attacker must know.
-- There is a fair comparison: with a login that works, a request where the app does refuse. A made-up login does not count.
+- There is a fair comparison: with a login that works, a request where the app does refuse. A made-up login does not count, and
+  neither does a refusal about something else: the request must concern the same data, page or record. For `read`,
+  somebody who may see the data sends the very same request and gets it.
 - It works on two fresh copies, each with its own random mark.
 
 It knows eight kinds: `read`, `ended` (old access still works), `write`, `markup` (a live tag on another
@@ -603,15 +621,24 @@ is for you to decide. Repeat all saved proofs for free, also on a newer version 
 python3 setup/second_opinion.py runs/snapshots/APP runs/APP-all --app APP-NEW --rerun
 ```
 
-### One spreadsheet for all apps
+### Which hunt to look at first
 
 ```bash
 python3 setup/overview.py
 ```
 
-This writes `runs/overview.xlsx` from the saved lists, without a model or a cost. The first sheet has one
-row per app: findings by severity, how many are proven, checked or rejected, and what it cost.
-The second lists every finding and can be filtered. Keep the file private.
+This writes `runs/overview/` from the saved lists, without a model or a cost. Open `overview.xlsx` first: one row per hunt,
+the most serious one on top, with the number of bugs per severity, how many were seen working and the next step. Only bugs
+that are real or likely real count there. A click on the name opens the page of that hunt in `hunts/`, with the bugs to act
+on, your notes, the small bugs, what is still to check and what was dropped. The second sheet lists every finding.
+
+The pages are written again each time, so keep your own words in two files next to the list, in `runs/hunts/NAME-all/`:
+
+- `notes.md`: notes about the hunt. A first line such as `Next: Report the import bug` becomes the next step.
+- `hand.json`: what you found out yourself, by the id of the finding. The verdict is `real`, `known` for already public, or
+  `no`: `{"some-id": {"verdict": "real", "severity": "low", "note": "Only changes a counter."}}`
+
+Keep the whole folder private.
 
 ### Reports
 
@@ -666,6 +693,7 @@ You write `app.json`. It stays in the uncommitted `runs/` folder:
 | `workspaces` | For npm: the linked package folders the app needs. These may be installed without a lockfile, so versions can differ between builds. |
 | `base` | With `"install": "image"`: start from the image the app's developers publish, pinned as `name:tag@sha256:...`. For Python apps that need system libraries. Nothing else is downloaded, and the app's source from the snapshot is put in `/app`. |
 | `requirements`, `packages` | For Python: another requirements file, or a list of packages |
+| `postgres` | For Python apps that use `docker/kit`: `true` adds PostgreSQL 16 from a pinned Python package. The kit starts it empty before the app: `127.0.0.1:5432`, user, password and database `app`, at most 8 connections. |
 | `env` | Practice values only, never real keys |
 | `proof_files` | A folder of setup and check programs for a proof, copied to `/opt/bughunter` |
 | `smoke` | Normal requests that show the app works. Replaces `runs/real-a/smoke.json`. |

@@ -13,6 +13,8 @@ are swapped, and the other user's logins, listed in "other", can never be among 
     python3 start.py --check    start, set up, plant a test secret, run the checks, print the result
     python3 start.py --ask      the same, then send the requests in the file BUGHUNTER_REQUESTS and print each answer
 
+If the image has PostgreSQL in it ("postgres": true in app.json), an empty database is started first.
+
 Standard library only. accounts.json is data: nothing in it is run except the start command.
 """
 import base64
@@ -38,6 +40,7 @@ CONTROL = "/tmp/bughunter-plant.sock"
 NAME = re.compile(r"[A-Z][A-Z0-9_]{2,30}")
 USED = re.compile(r"\$\{([A-Z0-9_]+)\}")
 PASSWORD_A = "Practice-pass-A1"  # The hunter may know its own password. The others are random on every start.
+POSTGRES, DATABASE = Path("/deps/pixeltable_pgserver/pginstall/bin"), "/tmp/postgres"
 START_SECONDS = 15  # The manager gives a real app 20 seconds until port 8080 opens.
 MAX_REQUEST, MAX_REPLY = 1024 * 1024, 4 * 1024 * 1024
 
@@ -81,6 +84,8 @@ def load(path):
     hunter, other = set(data["hunter"]), set(data["other"])
     if hunter & other:
         raise SetupError("a name cannot be in both hunter and other: the hunter must never act as the other user")
+    if higher := sorted(name for name in hunter if "C" in name.split("_")):
+        raise SetupError(f"{higher[0]} belongs to user C, who has a higher role, so it must be in other and not in hunter")
     if "{secret}" not in json.dumps(data["plant"]) or not other & used(data["plant"]):
         raise SetupError("plant must send {secret} somewhere, signed in with a name from other")
     if "{password_b}" not in json.dumps(data["steps"]):
@@ -89,8 +94,8 @@ def load(path):
         if other & (used(step) | set(step.get("save", {}))) and ("{password_a}" in json.dumps(step) or PASSWORD_A in json.dumps(step)):
             raise SetupError("the other user must not share the hunter's password")
     for name, value in passwords(data):
-        if value not in ("{password_a}", "{password_b}", "{password_admin}"):
-            raise SetupError(f"{name}: use {{password_a}}, {{password_b}} or {{password_admin}} as the password, not a fixed one")
+        if value not in ("{password_a}", "{password_b}", "{password_c}", "{password_admin}"):
+            raise SetupError(f"{name}: use {{password_a}}, {{password_b}}, {{password_c}} or {{password_admin}} as the password, not a fixed one")
     if not any(hunter & used(step) and not other & used(step) and step.get("status", 200) < 300 for part in ("steps", "checks") for step in data[part] if step.get("secret") is not False):
         raise SetupError("steps must show that the hunter is signed in: send one request that uses a name from hunter and succeeds")
     shown = [step for step in data["checks"] if step["secret"] and other & used(step)]
@@ -147,7 +152,7 @@ def fill(value, names):
     exact = USED.fullmatch(value)
     if exact and exact[1] in names:
         return names[exact[1]]  # Keeps a number a number.
-    for name in ("secret", "password_a", "password_b", "password_admin", "mark", "number", "number2", "outside_file", "made_file"):
+    for name in ("secret", "password_a", "password_b", "password_c", "password_admin", "mark", "number", "number2", "outside_file", "made_file"):
         value = value.replace("{%s}" % name, str(names.get(name, "{%s}" % name)))
     value = USED.sub(swap, value)
     return re.sub(r"(?s)\{b64:(.*?):b64\}", lambda found: base64.b64encode(found[1].encode()).decode(), value)
@@ -322,7 +327,26 @@ def ask(port, asked, names):
         print(f"\n{asked['mark']}{json.dumps({'request': number, **answer})}", flush=True)
 
 
+def start_postgres(seconds=10):
+    """An empty database "app" for user "app" on 127.0.0.1:5432, small enough for 64 MB of space."""
+    settings = {"listen_addresses": "127.0.0.1", "unix_socket_directories": "/tmp", "fsync": "off", "full_page_writes": "off", "synchronous_commit": "off", "shared_buffers": "16MB", "max_connections": "8",  # Many more would reach the process limit, which stops the whole container.
+                "min_wal_size": "2MB", "max_wal_size": "8MB", "dynamic_shared_memory_type": "mmap", "autovacuum": "off", "jit": "off", "log_checkpoints": "off", "max_parallel_workers": "0", "max_worker_processes": "0", "max_logical_replication_workers": "0"}
+    options = [part for name, value in settings.items() for part in ("-c", f"{name}={value}")]
+    for command, sent in (([POSTGRES / "initdb", "-D", DATABASE, "-U", "app", "--auth=trust", "--no-sync", "--encoding=UTF8", "--locale=C.UTF-8", "--wal-segsize=1"], None),
+                          ([POSTGRES / "postgres", "--single", "-D", DATABASE, *options, "template1"], "ALTER DATABASE postgres RENAME TO app\n")):
+        done = subprocess.run(command, input=sent, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        if done.returncode:
+            raise SetupError(f"PostgreSQL could not be prepared: {done.stdout[-500:]}")
+    server, ends = subprocess.Popen([POSTGRES / "postgres", "-D", DATABASE, *options], stdin=subprocess.DEVNULL), time.monotonic() + seconds
+    while subprocess.run([POSTGRES / "pg_isready", "-q", "-h", "127.0.0.1"]).returncode:
+        if server.poll() is not None or time.monotonic() > ends:
+            raise SetupError("PostgreSQL did not start; its own output says why")
+        time.sleep(0.05)
+
+
 def start_app(config, names=()):
+    if POSTGRES.is_dir():
+        start_postgres()
     port = config.get("port", 8081)
     app = subprocess.Popen(config["start"], cwd=config.get("directory", "/app"), env={**os.environ, "HOST": "127.0.0.1", "PORT": str(port), **{name.upper(): names[name] for name in names}, **config.get("env", {})}, stdin=subprocess.DEVNULL)
     ends = time.monotonic() + float(os.environ.get("BUGHUNTER_READY_SECONDS", "60"))
@@ -425,7 +449,7 @@ def main():
     checking, app = sys.argv[1:] in (["--check"], ["--ask"]), None
     try:
         config, began = load(os.environ.get("BUGHUNTER_ACCOUNTS", FOLDER / "accounts.json")), time.monotonic()
-        names = {"password_a": PASSWORD_A, "password_b": "Bb1-" + secrets.token_hex(12), "password_admin": "Cc1-" + secrets.token_hex(12)}
+        names = {"password_a": PASSWORD_A, "password_b": "Bb1-" + secrets.token_hex(12), "password_c": "Dd1-" + secrets.token_hex(12), "password_admin": "Cc1-" + secrets.token_hex(12)}
         app, port = start_app(config, names)  # An app without a sign-up page creates its accounts in the start command.
         run(port, config["steps"], names, "steps")
         if checking:

@@ -1,0 +1,164 @@
+"""The one-command scan, with every stage replaced. No containers, no network and no model."""
+import contextlib
+import io
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / "hunter"), str(ROOT / "setup")]
+import scan
+
+URL = "https://github.com/Some-Owner/My.App"
+FINDING = {"title": "A leak", "state": "LEAD", "severity": "high", "challenge": {"verdict": "holds", "severity": "medium"}}
+
+
+class ScanTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root, self.calls, self.fail, self.areas = Path(folder.name), [], {}, 3
+        for change in (mock.patch.object(scan, "ROOT", self.root), mock.patch.object(scan, "run", self.fake), mock.patch.object(scan.signal, "signal")):
+            change.start()
+            self.addCleanup(change.stop)
+
+    def fake(self, *command, log=None, **options):
+        words = [str(part) for part in command]
+        text = " ".join(words)
+        self.calls.append(text)
+        for part, answer in self.fail.items():
+            if part in text:
+                return answer
+        if words[0] == "pgrep":
+            return 1, ""
+        if "clone" in words:
+            (Path(words[-1]) / ".git").mkdir(parents=True)
+        elif "snapshot" in words:
+            Path(words[-1]).mkdir()
+            (Path(words[-1]) / "snapshot.json").write_text(json.dumps({"commit": "abcdef1234567"}))
+        elif "areas" in words:
+            Path(words[-1]).mkdir()
+            for number in range(self.areas):
+                (Path(words[-1]) / f"area-{number + 1:02}.json").write_text("{}")
+        elif "hunt.sh" in words[0]:
+            out = self.root / "runs/hunts" / words[2]
+            out.mkdir(parents=True)
+            (out / "run.json").write_text(json.dumps({"finished": True, "error": None}))
+            (out / "findings.json").write_text("[]")
+            (out / "cost.jsonl").write_text('{"event": "settle", "usd": 0.25}\n')
+        elif "auto_setup.py" in text:
+            app = self.root / "runs/apps" / words[-1]
+            app.mkdir(parents=True)
+            (app / "hunt.json").write_text("{}")
+        elif "combine" in words:
+            Path(words[3]).mkdir(parents=True)
+            (Path(words[3]) / "all.json").write_text(json.dumps({"findings": [FINDING, {**FINDING, "title": "Shown", "proof": {"proven": True}}]}))
+        return 0, "fine\n"
+
+    def go(self, *more):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = scan.main([URL, *more])
+        return code, out.getvalue(), err.getvalue()
+
+    def asked(self, part):
+        return [call for call in self.calls if part in call]
+
+    def test_every_stage_runs_once_and_the_keys_go_back(self):
+        code, out, err = self.go()
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(len(self.asked("hunt.sh")), 3)
+        self.assertIn("--app my-app-abcdef1", self.asked("second_opinion.py")[0])
+        self.assertIn("2 findings: 1 proven, 1 more", out)
+        self.assertIn("The fake keys are back.", out)
+        order = [next(n for n, call in enumerate(self.calls) if part in call) for part in ("clone", " known ", "use-real-keys.sh", "hunt.sh", " combine ", "second_opinion.py", "use-real-keys.sh off", "overview.py")]
+        self.assertEqual(order, sorted(order))
+
+    def test_a_second_run_keeps_what_is_done(self):
+        self.go()
+        self.calls.clear()
+        self.assertEqual(self.go()[0], 0)
+        for part in ("clone", " snapshot ", "hunt.sh", "auto_setup.py", " combine "):
+            self.assertEqual(self.asked(part), [], part)
+        self.assertEqual(len(self.asked("second_opinion.py")), 1)
+
+    def test_nothing_is_spent_with_a_tiny_limit_or_during_the_test_suite(self):
+        code, _, err = self.go("--limit", "2")
+        self.assertEqual((code, self.asked("use-real-keys")), (1, []))
+        self.assertIn("nothing was spent", err)
+        self.fail["pgrep"] = (0, "1")
+        self.assertIn("test suite is running", self.go()[2])
+        self.assertEqual(self.asked("use-real-keys"), [])
+
+    def test_reading_stops_before_the_limit_and_goes_on_with_a_higher_one(self):
+        self.areas = 30
+        code, out, _ = self.go("--limit", "5")  # $1.60 is left for reading, and each area costs $0.25.
+        first = len(self.asked("hunt.sh"))
+        self.assertEqual(code, 0)
+        self.assertLessEqual(first * 0.25, 1.6)
+        self.assertGreater(first, 3)
+        self.assertIn(f"{30 - first} of 30 areas were not read", out)
+        self.assertIn(f"cost ${first * 0.25:.2f} so far", out)
+        path = self.root / "runs/hunts/my-app-abcdef1-all/all.json"
+        data = json.loads(path.read_text())
+        data["findings"][0]["challenge"]["reason"] = "Asked before"
+        path.write_text(json.dumps(data))
+        with mock.patch.object(scan.combine, "save", lambda data, folder: (folder / "all.json").write_text(json.dumps(data))):
+            self.assertIn("is spent already", self.go("--limit", "20")[1])
+        self.assertEqual((len(self.asked("hunt.sh")), len(self.asked(" combine "))), (30, 2))
+        self.assertEqual(json.loads(path.read_text())["findings"][0]["challenge"]["reason"], "Asked before")
+
+    def test_opinions_from_reading_are_asked_again_once_the_app_runs(self):
+        self.fail["auto_setup.py"] = (3, "gave up")
+        self.go()
+        del self.fail["auto_setup.py"]
+        path, saved = self.root / "runs/hunts/my-app-abcdef1-all/all.json", []
+        with mock.patch.object(scan.combine, "save", lambda data, folder: saved.append(data) or path.write_text(json.dumps(data))):
+            self.go()
+            self.go()
+        self.assertEqual(len(saved), 1)
+        self.assertEqual(["challenge" in f for f in saved[0]["findings"]], [False, True])  # What was proven stays.
+
+    def test_a_refused_account_stops_everything_and_can_go_on(self):
+        self.areas = 30
+        self.fail["hunt.sh"] = (3, "Reason: HTTP 402 no credit")
+        code, out, err = self.go()
+        self.assertEqual(code, 1)
+        self.assertIn("HTTP 402", err)
+        self.assertLess(len(self.asked("hunt.sh")), 30)
+        self.assertEqual(self.asked("second_opinion.py"), [])
+        self.assertIn("The fake keys are back.", out)
+        self.fail.clear()
+        self.assertEqual(self.go()[0], 0)
+
+    def test_a_failed_setup_still_gives_a_list(self):
+        self.fail["auto_setup.py"] = (3, "gave up: needs a database")
+        code, out, _ = self.go()
+        self.assertEqual(code, 0)
+        self.assertNotIn("--app", self.asked("second_opinion.py")[0])
+        self.assertIn("can only read", out)
+
+    def test_real_keys_left_behind_are_reported(self):
+        self.fail["exit 0"] = (1, "")
+        self.assertIn("WARNING: the real keys may still be loaded", self.go()[1])
+
+    def test_only_github_addresses_are_taken(self):
+        for url in ("https://example.com/a/b", "--upload-pack=x", "https://github.com/a/..", "file:///etc"):
+            with self.subTest(url), contextlib.redirect_stderr(io.StringIO()):
+                try:
+                    code = scan.main([url])
+                except SystemExit as stop:
+                    code = stop.code
+                self.assertNotEqual(code, 0)
+        self.assertEqual(self.asked("clone"), [])
+
+    def test_names_fit_every_part(self):
+        for repo in ("My.App", "x" * 60, "UPPER_case", "---", "a-very-long-name--here"):
+            self.assertRegex(scan.short(f"https://github.com/o/{repo}") + "-abcdef1", r"^[a-z0-9][a-z0-9-]{0,24}$")
+
+
+if __name__ == "__main__":
+    unittest.main()

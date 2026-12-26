@@ -4,7 +4,8 @@ Read the project with the file tools, then call `try_setup`. It installs the app
 
 ## The place it runs
 
-- Linux, no internet, nothing else running: no separate database, cache or mail server. Use SQLite or another built-in choice if the app has one.
+- Linux, no internet, nothing else running: no separate cache or mail server, and no other database server than the one below. Use SQLite or another built-in choice if the app supports it.
+- If the app only works with PostgreSQL, set `"postgres": true` in `app`. PostgreSQL 16 then runs before your `start` command, with an empty database: host `127.0.0.1`, port `5432`, user `app`, password `app`, database `app`, no SSL. Only its built-in extensions are there. It uses 30 of the 64 MB in `/tmp` and takes at most 8 connections at once, so run one worker process and keep the app's connection pool at 5 or fewer if that can be set. Create the tables in `start`.
 - The project's files are in `/app` and are read-only once the app runs. Only `/tmp` can be written, so every database, log, upload and cache folder must be there.
 - It gets 512 MB of memory, 64 MB of space in `/tmp`, 64 processes, and 15 seconds to start and answer all your requests.
 - Packages are Python packages with ready-made wheels, installed from the names you give. System packages cannot be added.
@@ -14,7 +15,9 @@ Read the project with the file tools, then call `try_setup`. It installs the app
 - `python`: `"3.11"`, `"3.12"`, `"3.13"` or `"3.14"`. Choose what the project asks for in its Dockerfile, `.python-version` or `requires-python`.
 - `packages`: a list such as `["flask>=3,<4"]`. Leave it out to use `requirements.txt` or `pyproject.toml` from `directory`. Only names, versions and extras are allowed.
 - `directory`: the folder inside the project that the app runs from. Leave it out for the top folder.
+- `postgres`: `true` if the app needs PostgreSQL. Otherwise leave it out.
 - `build`: optional list of commands to run once, each a list of words. No internet. They run in `directory`, which is not in `/app` at that moment, so use relative paths. Files that they write next to the code are kept, files in `/tmp` are not.
+- If a package cannot be installed or needs a system library, and the app only uses it for a side feature such as PDF export or thumbnails, do not give up. Leave it out of `packages` and let `build` write a small stand-in module of the same name next to the app's code, with the names that the app imports. Every stand-in function raises `RuntimeError("not available here")`. Never do this for sign-in, permissions, input cleaning or the database, and never change the app's own files. Say in `notes` which feature does not work.
 
 ## `accounts`: how to start it and create the data
 
@@ -22,10 +25,11 @@ Read the project with the file tools, then call `try_setup`. It installs the app
 - `directory`: the folder to start in, `/app` if left out. `env`: settings such as `{"DATABASE_URL": "sqlite:////tmp/app.db"}`. Turn on settings that a normal installation would have, and never switch off a security check.
 - `ready`: a path that answers once the app is up, such as `"/"`.
 - `steps`: ordinary HTTP requests, sent in order. Sign up and sign in the hunter (user A), then the other user (user B). Then create one private record as user A. Do not make either of them an admin. If the first account is always the admin, create a separate admin first.
-- If the app has no sign-up page, create the accounts in the `start` command with the app's own commands or models. The variables `PASSWORD_A`, `PASSWORD_B` and `PASSWORD_ADMIN` are set there. Give A and B the ordinary role that the app's users have, and sign them in with requests as usual.
-- Passwords: write `{password_a}` for user A, `{password_b}` for user B and `{password_admin}` for an admin. B's and the admin's are random on every start, so that A cannot sign in as them. If the app comes with a built-in account, sign in with its built-in password in a request marked `"built_in": true`, and change that password to `{password_admin}`, as a careful owner would.
+- If the app has no sign-up page, create the accounts in the `start` command with the app's own commands or models. The variables `PASSWORD_A`, `PASSWORD_B`, `PASSWORD_C` and `PASSWORD_ADMIN` are set there. Give A and B the ordinary role that the app's users have, and sign them in with requests as usual.
+- If the app has roles between an ordinary user and the admin, such as a manager or an editor, also prepare user C with the most powerful role that is not an admin. Give the role the way the app's owner would: with the admin's requests, or in `start` with the app's own models. Sign C in and save the login under a name ending in `_C`, such as `TOKEN_C`. It belongs in `other`, never in `hunter`. Say in `notes` what C may do that A may not. Leave C out if the app has no such role.
+- Passwords: write `{password_a}` for user A, `{password_b}` for user B, `{password_c}` for user C and `{password_admin}` for an admin. All but A's are random on every start, so that A cannot sign in as them. If the app comes with a built-in account, sign in with its built-in password in a request marked `"built_in": true`, and change that password to `{password_admin}`, as a careful owner would.
 - `hunter`: a list of names from `save`, such as `["TOKEN_A"]`, never descriptions. These are the ones user A may use: A's logins, and the IDs of B's records if they cannot be guessed.
-- `other`: also names from `save`, such as `["TOKEN_B"]`: B's logins, and the admin's if there is one.
+- `other`: also names from `save`, such as `["TOKEN_B"]`: B's logins, and C's and the admin's if there are any.
 - `plant`: requests that save the text `{secret}` in a private record of user B, signed in as B.
 - `checks`: the same request twice. Once signed in as B with `"secret": true`, because B sees the text. Once signed in as A with `"secret": false`, because A must not. Only the login may differ. Add `"status"` if the refusal is not a success code. Pick a record that the app itself keeps private.
 

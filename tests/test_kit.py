@@ -110,6 +110,15 @@ class KitTests(unittest.TestCase):
         done = self.check()
         self.assertEqual((done.returncode, json.loads(done.stdout)["ok"]), (0, True), done.stderr)
 
+    def test_a_third_user_with_a_higher_role_stays_away_from_the_hunter(self):
+        self.config["steps"] += login("C")
+        self.config["other"].append("TOKEN_C")
+        done = self.check()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.config["other"].remove("TOKEN_C")
+        self.config["hunter"].append("TOKEN_C")
+        self.assertIn("TOKEN_C belongs to user C", self.check().stderr)
+
     def test_an_app_without_sign_up_gets_the_passwords_when_it_starts(self):
         self.config["steps"] = [step for step in self.config["steps"] if step["path"] != "/join"]
         self.assertIn("answered 401", self.check().stderr)

@@ -10,6 +10,8 @@ For each claim, look for the step that fails:
 
 Never decide from memory what a framework or library does. Its code is not in the project. Test it if you can. If you cannot, the answer is `unsure`.
 
+One exception was tested in Chrome and Edge, and your copy cannot show it because it has no browser: a click on a `javascript:` link with `target="_blank"` does nothing, unless the link also has `rel="opener"`. Without `target`, or with a named window, the script runs.
+
 {testing}
 
 When you have checked a claim, call `judge` once for it:

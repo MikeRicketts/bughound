@@ -4,6 +4,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+import urllib.error
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -106,7 +107,7 @@ class CombineTests(unittest.TestCase):
                 return {"content": base64.b64encode(b"One bug per report.").decode()}
             raise urllib.error.HTTPError(path, 404, "missing", {}, None)
         project = combine.fetch_project(TARGET["repo"], "a" * 40, get)
-        self.assertEqual(project, {"policy": {"path": "SECURITY.md", "text": "One bug per report."}, "private_reports": None, "newer": {"commits": 2, "files": ["app.py", "new.py"]}})
+        self.assertEqual(project, {"policy": {"path": "SECURITY.md", "text": "One bug per report."}, "policy_checked": True, "private_reports": None, "newer": {"commits": 2, "files": ["app.py", "new.py"]}})
         self.assertIsNone(combine.fetch_project(TARGET["repo"], "main; x", get)["newer"])
         run = self.run_folder("one", finding("Leak", [10]))
         where = finding("Leak", [10])["trace"][0]["file"]
@@ -117,6 +118,14 @@ class CombineTests(unittest.TestCase):
             self.assertIn(words, text)
         combine.write([run], self.root / "old", {"items": [], "complete": True})
         self.assertNotIn("May be fixed", (self.root / "old/all.md").read_text())
+
+    def test_no_answer_is_not_the_same_as_no_rules(self):
+        for code, checked in ((404, True), (403, False), (429, False)):
+            def get(path):
+                raise urllib.error.HTTPError(path, code, "no", None, None)
+            with self.subTest(code):
+                project = combine.fetch_project(TARGET["repo"], "a" * 40, get)
+                self.assertEqual((project["policy"], project["policy_checked"]), (None, checked))
 
     def test_the_command_writes_one_safe_list(self):
         one = self.run_folder("one", finding("Notes <script> leak", [10]))

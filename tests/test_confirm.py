@@ -20,7 +20,8 @@ def key(who):
 READ = {"kind": "read", "attacker": "a", "needs": {}, "steps": [
     {"as": "b", "method": "POST", "path": "/notes", "headers": key("B"), "json": {"text": "{mark}"}},
     {"as": "a", "path": "/notes/${NOTE_B}", "headers": key("A"), "control": True, "expect": "refused"},
-    {"as": "a", "path": "/search?id=${NOTE_B}", "headers": key("A"), "decides": True, "expect": "shows"}]}
+    {"as": "a", "path": "/search?id=${NOTE_B}", "headers": key("A"), "decides": True, "expect": "shows"},
+    {"as": "b", "path": "/notes/${NOTE_B}", "headers": key("B"), "expect": "shows"}]}
 WRITE = {"kind": "write", "attacker": "visitor", "needs": {}, "steps": [
     {"as": "b", "path": "/list", "headers": key("B"), "expect": "hides"},
     {"as": "visitor", "path": "/list", "control": True, "expect": "refused"},
@@ -53,7 +54,7 @@ def ok(status=200, **more):
 
 
 GOOD = {
-    "read": [ok(carries=["TOKEN_B"]), ok(403, carries=["TOKEN_A"]), ok(mark=True, carries=["TOKEN_A"])],
+    "read": [ok(carries=["TOKEN_B"]), ok(403, carries=["TOKEN_A"]), ok(mark=True, carries=["TOKEN_A"]), ok(mark=True, carries=["TOKEN_B"])],
     "write": [ok(), ok(302), ok(302), ok(mark=True)],
     "ended": [ok(), ok(), ok(mark=True), ok(), ok(carries=["TOKEN_B"]), ok(mark=True, carries=["OLD_LOGIN"])],
     "redirect": [ok(302, headers=[["Location", "/home"]]), ok(302, headers=[["Location", "https:///evil.example"]])],
@@ -111,6 +112,22 @@ class ConfirmTests(unittest.TestCase):
         self.bad("a password that somebody else uses", shared, 2, json={"password": "Same-1"})
         self.bad("An admin is no attacker", READ, attacker="admin")
 
+    def test_a_higher_role_is_somebody_else(self):
+        accounts = copy.deepcopy(ACCOUNTS)
+        accounts["other"].append("TOKEN_C")
+        accounts["steps"].append({"path": "/login", "save": {"TOKEN_C": "json:t"}})
+        self.assertEqual([confirm.owner(name, accounts) for name in ("TOKEN_A", "TOKEN_B", "TOKEN_C", "ADMIN_KEY")], ["a", "b", "c", "admin"])
+        borrowed, own = copy.deepcopy(READ), copy.deepcopy(READ)
+        borrowed["steps"][2]["headers"] = key("C")
+        answers = [ok(), ok(403), ok(mark=True, carries=["TOKEN_C"]), ok(mark=True)]
+        self.assertIn("TOKEN_C, which belongs to c", confirm.judge(borrowed, 2, answers, accounts)[0])
+        own["attacker"] = "c"
+        for step in own["steps"][1:3]:
+            step.update({"as": "c", "headers": key("C")})
+        self.assertEqual(confirm.check(own, accounts), 2)
+        self.assertIsNone(confirm.judge(own, 2, answers, accounts)[0])
+        self.bad("somebody else's password", READ, 2, json={"password": "{password_c}"})
+
     def test_a_proof_without_a_fair_comparison_is_refused(self):
         self.bad("must show the attacker being refused", READ, 1, drop=["control"])
         self.bad("must not send the mark", READ, 2, path="/search?q={mark}")
@@ -136,6 +153,43 @@ class ConfirmTests(unittest.TestCase):
         self.bad("plain address", REDIRECT, 0, path="/login?next=/x")
         self.bad("must send <img", MARKUP, 0, json={"text": "<b>{mark}</b>"})
 
+    def test_the_comparison_is_about_the_same_data(self):
+        """A guestbook is public. Being refused somewhere else says nothing about it."""
+        self.bad("the very same request", READ, 1, path="/admin")
+        self.bad("the very same request", READ, 3, path="/notes/${FILE_B}")
+        self.bad("the very same request", READ, 3, drop=["expect"])
+        self.bad("about the same thing", WRITE, 1, path="/admin")
+        for path in ("/import", "/import?x=1"):
+            confirm.check({**WRITE, "steps": [WRITE["steps"][0], {**WRITE["steps"][1], "path": path}, *WRITE["steps"][2:]]}, ACCOUNTS)
+        self.bad("come before the attack", {**WRITE, "steps": [{**step, "path": "/notes/${NOTE_B}"} if step["as"] == "b" else step for step in WRITE["steps"]]}, 0, path="/notes/${FILE_B}")
+        other = {**ENDED, "steps": [{**step, "path": "/notes/${NOTE_B}"} if step.get("control") or step.get("decides") else step for step in ENDED["steps"]]}
+        confirm.check(other, ACCOUNTS)
+        self.bad("ask for the same thing", other, 4, path="/notes/${FILE_B}")
+
+    def test_nobody_else_does_the_work_of_the_attacker(self):
+        planted = {**WRITE, "steps": [*WRITE["steps"][:3], {"as": "b", "method": "POST", "path": "/list", "headers": key("B"), "json": {"text": "{mark}"}}, WRITE["steps"][3]]}
+        self.bad("only the attacker may send the mark", planted)
+        self.bad("only the attacker may send the attack", RUNS, 1, **{"as": "b", "headers": key("B")})
+        self.bad("is a login of the attacker", MARKUP, 1, headers=key("A"))
+        self.bad("the attacker's password", MARKUP, 1, json={"password": "{password_a}"})
+
+    def test_a_login_may_be_in_the_body(self):
+        body = [{**step, "json": {**step.get("json", {}), "auth": step["headers"]["X-Key"]}, "headers": {}} for step in READ["steps"]]
+        confirm.check({**READ, "steps": body}, ACCOUNTS)
+        self.bad("not a made-up one", {**READ, "steps": body}, 1, json={"auth": "invalid"})
+        confirm.check({**REDIRECT, "steps": [{"as": "a", "method": "POST", "path": "/go", "json": {"next": place}, **more} for place, more in (("https://evil.example", {"control": True}), ("//evil.example", {"decides": True}))]}, ACCOUNTS)
+
+    def test_a_refusal_is_a_fair_answer_too(self):
+        self.assertTrue(self.go(REDIRECT, self.changed("redirect", 0, status=400, headers=[]))["proven"])
+        extra = {"as": "a", "method": "POST", "path": "/unpack", "headers": key("A"), "json": {"name": "x"}, "control": True, "expect": "refused"}
+        for position in (1, 2):  # The second one comes after the attack, when the file is there.
+            steps, answers = [*WRITES["steps"], {**extra, "path": "/last"}], [*GOOD["file_write"], ok(made_mark=True, status=403)]
+            if position == 1:
+                steps.insert(1, extra)
+                answers.insert(1, ok(403))
+            with self.subTest(position):
+                self.assertTrue(self.go({**WRITES, "steps": steps}, answers)["proven"])
+
     def test_server_proofs_need_a_real_attack_and_a_harmless_twin(self):
         self.bad("must ask for", FILE, 1, path="/file?name=/etc/passwd")
         self.bad("with harmless input", FILE, 0, drop=["control"])
@@ -146,6 +200,7 @@ class ConfirmTests(unittest.TestCase):
             confirm.check({**RUNS, "steps": [RUNS["steps"][0], {**RUNS["steps"][1], "json": {"text": text}}, RUNS["steps"][2]]}, ACCOUNTS)
         confirm.check({**RUNS, "steps": [RUNS["steps"][0], {**RUNS["steps"][1], "json": None, "path": "/page?q=%7B%7B{number}%2A{number2}%7D%7D"}, RUNS["steps"][2]]}, ACCOUNTS)
         self.bad("for the server to work out", RUNS, 1, json={"price": "{number}", "count": "{number2}"})  # A shop does this too.
+        self.bad("may only stand in the sum", RUNS, 1, json={"price": "{number}", "count": "{number2}", "note": "{number}*{number2}"})
         self.assertIn("harmless request must work", self.go(FILE, self.changed("file_read", 0, status=404))["reason"])
         self.assertIn("the file is not in the answer", self.go(FILE, self.changed("file_read", 1, kept=False, mark=True))["reason"])
         self.assertIn("neither in the answer", self.go(RUNS, self.changed("server_runs", 2, made_result=False, mark=True))["reason"])
@@ -162,7 +217,7 @@ class ConfirmTests(unittest.TestCase):
         for kind, position, change, words in (
                 ("read", 1, {"status": 200}, "expected a refusal"), ("read", 1, {"mark": True}, "it should not be"), ("read", 2, {"status": 500}, "a crash proves nothing"),
                 ("read", 0, {"error": "timeout"}, "timeout"), ("read", 0, {"not_saved": "X"}, "X was not in"), ("write", 0, {"mark": True}, "it should not be"),
-                ("markup", 1, {"tag": False}, "no live tag"), ("redirect", 0, {"headers": [["Location", "https://evil.example"]]}, "control should be"),
+                ("markup", 1, {"tag": False}, "no live tag"), ("redirect", 0, {"headers": [["Location", "https://evil.example"]]}, "control should be"), ("redirect", 0, {"status": 200}, "control should be"),
                 ("redirect", 1, {"headers": [["Location", "/evil.example"]]}, "would stay")):
             with self.subTest(kind=kind, change=change):
                 proof = {"read": READ, "write": WRITE, "markup": MARKUP, "redirect": REDIRECT}[kind]
@@ -173,7 +228,7 @@ class ConfirmTests(unittest.TestCase):
     def test_a_visitor_tries_the_same_request(self):
         self.assertIn("a visitor without an account does not see it", self.go(READ, GOOD["read"])["notes"])
         self.assertNotIn("headers", self.asked[1][0][-1])
-        self.assertEqual(len(self.asked[0][0]), 3)
+        self.assertEqual(len(self.asked[0][0]), 4)
         self.assertIn("a visitor without an account sees it too", self.go(READ, GOOD["read"], visitor=ok(mark=True))["notes"])
 
     def test_addresses_are_read_as_a_browser_does(self):

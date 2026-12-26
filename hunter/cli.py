@@ -81,7 +81,7 @@ def main(arguments=None):
         elif options.command == "combine":
             known = json.loads(Path(options.known).read_text(encoding="utf-8")) if options.known else None
             found = combine.write(options.runs, options.folder, known)["findings"]
-            print(f"Wrote {len(found)} different findings to {options.folder}/all.md; {sum(bool(f.get('known')) for f in found)} may be known already")
+            print(f"Wrote {len(found)} different findings to {options.folder}/all.md; {sum(bool(f.get('known')) for f in found)} share names with public reports, and the second opinion says which ones really match")
         elif options.command == "known":
             details = json.loads((Path(options.snapshot) / "snapshot.json").read_text(encoding="utf-8"))
             known = {**combine.fetch_known(details["repo"]), **combine.fetch_project(details["repo"], details.get("commit"))}
@@ -95,7 +95,9 @@ def main(arguments=None):
                 rules.write_text(policy["text"], encoding="utf-8")
                 print(f"Reporting rules: saved {policy['path']} as {rules}")
             else:
-                print("Reporting rules: none found")
+                print("Reporting rules: " + ("none found" if known["policy_checked"] else "not known, look before you report"))
+            if not known["policy_checked"] or newer is None or known["private_reports"] is None:
+                print("GitHub did not answer everything, probably because of its hourly limit. Run this again in an hour to fill it in")
         elif options.command == "score":
             print(score.render(score.load_results(options.results)), end="")
         elif options.command == "cost":

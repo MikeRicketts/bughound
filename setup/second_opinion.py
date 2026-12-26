@@ -103,8 +103,8 @@ def about(app):
 
 
 def waiting(findings, everything=False):
-    """Positions of the findings that still need an opinion."""
-    return [n for n, f in enumerate(findings) if not f.get("challenge") and (everything or f.get("severity") in ("critical", "high", "medium"))]
+    """Positions of the findings that still need an opinion. Other people's data counts even when the finder rated it low."""
+    return [n for n, f in enumerate(findings) if not f.get("challenge") and (everything or f.get("severity") in ("critical", "high", "medium") or f.get("severity") == "low" and f.get("type") == "idor")]
 
 
 def fold(data, folder):

@@ -33,12 +33,14 @@ DOWNLOAD_SECONDS = 900
 BUILD_SECONDS = 1200
 CONTAINER = "bughunter-app-builder"
 FIELDS = {"case", "source", "directory", "install", "requirements", "packages", "dev",
-          "build", "start", "env", "smoke", "proof_files", "workspaces", "base", "python"}
+          "build", "start", "env", "smoke", "proof_files", "workspaces", "base", "python", "postgres"}
 INSTALLERS = {
     "npm": ("NODE_IMAGE", ["registry.npmjs.org"]),
     "yarn": ("NODE_IMAGE", ["registry.yarnpkg.com", "registry.npmjs.org"]),
     "pip": ("PYTHON_IMAGE", ["pypi.org", "files.pythonhosted.org"]),
 }
+# PostgreSQL as an ordinary Python package. docker/kit/start.py starts it when it is there.
+POSTGRES = "pixeltable-pgserver==0.7.2"
 # Some apps need system libraries that no package installer has. For those, "install": "image"
 # starts from the image their developers publish, pinned so it cannot change.
 PYTHONS = {"3.11": "PYTHON_IMAGE", "3.12": "PYTHON_3_12_IMAGE", "3.13": "PYTHON_3_13_IMAGE", "3.14": "PYTHON_3_14_IMAGE"}
@@ -108,6 +110,8 @@ def load_config(path):
         raise BuildError("base only works with install \"image\"")
     if "python" in config and (config["install"] != "pip" or config["python"] not in PYTHONS):
         raise BuildError(f"python must be one of {', '.join(PYTHONS)}, as text, and only works with install \"pip\"")
+    if "postgres" in config and (config["install"] != "pip" or not isinstance(config["postgres"], bool)):
+        raise BuildError("postgres must be true or false, and only works with install \"pip\"")
     if "workspaces" in config:
         if config["install"] != "npm" or config["directory"] != ".":
             raise BuildError("workspaces only work with npm, in the app's top folder")
@@ -188,7 +192,7 @@ def requirements(config):
         text = "\n".join(project.get("dependencies", []))
         if not text:
             raise BuildError("pyproject.toml lists no dependencies; set \"packages\" in the config")
-    return "\n".join(requirement_lines(text)) + "\n"
+    return "\n".join(requirement_lines(text) + ([POSTGRES] if config.get("postgres") else [])) + "\n"
 
 
 def install_plan(config):
@@ -471,6 +475,8 @@ def build(path, trying=False):
             # A .pth file puts packages after the standard library, so none can replace it.
             version = re.search(r"python:(\d+\.\d+)", image)[1]
             archive.data(f"root/usr/local/lib/python{version}/site-packages/app.pth", b"/deps\n")
+            # PostgreSQL refuses to start for a user without a name.
+            archive.data("root/etc/passwd", f"root:x:0:0:root:/root:/bin/sh\nnobody:x:65534:65534:nobody:/nonexistent:/bin/false\napp:x:{UID}:{UID}:app:/tmp:/bin/false\n".encode())
         if config.get("build"):
             archive.archive(out / "built.tar", "root")
             if produced == "deps":

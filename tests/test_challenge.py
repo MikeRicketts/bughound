@@ -147,6 +147,7 @@ class ChallengeTests(unittest.TestCase):
         findings = [finding(1, severity="high", challenge={"verdict": "holds"}), finding(2, severity="medium"), finding(3, severity="low")]
         self.assertEqual(second_opinion.waiting(findings), [1])
         self.assertEqual(second_opinion.waiting(findings, everything=True), [1, 2])
+        self.assertEqual(second_opinion.waiting([finding(1, severity="low", type="idor"), finding(2, severity="low", type="other")]), [0])
 
     def test_only_marked_lines_count_as_answers(self):
         def tail(command, seconds, data, stop, size):

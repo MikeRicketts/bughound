@@ -1,0 +1,269 @@
+#!/usr/bin/env python3
+"""Take a GitHub project through every stage: copy, set up, read, check, prove, and list.
+
+    python3 setup/scan.py https://github.com/OWNER/REPO [--limit DOLLARS] [--notes FILE] [--no-setup]
+
+It loads the real keys itself and always puts the fake ones back. It never spends more than the limit
+on one project ($15 if you do not say). Run the same command again to go on after a stop or with a
+higher limit: finished steps are kept. Nothing is sent to the project. The app only runs in containers.
+Results: runs/overview/overview.xlsx, with a page for every hunt.
+"""
+from __future__ import annotations
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import subprocess
+import sys
+import threading
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / "hunter"), str(ROOT / "setup")]
+import combine
+import llm
+import overview
+import report
+
+CLI, AGENT = str(ROOT / "hunter/cli.py"), "bughunter-agent"
+AT_ONCE = 6
+REFUSED = re.compile(r"HTTP 40[123]")  # An empty or refused account fails every request.
+NOTES = """There is no running copy of this app yet. Read its README first, to learn what it is for and what it shares on purpose. The people who matter are two ordinary users who do not trust each other, and a visitor without an account. If the app has roles, somebody whose role should not allow a task matters too. What a user did not share is private to that user. What the documentation describes as shared or public is not a bug, and neither is what the owner of the server can do to their own server."""
+CREDIT = """import json, os, urllib.request
+request = urllib.request.Request("https://openrouter.ai/api/v1/credits", headers={"Authorization": "Bearer " + os.environ["OPENROUTER_API_KEY"]})
+found = json.load(urllib.request.urlopen(request, timeout=20))["data"]
+print(f"{found['total_credits'] - found['total_usage']:.2f}")"""
+
+
+class ScanError(Exception):
+    pass
+
+
+def run(*command, log=None, **options):
+    """Run a command and return (exit code, output). With log, the output also goes to that file."""
+    done = subprocess.run([str(part) for part in command], cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", **options)
+    if log:
+        with log.open("a", encoding="utf-8") as file:
+            file.write(done.stdout)
+    return done.returncode, done.stdout
+
+
+def must(what, *command, **options):
+    code, text = run(*command, **options)
+    if code:
+        raise ScanError(f"{what} failed:\n{text[-1500:]}")
+    return text
+
+
+def short(url):
+    """A name for the folders. It only has letters that every part of the tool accepts."""
+    return re.sub(r"[^a-z0-9]+", "-", combine.repo_name(url).split("/")[1].lower()).strip("-")[:16].strip("-") or "app"
+
+
+def fetch(url, folder):
+    """Copy the newest code. Nothing from it is run."""
+    repo, copy = folder / "repo", folder / "snapshot"
+    if not (copy / "snapshot.json").is_file():
+        if not (repo / ".git").exists():
+            must("The download", "git", "clone", "-q", "--depth", "1", "--no-recurse-submodules", url, repo, timeout=600,
+                 env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_LFS_SKIP_SMUDGE": "1"})
+        print(must("The copy", sys.executable, CLI, "snapshot", repo, copy).splitlines()[0], flush=True)
+    return copy
+
+
+def areas(copy, folder, notes):
+    place, config = folder / "areas", folder / "read.json"
+    if not place.is_dir():
+        config.write_text(json.dumps({"cases": {}, "role": "read_cheap", "notes": notes}, indent=1) + "\n", encoding="utf-8")
+        must("Splitting the app", sys.executable, CLI, "areas", copy, config, place)
+    found = sorted(place.glob("area-*.json"))
+    if not found:
+        raise ScanError("No entry points were found, so there is nothing to read. The tool looks for web apps.")
+    return found
+
+
+def spent(name):
+    """What this project has cost so far, over all runs."""
+    places = [*(ROOT / "runs/hunts").glob(f"{name}-read-*/cost.jsonl"), *(ROOT / "runs/hunts" / f"{name}-all").glob("opinions/*/cost.jsonl"), ROOT / "runs/apps" / name / "tries/cost.jsonl"]
+    return sum(map(overview.spent, places))
+
+
+def read_done(folder):
+    """A hunt that stopped at a limit is done. One that the account refused is not."""
+    try:
+        summary = json.loads((folder / "run.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return summary.get("finished") or not REFUSED.search(str(summary.get("error")))
+
+
+def read(copy, name, configs, folder, budget, cap):
+    """Read every area with the cheap model, several at a time, while the budget lasts. Returns the result folders."""
+    refused, skipped, running, lock = [], [], [], threading.Lock()
+
+    def one(config):
+        hunt = f"{name}-read-{config.stem.removeprefix('area-')}"
+        out = ROOT / "runs/hunts" / hunt
+        if read_done(out) or refused:
+            return out
+        with lock:  # Every hunt that still runs counts with the most it can cost.
+            if spent(name) + (len(running) + 1) * cap > budget:
+                skipped.append(out)
+                return out
+            running.append(out)
+        try:
+            _, text = run(ROOT / "setup/hunt.sh", copy, hunt, config, log=folder / f"{config.stem}.log")
+            if found := re.search(REFUSED.pattern + ".{0,80}", text):
+                refused.append(found[0])
+            print(f"  {config.stem}: {'done' if read_done(out) else 'no result, see ' + str((folder / f'{config.stem}.log').relative_to(ROOT))}", flush=True)
+        finally:
+            with lock:
+                running.remove(out)
+        return out
+    with ThreadPoolExecutor(AT_ONCE) as pool:
+        outs = list(pool.map(one, configs))
+    if refused:
+        raise ScanError(f"The model account refused the requests ({refused[0]}). Check the credit and run the same command again.")
+    good = [out for out in outs if (out / "findings.json").is_file()]
+    failed = [out.name for out in outs if not read_done(out) and out not in skipped]
+    if skipped:
+        print(f"  {len(skipped)} of {len(outs)} areas were not read, to stay below the limit. Run it again with a higher --limit to read them too.", flush=True)
+    print(f"  Read {len(outs) - len(failed) - len(skipped)} of {len(outs)} areas. {len(good)} of them had findings." + (f" No result: {', '.join(failed)}." if failed else ""), flush=True)
+    return good
+
+
+def set_up(copy, name, folder):
+    """Returns whether a tested copy of the app is there."""
+    app = ROOT / "runs/apps" / name
+    if not (app / "hunt.json").is_file():
+        _, text = run(sys.executable, ROOT / "setup/auto_setup.py", copy, name, log=folder / "setup.log")
+        lines = [line for line in text.strip().splitlines() if not line.startswith("Next:")]  # That is the way without this program.
+        print("  setup: " + (lines or ["no output"])[-1][:300], flush=True)
+    return (app / "hunt.json").is_file()
+
+
+def merge(combined, good, known):
+    """One list of everything that was read. What was found out about a finding before stays with it."""
+    path = combined / "all.json"
+    before = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
+    seen = combined / "read.json"  # The hunts that are in the list. A finding can drop out when repeats are folded.
+    names = sorted(out.name for out in good)
+    if before and (not seen.is_file() or json.loads(seen.read_text(encoding="utf-8")) == names):
+        return
+    print("  " + must("Combining", sys.executable, CLI, "combine", combined, *good, "--known", known).strip(), flush=True)
+    seen.write_text(json.dumps(names) + "\n", encoding="utf-8")
+    if before:
+        old, data = {(f.get("id"), f["title"]): f for f in before["findings"]}, json.loads(path.read_text(encoding="utf-8"))
+        for finding in data["findings"]:
+            finding.update({key: value for key, value in old.get((finding.get("id"), finding["title"]), {}).items() if key in ("challenge", "proof")})
+        combine.save(data, combined)
+
+
+def ask_again(path):
+    """Forget opinions that were only read, so that they are checked on the running copy."""
+    data = json.loads(path.read_text(encoding="utf-8"))
+    for finding in data["findings"]:
+        opinion = finding.get("challenge") or {}
+        if opinion and not opinion.get("tests") and opinion.get("verdict") != "wrong" and not combine.proven(finding):
+            del finding["challenge"]
+    combine.save(data, path.parent)
+
+
+def results(path):
+    """The few lines that matter, worst first."""
+    findings = json.loads(path.read_text(encoding="utf-8"))["findings"]
+    proven = [f for f in findings if combine.proven(f)]
+    agreed = [f for f in findings if not combine.proven(f) and (f.get("challenge") or {}).get("verdict") == "holds"]
+    lines = [f"{len(findings)} findings: {len(proven)} proven, {len(agreed)} more that the second model agrees with."]
+    for what, chosen in (("PROVEN", proven), ("AGREED", agreed)):
+        lines += [f"  {what} ({(f.get('challenge') or {}).get('severity') or f.get('severity')}): {f['title'][:140]}" for f in chosen[:10]]
+    return lines + ["Proven shows what the app does. Whether the project wants that is for you to decide."]
+
+
+def keys(on):
+    code, text = run(ROOT / "setup/use-real-keys.sh", *([] if on else ["off"]))
+    if code and on:
+        raise ScanError(f"The keys could not be loaded: {text.strip()[-300:]}")
+    if not on:
+        fake = run("docker", "exec", AGENT, "sh", "-c", 'case "$OPENROUTER_API_KEY" in FAKE_*) exit 0 ;; esac; exit 1')[0] == 0
+        print("The fake keys are back." if fake else "WARNING: the real keys may still be loaded. Run ./setup/use-real-keys.sh off", flush=True)
+
+
+def scan(options):
+    name, roles = short(options.url), llm.load_config()["roles"]
+    url = f"https://github.com/{combine.repo_name(options.url)}"
+    if run("pgrep", "-f", "tests/run.sh|full-run.sh")[0] == 0:
+        raise ScanError("The test suite is running. Wait until it is done.")
+    folder = ROOT / "runs/scans" / name
+    folder.mkdir(parents=True, exist_ok=True)
+    print(f"1. Copy {url}", flush=True)
+    copy = fetch(url, folder)
+    known = folder / "known.json"
+    text = must("Looking up public reports", sys.executable, CLI, "known", copy, known)
+    print("\n".join(f"  {line}" for line in text.strip().splitlines()), flush=True)
+    name = f"{name}-{json.loads((copy / 'snapshot.json').read_text(encoding='utf-8'))['commit'][:7]}"
+    configs = areas(copy, folder, options.notes.read_text(encoding="utf-8") if options.notes else NOTES)
+    caps = {role: roles[role]["cap_usd"] for role in ("read_cheap", "setup", "challenge")}
+    before = spent(name)
+    budget = options.limit - caps["challenge"] - (0 if options.no_setup else caps["setup"])  # What is left for reading.
+    print(f"  {len(configs)} areas. It stops before this project has cost more than ${options.limit:.2f}" + (f", of which ${before:.2f} is spent already." if before else "."), flush=True)
+    if budget < caps["read_cheap"]:
+        raise ScanError(f"${options.limit:.2f} is too low, so nothing was spent. It needs at least ${options.limit - budget + caps['read_cheap']:.2f}.")
+    if run("docker", "exec", AGENT, "true")[0]:
+        raise ScanError("The containers are not running. Run ./setup/start.sh first.")
+    combined = ROOT / "runs/hunts" / f"{name}-all"
+    try:
+        keys(True)
+        code, credit = run("docker", "exec", AGENT, "python3", "-c", CREDIT)
+        print(f"  OpenRouter credit: {'$' + credit.strip() if not code else 'could not be read'}", flush=True)
+        print("2. Set the app up, and read all of it at the same time", flush=True)
+        with ThreadPoolExecutor(1) as pool:
+            waiting = None if options.no_setup else pool.submit(set_up, copy, name, folder)
+            good = read(copy, name, configs, folder, budget, caps["read_cheap"])
+            ready = waiting.result() if waiting else (ROOT / "runs/apps" / name / "hunt.json").is_file()
+        if not good:
+            raise ScanError("Reading gave no results. See the logs in " + str(folder.relative_to(ROOT)))
+        merge(combined, good, known)
+        only_read = folder / "only-read"
+        if not ready:
+            only_read.touch()
+        elif only_read.exists():
+            ask_again(combined / "all.json")
+            only_read.unlink()
+        print("3. A second model checks the findings" + (" and proves what it can" if ready else ". It can only read, because the app was not set up"), flush=True)
+        code, text = run(sys.executable, ROOT / "setup/second_opinion.py", copy, combined, *(["--app", name] if ready else []), log=folder / "opinion.log")
+        print("  " + (text.strip().splitlines() or ["no output"])[-1][:300], flush=True)
+        if code:
+            print(f"  The check did not finish. The list is still there; run the same command to go on. See {(folder / 'opinion.log').relative_to(ROOT)}", flush=True)
+    finally:
+        keys(False)
+    print("4. Results", flush=True)
+    print("\n".join(results(combined / "all.json")), flush=True)
+    print(f"This project has cost ${spent(name):.2f} so far.", flush=True)
+    code, _ = run(sys.executable, ROOT / "setup/overview.py")
+    print(f"List: {(combined / 'all.md').relative_to(ROOT)}\n" + ("The spreadsheet could not be written." if code else "Spreadsheet: runs/overview/overview.xlsx"), flush=True)
+    return 0
+
+
+def main(arguments=None):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("url", help="https://github.com/OWNER/REPO")
+    parser.add_argument("--limit", type=float, default=15, help="never spend more than this many dollars on the project (default: 15)")
+    parser.add_argument("--notes", type=Path, help="text file that tells the hunters what the app is and who matters")
+    parser.add_argument("--no-setup", action="store_true", help="only read, without a running copy")
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # So that the fake keys come back.
+    try:
+        return scan(parser.parse_args(arguments))
+    except (ScanError, report.ReportError, llm.LLMError, OSError, ValueError, subprocess.TimeoutExpired) as error:
+        print(f"Stopped: {error}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("Stopped. Run the same command again to go on.", file=sys.stderr)
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main())

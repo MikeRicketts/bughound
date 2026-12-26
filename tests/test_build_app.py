@@ -130,6 +130,15 @@ class BuildAppTest(unittest.TestCase):
         self.assertIn("--only-binary=:all:", command)
         self.assertEqual(produced, "deps")
 
+    def test_postgres_is_one_more_pinned_package(self):
+        self.write("requirements.txt", "flask>=3\n")
+        files, _, _ = b.install_plan(self.config(postgres=True))
+        self.assertEqual(files, {"requirements.txt": f"flask>=3\n{b.POSTGRES}\n".encode()})
+        self.assertRegex(b.POSTGRES, r"==[0-9.]+$")
+        for wrong in ({"postgres": "yes"}, {"postgres": True, "install": "npm"}):
+            with self.assertRaisesRegex(b.BuildError, "postgres must be"):
+                self.config(**wrong)
+
     def test_requirements_must_stay_in_the_snapshot(self):
         (self.dir / "outside.txt").write_text("flask")
         with self.assertRaises(b.BuildError):
