@@ -11,7 +11,7 @@ from __future__ import annotations
 import copy
 import json
 import re
-from urllib.parse import unquote_plus, urlsplit
+from urllib.parse import parse_qsl, unquote_plus, urlsplit
 
 KINDS = {
     "read": "the attacker sees something private",
@@ -31,6 +31,7 @@ EXPECT = ("shows", "hides", "refused")
 PEOPLE = re.compile(r"visitor|admin|[a-h]")
 USED = re.compile(r"\$\{([^}]*)\}")
 LOGIN = re.compile(r"TOKEN|COOKIE|SESSION|CSRF|JAR|PASS|KEY|SECRET|LOGIN|AUTH|REMEMBER")
+SIGNS_IN = re.compile(r"(?i)cookie|session|passw|api_?key|jwt|bearer|(access|refresh|id|auth)_?token")  # Where a saved value comes from.
 OUTSIDE = "evil.example"
 MARKS = ("{mark}", "{number}")
 
@@ -51,9 +52,24 @@ def marked(step):
 
 def asked(step):
     """What a request asks for, whoever sends it. A login or a form token is only compared by its place, but every other saved name counts: another record is another question."""
-    text = json.dumps([step.get("method", "GET"), step["path"], step.get("json"), step.get("form")], sort_keys=True)
+    def login(found):
+        return "*" if LOGIN.search(found[1]) else found[0]
+    # In an address a login stands behind "=". /notes/${KEY_ONE} is a record, whatever its name.
+    path = re.sub(r"(?<==)\$\{([^}]*)\}", login, step["path"])
+    text = json.dumps([step.get("json"), step.get("form")], sort_keys=True)
     text = re.sub(r'(?i)("[^"]*(?:csrf|token)[^"]*": )"[^"]*"', r'\1"*"', text)
-    return USED.sub(lambda found: "*" if LOGIN.search(found[1]) else found[0], text)
+    return json.dumps([step.get("method", "GET"), path]) + USED.sub(login, text)
+
+
+def within(control, step):
+    """Whether the control asks at the address of this request. ?board=staff is another board than ?board=public."""
+    (path, _, query), (other, _, more) = control["path"].partition("?"), step["path"].partition("?")
+    return path == other and {pair for pair in parse_qsl(query, keep_blank_values=True) if not LOGIN.search(pair[1])} <= set(parse_qsl(more, keep_blank_values=True))
+
+
+def saves(step):
+    """Whether this request puts the mark somewhere. Searching for it with GET does not."""
+    return marked(step) and (step.get("method", "GET").upper() != "GET" or any(mark in json.dumps([step.get("json"), step.get("form"), step.get("files")]) for mark in MARKS))
 
 
 def records(step):
@@ -102,6 +118,76 @@ def passwords(step):
     return found
 
 
+def carried(step):
+    """The saved logins in the headers."""
+    headers = step.get("headers")
+    return {name for name in USED.findall(json.dumps(headers if isinstance(headers, dict) else {})) if "CSRF" not in name}
+
+
+def leaves(value):
+    """Every text in a request's fields."""
+    if isinstance(value, dict):
+        return [text for part in value.values() for text in leaves(part)]
+    return [text for part in value for text in leaves(part)] if isinstance(value, list) else [value] if isinstance(value, str) else []
+
+
+def swapped(value, texts):
+    if isinstance(value, dict):
+        return {key: swapped(part, texts) for key, part in value.items()}
+    return [swapped(part, texts) for part in value] if isinstance(value, list) else texts.get(value, value) if isinstance(value, str) else value
+
+
+def tidy(proof, accounts):
+    """Repair two slips that say nothing about the bug, before the rules look. Returns the proof and what changed.
+
+    Only a proof that would be refused is touched. It gives a request the prepared login of the person who sends it, or turns the mark in a sign-up into a fixed text.
+    It never touches `as`, `expect` or `control`, and check() judges the result like any other proof."""
+    try:
+        check({**proof, "needs": proof.get("needs") or {}}, accounts)
+        return proof, []  # Nothing to repair: a request without a login may be meant that way.
+    except (ProofError, KeyError, TypeError, ValueError, AttributeError):
+        pass
+    steps = proof.get("steps")
+    if not isinstance(steps, list) or not all(isinstance(step, dict) and isinstance(step.get("path"), str) and isinstance(step.get("as"), str) and isinstance(step.get("save") or {}, dict) for step in steps):
+        return proof, []  # check() says what is wrong.
+    proof, changed = copy.deepcopy(proof), []
+    steps, attacker = proof["steps"], proof.get("attacker")
+    signed = {name for step in steps for name, place in (step.get("save") or {}).items() if "CSRF" not in name and (LOGIN.search(name) or SIGNS_IN.search(str(place)))}
+    ways = {}
+    for step in accounts.get("checks", []):
+        people = {owner(name, accounts) for name in carried(step)}
+        if step.get("headers") and len(people) == 1:
+            ways.setdefault(people.pop(), step["headers"])
+    for number, step in enumerate(steps, 1):
+        headers = step.get("headers") or {}
+        elsewhere = signed & set(USED.findall(json.dumps([step["path"], step.get("json"), step.get("form")])))  # Such as a new token in the body.
+        # Somebody who signs in, or fetches a login or form token, may have none on purpose.
+        if step["as"] in ways and not elsewhere and isinstance(headers, dict) and not carried(step) and not passwords(step) and not any(LOGIN.search(name) for name in step.get("save") or {}) \
+                and not {key.lower() for key in headers} & {key.lower() for key in ways[step["as"]]}:
+            step["headers"] = {**headers, **ways[step["as"]]}
+            changed.append(f"request {number} had no login, so it got the prepared one of {step['as']}")
+    # In these kinds one side may not send the mark. In a sign-up it is only there to make an address new.
+    quiet = {"read": lambda who: who == attacker, "ended": lambda who: who == attacker, "write": lambda who: who != attacker, "markup": lambda who: who != attacker}.get(proof.get("kind"))
+    if quiet:
+        signing = [step for step in steps if passwords(step)]
+        if proof["kind"] in ("read", "ended") and any(step["as"] != attacker and saves(step) and not passwords(step) for step in steps):
+            quiet = lambda who: True  # The private data has the mark, so nobody's public name needs it.
+        found = {text for step in signing if quiet(step["as"]) for text in leaves([step.get("json"), step.get("form")]) if any(mark in text for mark in MARKS)}
+        texts = {text: text.replace("{mark}", "fixed-text").replace("{number}", "481632") for text in found}
+        for step in steps:
+            # The mark alone may also be the private data itself, so outside a sign-up it stays.
+            here = texts if any(step is other for other in signing) and quiet(step["as"]) else {text: new for text, new in texts.items() if text not in MARKS}
+            for key in ("json", "form"):
+                if key in step:
+                    step[key] = swapped(step[key], here)
+            for text, new in texts.items():
+                if text not in MARKS:
+                    step["path"] = step["path"].replace(text, new)
+        if texts:
+            changed.append(f"the mark in a sign-up became a fixed text: {', '.join(sorted(texts.values()))[:200]}")
+    return proof, changed
+
+
 def check(proof, accounts):
     """Everything that can be refused before a copy is started. Returns the position of the deciding request."""
     def need(good, words):
@@ -114,24 +200,37 @@ def check(proof, accounts):
     need(isinstance(needs, dict) and all(isinstance(value, str) and value.strip() for value in needs.values()), "needs must map a saved NAME to how the attacker gets it")
     known = {name for part in ("steps", "plant") for step in accounts.get(part, []) for name in step.get("save", {})}
     prepared = {name: owner(name, accounts) for name in known}
+    wrong = []
     for number, step in enumerate(steps, 1):
         where = f"request {number}: "
-        need(not set(step) - FIELDS, f"{where}unknown field {', '.join(sorted(set(step) - FIELDS))}")
-        need(isinstance(step.get("as"), str) and PEOPLE.fullmatch(step["as"]), f'{where}"as" must say who sends it: visitor, a, b, admin or a letter up to h')
-        need(isinstance(step.get("path"), str) and step["path"].startswith("/"), f"{where}path must start with /")
-        need(step.get("expect") in (None, *EXPECT), f"{where}expect must be one of {', '.join(EXPECT)}")
-        need(type(step.get("wait", 0)) in (int, float) and 0 <= step.get("wait", 0) <= 5, f"{where}wait is a number of seconds up to 5")
-        need(isinstance(step.get("save", {}), dict), f"{where}save must map a NAME to where its value is")
-        for name in USED.findall(json.dumps({key: value for key, value in step.items() if key != "note"})):
-            need(name in known, f"{where}nothing saved {name} before")
-        for name in step.get("save", {}):
-            need(re.fullmatch(r"[A-Z][A-Z0-9_]{2,30}", name), f"{where}{name} must be a NAME in capitals")
-            known.add(name)
-        if step["as"] == "visitor":
-            need(not passwords(step), f"{where}a visitor has no password. Use a letter for somebody who signs up")
+        try:
+            need(not set(step) - FIELDS, f"{where}unknown field {', '.join(sorted(set(step) - FIELDS))}")
+            need(isinstance(step.get("as"), str) and PEOPLE.fullmatch(step["as"]), f'{where}"as" must say who sends it: visitor, a, b, admin or a letter up to h')
+            need(isinstance(step.get("path"), str) and step["path"].startswith("/"), f"{where}path must start with /")
+            need(step.get("expect") in (None, *EXPECT), f"{where}expect must be one of {', '.join(EXPECT)}")
+            need(type(step.get("wait", 0)) in (int, float) and 0 <= step.get("wait", 0) <= 5, f"{where}wait is a number of seconds up to 5")
+            need(isinstance(step.get("save", {}), dict), f"{where}save must map a NAME to where its value is")
+            for name in USED.findall(json.dumps({key: value for key, value in step.items() if key != "note"})):
+                need(name in known, f"{where}nothing saved {name} before")
+            for name in step.get("save", {}):
+                need(re.fullmatch(r"[A-Z][A-Z0-9_]{2,30}", name), f"{where}{name} must be a NAME in capitals")
+                # Otherwise the same address could mean another record before and after the attack.
+                need(name not in known or "CSRF" in name, f"{where}{name} is saved already. Use a new name, so that it always means the same thing")
+                known.add(name)
+            if step["as"] == "visitor":
+                need(not passwords(step), f"{where}a visitor has no password. Use a letter for somebody who signs up")
+        except ProofError as error:
+            wrong.append(str(error))
+            known |= {name for name in step.get("save") or {} if isinstance(name, str)}  # So that one mistake is not told twice.
+    need(not wrong, ". ".join(wrong[:8]))
     need(set(needs) <= known, "needs lists a name that nothing saves")
-    stolen = sorted(name for name in needs if LOGIN.search(name) or name in accounts.get("other", ()))
-    need(not stolen, f"an attacker cannot need somebody else's login: {', '.join(stolen)}")
+    # What a value does counts, not only its name: a reviewer once called a stolen login "browser data".
+    signs_in = {name for part in (steps, accounts.get("steps", []), accounts.get("plant", [])) for step in part for name, place in step.get("save", {}).items() if SIGNS_IN.search(str(place))}
+    # In a header it is a login if its owner sends it there, or if the attacker sends it where logins go. A record number in X-Record is none.
+    signs_in |= {name for step in steps for name in USED.findall(json.dumps({key: value for key, value in (step.get("headers") or {}).items()
+                 if key.lower() not in ("referer", "origin") and (step["as"] != attacker or re.search("auth|cookie|token|key|session|login", key, re.I))}))}
+    stolen = sorted(name for name in needs if LOGIN.search(name) or name in signs_in or name in accounts.get("other", ()))
+    need(not stolen, f"an attacker cannot need somebody else's login: {', '.join(stolen)}. Another name for it changes nothing" + (". Let the attacker sign in themselves with the old password before the access ends, and keep that login" if kind == "ended" else ""))
     deciding = [n for n, step in enumerate(steps) if step.get("decides")]
     need(len(deciding) == 1, 'exactly one request needs "decides": true')
     at = deciding[0]
@@ -143,6 +242,10 @@ def check(proof, accounts):
     for number, step in enumerate(steps, 1):
         borrowed = sorted(name for name in logins(step) if holders.get(name) == attacker) if step["as"] not in (attacker, "visitor") else []
         need(not borrowed, f"request {number} is sent as {step['as']}, but {', '.join(borrowed)} is a login of the attacker")
+    if kind == "ended":
+        ending = next((n for n, step in enumerate(steps, 1) if step.get("ends")), None)
+        need(ending is None or steps[ending - 1]["as"] != attacker, f"request {ending} ends the access and is sent as {attacker}, who is the attacker. The owner and the attacker are two letters here, even on the same account: "
+             "the owner signs up, the attacker signs in to that account with the old password and keeps that login, then the owner ends it, signs in again and saves the mark")
     if kind == "redirect":
         need(OUTSIDE in json.dumps(last), f"the deciding request must try to lead to {OUTSIDE}")
         need(any(f"https://{OUTSIDE}" in json.dumps([steps[n].get(key) for key in ("path", "headers", "json", "form")]).replace("%3A", ":").replace("%2F", "/").replace("%3a", ":").replace("%2f", "/") for n in controls),
@@ -155,6 +258,7 @@ def check(proof, accounts):
         need(not any(word in json.dumps(step) for word in own for step in steps if step["as"] not in (attacker, "admin")), "somebody else signs in with the attacker's password")
     if kind in ("write", "markup"):
         need(not any(marked(step) for step in steps[:at] if step["as"] != attacker), "only the attacker may send the mark: otherwise somebody else may have saved it")
+        need(not marked(last), "the deciding request must not send the mark itself: the app may only repeat what it was just sent")
     if kind in SERVER:
         need(not any(attacks(kind, step) for step in steps if step["as"] != attacker), "only the attacker may send the attack")
 
@@ -163,7 +267,11 @@ def check(proof, accounts):
         good = {name for name, who in prepared.items() if who == attacker}.union(*map(logins, others))
         return attacker == "visitor" or bool(logins(step) & good)
 
+    ready = sorted(name for name, who in prepared.items() if who == attacker and LOGIN.search(name) and "CSRF" not in name)
+    bare = [str(n + 1) for n in controls if steps[n]["as"] == attacker and not logins(steps[n])]
     made_up = "the control must use a login of the attacker that works, not a made-up one or none: a prepared login, or the same one as in the attack"
+    made_up += f'. Request {" and ".join(bare)} sends no login: "as" only says who it is, so put the login in its headers, as in your tests' if bare else ""
+    made_up += f". Prepared for {attacker}: {', '.join('${' + name + '}' for name in ready)}" if ready else ""
     allowed = {"a": "{password_a}", "b": "{password_b}", "c": "{password_c}"}.get(attacker)
     if kind != "ended":
         need(not [word for word in ("{password_b}", "{password_c}", "{password_admin}") if word != allowed and word in json.dumps(mine)], "the attacker uses somebody else's password")
@@ -180,9 +288,12 @@ def check(proof, accounts):
         need(any(works(steps[n], steps[sent[0]]) for n in fair), made_up)
     if kind in ("read", "ended"):
         need(last["as"] == attacker and last.get("expect") == "shows", 'the deciding request must be the attacker\'s, with "expect": "shows"')
-        need(not any(marked(step) for step in mine), "the attacker must not send the mark: somebody else puts it in their private data")
+        sends = next((n for n, step in enumerate(steps, 1) if step["as"] == attacker and marked(step)), None)
+        need(sends is None, f"the attacker must not send the mark: somebody else puts it in their private data. Request {sends} sends {{mark}} or {{number}}, and both count. Write a fixed text there: every copy starts fresh, so a name or address cannot be taken already")
         planted = [n for n, step in enumerate(steps[:at]) if marked(step) and step["as"] != attacker]
         need(planted, "before the deciding request, somebody else must save {mark} or {number} in their private data")
+        places = [n + 1 for n in planted if saves(steps[n])]
+        need(len(places) < 2, f"requests {', '.join(map(str, places))} all save the mark, and {{mark}} and {{number}} both count. Save it in one place only, the private data: otherwise the attacker may just see it where everybody may")
         need(kind == "ended" or any(n > planted[0] and steps[n]["as"] == attacker and steps[n].get("expect") in ("hides", "refused") for n in controls),
              'after the mark is saved, one request with "control": true must show the attacker being refused where the app does protect this, with "expect": "hides" or "refused"')
     if kind == "read":
@@ -212,7 +323,7 @@ def check(proof, accounts):
         need(any(steps[n]["as"] == attacker and steps[n].get("expect") == "refused" and works(steps[n], *(steps[n] for n in sent)) for n in controls), made_up)
         about = records(last).union(*(records(steps[n]) for n in sent))
         need(any(steps[n]["as"] == attacker and steps[n].get("expect") == "refused" and works(steps[n], *(steps[n] for n in sent))
-                 and (asked(steps[n]) == asked(last) or records(steps[n]) & about or steps[n]["path"].split("?")[0] in {step["path"].split("?")[0] for step in [last, *(steps[m] for m in sent)]}) for n in controls),
+                 and (asked(steps[n]) == asked(last) or records(steps[n]) & about or any(within(steps[n], step) for step in [last, *(steps[m] for m in sent)])) for n in controls),
              "the control must be about the same thing: the page of the deciding request, the address of the attack, or the same record")
     if kind == "markup":
         need(last["as"] != attacker, "the deciding request must open the page as somebody else")
@@ -254,7 +365,11 @@ def judge(proof, at, answers, accounts):
         where = f"request {number} as {step['as']}"
         if "error" in answer:
             return f"{where}: {answer['error']}", needs, notes
-        if answer["status"] >= 500 and (kind not in SERVER or step.get("control")):  # Code may well run before the app gives up.
+        # Code may well run, and a change may well be saved, before the app gives up. Then the deciding request shows it.
+        attack = kind in SERVER or kind in ("write", "markup") and step["as"] == attacker and marked(step) and not step.get("decides")
+        if answer["status"] >= 500 and attack and not step.get("control") and kind not in SERVER:
+            notes.append(f"the app answered {answer['status']} to the attack, but the change was made")
+        if answer["status"] >= 500 and (not attack or step.get("control")):
             return f"{where}: the app answered {answer['status']}, and a crash proves nothing here", needs, notes
         if answer.get("not_saved"):
             return f"{where}: {answer['not_saved']} was not in the answer (status {answer['status']})", needs, notes

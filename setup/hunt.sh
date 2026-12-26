@@ -47,9 +47,11 @@ for file in run.json findings.json transcript.jsonl cost.jsonl coverage.json; do
     docker exec "$AGENT" cat "/work/$NAME/run/$file" > "$OUT/$file"
   fi
 done
-if docker exec "$AGENT" test -f "/work/$NAME/run/fresh/transcript.jsonl"; then
-  docker exec "$AGENT" cat "/work/$NAME/run/fresh/transcript.jsonl" > "$OUT/fresh-transcript.jsonl"
-fi
+for part in fresh recheck; do
+  if docker exec "$AGENT" test -f "/work/$NAME/run/$part/transcript.jsonl"; then
+    docker exec "$AGENT" cat "/work/$NAME/run/$part/transcript.jsonl" > "$OUT/$part-transcript.jsonl"
+  fi
+done
 # Written here, not in the agent: about.json explains our copy to the developers and is never shown to the model.
 if [[ -f "$OUT/findings.json" ]]; then
   about=()

@@ -44,8 +44,8 @@ Record each rule with `close_rule`."""
 
 def check_area(area):
     """Raise ValueError unless this is a usable "area" from a hunt config."""
-    if not isinstance(area, dict) or not {"name", "files"} <= set(area) <= {"name", "files", "lines", "focus", "min_tests", "min_rules", "min_suspicions", "fresh"}:
-        raise ValueError('an area needs "name" and "files", and may have "lines", "focus", "min_tests", "min_rules", "min_suspicions" and "fresh"')
+    if not isinstance(area, dict) or not {"name", "files"} <= set(area) <= {"name", "files", "lines", "focus", "min_tests", "min_rules", "min_suspicions", "fresh", "recheck"}:
+        raise ValueError('an area needs "name" and "files", and may have "lines", "focus", "min_tests", "min_rules", "min_suspicions", "fresh" and "recheck"')
     if not all(isinstance(area.get(key, ""), str) for key in ("name", "focus")) or not area["name"]:
         raise ValueError("the area's name and focus must be text")
     if not isinstance(area["files"], list) or not area["files"] or not all(isinstance(name, str) for name in area["files"]):
@@ -60,6 +60,8 @@ def check_area(area):
         raise ValueError("min_suspicions must be a whole number from 0 to 15; 0 leaves them out")
     if type(area.get("fresh", True)) is not bool:
         raise ValueError("fresh must be true or false; false leaves out the fresh hunter")
+    if type(area.get("recheck", True)) is not bool:
+        raise ValueError("recheck must be true or false; false leaves out the second look at what a reader dismissed")
     return area
 
 
@@ -89,7 +91,14 @@ def split(entries, size=AREA_SIZE):
             total = 0
         areas[-1].append(name)
         total += counts[name]
-    return sorted([{"files": names} for names in areas] + large, key=lambda area: (area["files"][0], area.get("lines", [0])[0]))
+    # Reading an area costs about the same with 2 entry points as with 12, so small neighbours are read together.
+    joined = []
+    for names in areas:
+        if joined and sum(counts[name] for name in joined[-1] + names) <= size:
+            joined[-1] += names
+        else:
+            joined.append(names)
+    return sorted([{"files": names} for names in joined] + large, key=lambda area: (area["files"][0], area.get("lines", [0])[0]))
 
 
 class Coverage:
@@ -103,7 +112,7 @@ class Coverage:
         saved = json.loads(self.path.read_text(encoding="utf-8")) if self.path.exists() else {}
         self.closed, self.second = saved.get("closed", {}), saved.get("second_pass")
         self.need_suspicions = area.get("min_suspicions", DEFAULT_SUSPICIONS)
-        self.suspicions, self.fresh = saved.get("suspicions", []), saved.get("fresh")
+        self.suspicions, self.fresh, self.recheck = saved.get("suspicions", []), saved.get("fresh"), saved.get("recheck")
         proofs.gate = self.gate
 
     def describe(self, number):
@@ -247,6 +256,71 @@ class Coverage:
             parts.append(f"You have sent {sent} new tests and need at least {FRESH_TESTS}. Try what nobody has tried yet.")
         return "\n\n".join(parts) or None
 
+    def begin_recheck(self):
+        """Fix the list of what the reader dismissed or left open. Returns whether there is anything to look at."""
+        if self.recheck is None:
+            items = []
+            for item in self.suspicions:
+                settled = item.get("settled")
+                if settled is None or settled["result"] == "blocked":
+                    line = (settled or {}).get("blocked_by")
+                    items.append({"about": f"Suspicion at {item['file']}:{item['line']} `{item['code'].strip()[:200]}`\n   {item['doubt'][:500]}\n   Attack: {item['attack'][:300]}",
+                                  "reason": settled["reason"][:600] if settled else "", "line": line})
+            for _, item in sorted(self.closed.items(), key=lambda pair: int(pair[0])):
+                if item["result"] == "protected":
+                    items.append({"about": f"Entry point {item['entry'].split('. ', 1)[1]}", "reason": item["reason"][:600], "line": item["check"]})
+            self.recheck = {"items": items, "answers": {}}
+            self.save()
+        return bool(self.recheck["items"])
+
+    def dismissed(self):
+        """The list for the second reader."""
+        lines = []
+        for number, item in enumerate(self.recheck["items"], 1):
+            lines += [f"{number}. {item['about']}", f"   Dismissed because: {item['reason']}" if item["reason"] else "   Never settled."]
+            if item["line"]:
+                lines.append(f"   Line given: {item['line']['file']}:{item['line']['line']} `{item['line']['code'].strip()[:200]}`")
+        return "\n".join(lines + ["", "Findings already saved:"] + [f"- {item['title']}" for item in self.proofs.data["findings"]])
+
+    def recheck_tools(self):
+        words = {"type": "string"}
+        return [Tool("answer_dismissal", "Say whether one dismissal on the list is right.", self.answer, {
+            "number": {"type": "integer", "description": "Its number in the list"},
+            "result": {"type": "string", "enum": ["right", "wrong"], "description": "right: you followed the code to the end and nothing gets through. wrong: something does, and you saved it with record_finding"},
+            "reason": {"type": "string", "description": "What you followed, from the request to the last use, in full sentences"},
+            "file": words, "line": {"type": "integer"},
+            "code": {"type": "string", "description": "For right: the exact line where the value or the access is used for the last time, after every check and every change"},
+            "idea": {"type": "string", "description": "For wrong: the idea name of the finding"},
+        }, ("number", "result", "reason"))]
+
+    def answer(self, number, result, reason, file="", line=0, code="", idea=""):
+        if not 1 <= number <= len(self.recheck["items"]):
+            raise ToolError(f"choose a number from 1 to {len(self.recheck['items'])}")
+        if result not in ("right", "wrong"):
+            raise ToolError("result must be right or wrong")
+        if len(reason.strip()) < 20:
+            raise ToolError("give the reason in a full sentence")
+        record = {"result": result, "reason": reason}
+        if result == "wrong":
+            if idea not in [finding["id"] for finding in self.proofs.data["findings"]]:
+                raise ToolError("save it with record_finding first, then give that idea name")
+            record["idea"] = idea
+        else:
+            step = {"file": file, "line": line, "code": code}
+            check_trace(self.proofs.files, [step])
+            record["used_at"] = step
+        self.recheck["answers"][str(number)] = record
+        self.save()
+        return f"Saved. {len(self.recheck['items']) - len(self.recheck['answers'])} left."
+
+    def missing_recheck(self):
+        left = [str(number) for number in range(1, len(self.recheck["items"]) + 1) if str(number) not in self.recheck["answers"]]
+        return f"Answer these numbers of the list with answer_dismissal: {', '.join(left)}." if left else None
+
+    def behind_recheck(self):
+        """What to say early in the second look when no answer was sent yet, or None."""
+        return None if self.recheck["answers"] else "You have not answered any number yet. Send the answers you already have with answer_dismissal, then go on."
+
     def close(self, number, result, reason, idea="", file="", line=0, code=""):
         if not 1 <= number <= len(self.entries):
             raise ToolError(f"choose a number from 1 to {len(self.entries)}")
@@ -308,7 +382,7 @@ class Coverage:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.path.write_text(json.dumps({"area": self.area["name"], "entry_points": len(self.entries), "tests": self.tests(),
                                          "min_tests": self.need, "closed": self.closed, "second_pass": self.second,
-                                         "suspicions": self.suspicions, "fresh": self.fresh}, indent=2) + "\n", encoding="utf-8")
+                                         "suspicions": self.suspicions, "fresh": self.fresh, "recheck": self.recheck}, indent=2) + "\n", encoding="utf-8")
 
     def tests(self):
         return len(self.proofs.data["tested"])
@@ -348,6 +422,9 @@ class Coverage:
         if self.suspicions:
             done = [item["settled"]["result"] for item in self.suspicions if "settled" in item]
             text = f". Suspicions: {len(self.suspicions)} written down ({done.count('tested')} tested, {done.count('blocked')} blocked, {done.count('lead')} saved as leads, {len(self.suspicions) - len(done)} open)"
+        if self.recheck:
+            wrong = sum(item["result"] == "wrong" for item in self.recheck["answers"].values())
+            text += f". Second look: {len(self.recheck['answers'])} of {len(self.recheck['items'])} dismissals checked, {wrong} were wrong"
         if self.fresh:
             return text + f". Fresh hunter: {self.tests() - self.fresh['began_at']} new tests"
         return text + (". The fresh hunter did not start" if self.area.get("fresh", True) and not self.reading else "")

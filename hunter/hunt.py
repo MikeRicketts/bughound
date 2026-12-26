@@ -26,6 +26,27 @@ First write down at least {suspicions} suspicions of your own with `note_suspici
 
 {notes}"""
 READING = """This is a review by reading only. There is no running copy of the app, so `run_proof` does not exist here and nothing can be proved. Ignore what your instructions say about sending tests. Follow the code as far as it goes instead, and save every bug you can explain with `record_finding`. Say in `missing` what a test would have to show."""
+RECHECK = """
+
+## You are the second reader
+
+Another reader went through this area and dismissed what is on the list below. Some of these dismissals are wrong, and a bug that is dismissed is lost, because nobody looks again. Answer every number with `answer_dismissal`. You do not have to close entry points or write down suspicions.
+
+Take them one at a time, and send each answer as soon as you have it. Answers that you keep for the end are lost if you run out of room.
+
+Do not start from the reason that is given. Open the code and follow the value yourself, from the request to the last place that uses it.
+
+- A check only covers what comes after it if nothing changes the value in between. Read every line between the check and the use, and look for decoding, joining, replacing and changed settings.
+- Read the function that does the checking. Do not trust its name or its comments.
+- Look at which right is checked, and at everything the answer contains. A check for one kind of data does not cover another kind.
+- Compare with other code in the app that does the same job. A protective step that is there and missing here is a bug.
+- A test in the project shows what the code does. It does not show that the people whose data it is agreed to it.
+- The reason can belong to another item. Then nobody has answered this one.
+
+Save what gets through with `record_finding`, unless it is saved already, and then answer `wrong` with its idea name. If it is right, say so and go on: most of them are.
+
+{listed}"""
+RECHECK_LIMITS = {"max_turns": 60, "max_seconds": 1800}
 READ_LIMITS = {"max_turns": 100, "max_seconds": 2700}  # A cheap model takes many small turns; the cost cap still applies.
 ROLES = ("hunt", "read", "read_cheap")
 RANKS = {"high": 0, "medium": 1, "low": 2, "unranked": 3}
@@ -108,12 +129,39 @@ def run(client, snapshot, folder, cases=None, notes="", role="hunt", area=None, 
     if reading:
         summary = loop.run(client, role, opening(snapshot, notes, area, reading=True), files.tools() + proofs.tools() + covered.tools(), folder,
                            missing=covered.missing, behind=covered.behind, **{**READ_LIMITS, **options})
+        if area.get("recheck", True) and summary["stopped"] not in ("model error", "repeating") and covered.begin_recheck():
+            summary = recheck(client, snapshot, folder, notes, area, files.tools() + proofs.tools() + covered.recheck_tools(), covered, summary, options)
         return {**summary, "coverage": covered.summary()}
     settings = {**AREA_LIMITS, **options}
     summary = loop.run(client, role, opening(snapshot, notes, area), files.tools() + proofs.tools() + covered.tools(), folder, missing=covered.missing, behind=covered.behind, **settings)
     if summary["finished"] and area.get("fresh", True):
         summary = fresh(client, role, snapshot, folder, notes, area, files.tools() + proofs.tools() + covered.suspicion_tools(), covered, summary, options)
     return {**summary, "coverage": covered.summary()}
+
+
+def recheck(client, snapshot, folder, notes, area, tools, covered, first, options):
+    """A second conversation about what the reader dismissed. It has its own small spending cap."""
+    folder = Path(folder) / "recheck"
+    saved = folder / "opening.json"
+    if not saved.exists():
+        task = "\n".join(["## Notes about this app", "", READING, "", notes, "", f"The area is {', '.join(area['files'])}."]) + RECHECK.format(listed=loop.UNTRUSTED + covered.dismissed())
+        folder.mkdir(parents=True, exist_ok=True)
+        temporary = saved.with_suffix(".tmp")
+        temporary.write_text(json.dumps([{"role": "system", "content": PROMPT.read_text(encoding="utf-8")}, {"role": "user", "content": task}]), encoding="utf-8")
+        temporary.replace(saved)
+    second = loop.run(client, "recheck", json.loads(saved.read_text(encoding="utf-8")), tools, folder, missing=covered.missing_recheck, behind=covered.behind_recheck, **{**RECHECK_LIMITS, **options})
+    # A second look that stops at a limit is worth less, but the first reading still counts. A refusal by the account must be seen.
+    broken = {"finished": False, "stopped": second["stopped"], "error": second["error"]} if second["stopped"] == "model error" else {}
+    return joined(first, second, {**first, **broken, "usd": round(first["usd"] + second["usd"], 6)}, folder)
+
+
+def joined(first, second, base, folder):
+    """One summary of two conversations."""
+    used = {name: first["tools_used"].get(name, 0) + second["tools_used"].get(name, 0) for name in {**first["tools_used"], **second["tools_used"]}}
+    summary = {**base, "turns": first["turns"] + second["turns"], "seconds": round(first["seconds"] + second["seconds"], 1), "tools_used": used,
+               **{key: sorted({*first[key], *second[key]}) for key in ("models", "files_read")}}
+    (folder.parent / "run.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+    return summary
 
 
 def fresh(client, role, snapshot, folder, notes, area, tools, covered, first, options):
@@ -129,8 +177,4 @@ def fresh(client, role, snapshot, folder, notes, area, tools, covered, first, op
         temporary.write_text(json.dumps(opening(snapshot, notes, {**area, "min_suspicions": 0}, extra)), encoding="utf-8")
         temporary.replace(saved)
     second = loop.run(client, role, json.loads(saved.read_text(encoding="utf-8")), tools, folder, missing=covered.missing_fresh, behind=covered.behind, **{**FRESH_LIMITS, **options})
-    used = {name: first["tools_used"].get(name, 0) + second["tools_used"].get(name, 0) for name in {**first["tools_used"], **second["tools_used"]}}
-    summary = {**second, "turns": first["turns"] + second["turns"], "seconds": round(first["seconds"] + second["seconds"], 1), "tools_used": used,
-               **{key: sorted({*first[key], *second[key]}) for key in ("models", "files_read")}}
-    (folder.parent / "run.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
-    return summary
+    return joined(first, second, second, folder)

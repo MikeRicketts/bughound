@@ -66,12 +66,14 @@ class Proofs:
         self.accounts, self.ask, self.done = accounts, ask, []
 
     def run(self, proof):
+        changed = []
         try:
+            proof, changed = confirm.tidy(proof, self.accounts)
             result = confirm.run(proof, self.accounts, lambda requests, values: self.ask(self.accounts, requests, values=values), new_mark)
         except (confirm.ProofError, KeyError, TypeError, ValueError, AttributeError) as error:
-            return {"refused": f"{type(error).__name__}: {error}" if not isinstance(error, confirm.ProofError) else str(error)}
+            return {"refused": f"{type(error).__name__}: {error}" if not isinstance(error, confirm.ProofError) else str(error), "changed": changed}
         self.done.append({**{key: value for key, value in result.items() if key != "answers"}, "proof": proof})
-        return {**result, "number": len(self.done) - 1}
+        return {**result, "number": len(self.done) - 1, "changed": changed}
 
     def saved(self, number, app):
         return {**self.done[number], "app": app}

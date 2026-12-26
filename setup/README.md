@@ -548,6 +548,11 @@ first one was not allowed to use: 10 of the 40, plus any left over. Both share t
 cap. Its transcript is saved as `fresh-transcript.jsonl`. Set `"fresh": false` in the area to
 leave it out; the first hunter then gets all 40.
 
+A hunt that only reads gets a second reader instead. It receives everything the first one dismissed,
+with the reasons, and has to follow each one to the last line that uses the value. What gets through
+is saved as a lead. It has its own cap (`recheck` in `hunter/config.json`), its transcript is saved as
+`recheck-transcript.jsonl`, and `"recheck": false` in the area leaves it out.
+
 **Several requests.** The hunter can put requests before and after the main one, up to 8 in
 all. The planted secret may come back in the main reply or a later one, but not before the
 payload was sent. The control sends the same requests with the harmless value and must stay
@@ -620,6 +625,19 @@ is for you to decide. Repeat all saved proofs for free, also on a newer version 
 ```bash
 python3 setup/second_opinion.py runs/snapshots/APP runs/APP-all --app APP-NEW --rerun
 ```
+
+### Is a change an improvement?
+
+`setup/known_answers.py` asks the second opinion about findings whose answer is known, and counts how many real ones it
+proves, how many wrong ones it believes, how often its proofs are refused, and what that costs. Run it before and after a
+change to the prompts or the proof code:
+
+```
+python3 setup/known_answers.py runs/known-answers --check        # free: the answers themselves
+python3 setup/known_answers.py runs/known-answers --run before   # loads the real keys itself, and puts the fake ones back
+```
+
+The model answers a little differently every time, so a difference of one finding means nothing.
 
 ### Which hunt to look at first
 

@@ -27,8 +27,8 @@ import combine
 import report
 
 LEVELS = ("Critical", "High", "Medium", "Low", "Not rated")
-STATES = ("Proven", "Checked by hand", "Second model agrees", "Unsure", "Not checked", "Already public", "Not a bug")
-SHOWN, REAL, OPEN = STATES[:2], STATES[:3], STATES[3:5]  # Seen working, real or likely real, and still to check.
+STATES = ("Proven", "Checked by hand", "Second model agrees", "Maybe intended", "Unsure", "Not checked", "Already public", "Not a bug")
+SHOWN, REAL, OPEN = STATES[:2], STATES[:3], STATES[3:6]  # Seen working, real or likely real, and still to check.
 GROUPS = ("Likely real", "To check", "Set aside")
 FINDINGS = (("Hunt", 16), ("Severity", 11), ("Counts as", 13), ("Status", 21), ("Type", 24), ("Finding", 90), ("Where", 50))
 START = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
@@ -41,7 +41,8 @@ COLOURS = {"Critical": "FFE6B8B7", "High": "FFF8CBAD", "Medium": "FFFFE699", "Lo
 def state(finding):
     """How sure we are. What a person found out by hand counts for more than a model's opinion."""
     if combine.proven(finding):
-        return "Proven"
+        # Our code showed it, and the reviewer then found a place where the project describes it.
+        return "Proven" if (finding.get("hand") or {}).get("verdict") or (finding.get("challenge") or {}).get("verdict") != "unsure" else "Maybe intended"
     by_hand, opinion = (finding.get("hand") or {}).get("verdict"), finding.get("challenge") or {}
     if by_hand:
         return {"real": "Checked by hand", "known": "Already public"}.get(by_hand, "Not a bug")

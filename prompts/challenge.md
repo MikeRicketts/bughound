@@ -5,7 +5,7 @@ For each claim, look for the step that fails:
 - Does the code really do this? Read the cited lines and everything between the request and the problem: middleware, decorators, validators, default settings, database rules.
 - Is it stopped somewhere else, such as by the framework, before the app's code runs?
 - Can the attacker described really send this? Who can reach it, with which settings?
-- Is it intended, or something the documentation says?
+- Is it intended? Search the project's guides and changelog for the feature, in the words that a user would use. The code and its tests only show what the app does, not what its makers want.
 - Does the harm follow? An odd answer or a crash of one's own request is not harm.
 
 Never decide from memory what a framework or library does. Its code is not in the project. Test it if you can. If you cannot, the answer is `unsure`.

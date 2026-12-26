@@ -168,6 +168,7 @@ class Client:
     def __init__(self, ledger_path, config=None, timeout=600, retries=3, sleep=time.sleep):
         self.config = config or load_config()
         self.ledger = Ledger(ledger_path, self.config["repo_cap_usd"])
+        self.worst = 0.0  # What the last request could have cost. The next one needs that much room below the cap.
         self.timeout, self.retries, self.sleep = timeout, retries, sleep
         self.session = uuid.uuid4().hex
         self._open = urllib.request.build_opener(_NoRedirect).open
@@ -209,6 +210,7 @@ class Client:
         # Three bytes per token is pessimistic for code and English, and assumes no caching.
         worst = 0.0 if local else (
             math.ceil(len(data) / 3) * price["input"] + role["max_output"] * price["output"]) / 1e6
+        self.worst = worst
 
         unclear = 0
         for attempt in range(self.retries + 1):

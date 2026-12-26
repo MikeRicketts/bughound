@@ -37,6 +37,14 @@ expect_success "file-tool and conversation-loop unit tests" \
   bash -c 'cd "$1" && python3 -m unittest -v tests/test_loop.py' _ "$ROOT"
 expect_success "model-client spending-cap unit tests" \
   bash -c 'cd "$1" && python3 -m unittest -v tests/test_llm.py' _ "$ROOT"
+# Every test file that is not named above, so that a new one cannot be forgotten.
+for file in "$ROOT"/tests/test_*.py; do
+  name="$(basename "$file")"
+  if ! grep -qF "tests/$name" "${BASH_SOURCE[0]}"; then
+    expect_success "unit tests in $name" \
+      bash -c 'cd "$1" && python3 -m unittest -v "tests/$2"' _ "$ROOT" "$name"
+  fi
+done
 expect_exit "an unknown diagnostics subcommand is usage error 64, never blocked" 64 \
   python3 "$DIAG_SOURCE" not-implemented
 

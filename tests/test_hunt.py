@@ -184,6 +184,38 @@ class HuntTests(unittest.TestCase):
         self.assertEqual(len(refused), 2, refused)  # The test, and the claim that something was tested.
         self.assertEqual({item["result"] for item in covered["closed"].values()}, {"lead"} if count else set())
 
+    def test_a_second_reader_checks_what_the_first_one_dismissed(self):
+        finding = dict(idea="product-search", bug_type="sql_injection", title="t", entry_point="GET /products", attacker_needs="nothing", impact="i", confidence="high")
+        snap, _ = self.prepare("fixed")
+        count = len(hunt.coverage.in_area(hunt.entry_points(snap)["entry_points"], {"files": ["server.py"]}))
+        self.assertGreater(count, 0)
+        def replies(step):
+            other = {"file": "server.py", "line": 1, "code": (snap / "source/server.py").read_text().splitlines()[0]}
+            return [
+                call("note_suspicion", 1, **step, doubt="The query text holds the name as it came in.", attack="Send SQL as the name to read any table."),
+                call("settle_suspicion", 2, number=1, result="blocked", reason="FIRST REASON, which is wrong.", blocked_by=other),
+                *[call("close_entry", 10 + n, number=n, result="protected", reason="The name is checked before it is used.", **step) for n in range(1, count + 1)],
+                "Done.",
+                "All of it is right.",
+                call("answer_dismissal", 30, number=1, result="wrong", reason="The name reaches the query unchanged.", idea="product-search"),
+                call("record_finding", 31, **finding, trace=[step]),
+                call("answer_dismissal", 32, number=1, result="wrong", reason="The name reaches the query unchanged.", idea="product-search"),
+                *[call("answer_dismissal", 40 + n, number=n, result="right", reason="Followed to the query, and nothing gets through.", **step) for n in range(2, count + 2)],
+                "Done."]
+        summary, findings, sent, covered = self.read(replies, min_suspicions=1)
+        self.assertEqual((summary["finished"], [f["id"] for f in findings]), (True, ["product-search"]), summary)
+        self.assertIn(f"Second look: {count + 1} of {count + 1} dismissals checked, 1 were wrong", summary["coverage"])
+        self.assertAlmostEqual(summary["usd"], 0.01 * len(sent), places=5)
+        opening = next(m["messages"][1]["content"] for m in sent if "second reader" in m["messages"][1]["content"])
+        self.assertIn("FIRST REASON", opening)
+        self.assertNotIn("second reader", sent[0]["messages"][1]["content"])
+        self.assertTrue(any("not finished" in str(m.get("content")) for m in sent[-1]["messages"]))  # Saying that all is right is not enough.
+        self.assertIsNone(hunt.coverage.Coverage.behind_recheck(mock.Mock(recheck=covered["recheck"])))
+        self.assertIn("not answered any", hunt.coverage.Coverage.behind_recheck(mock.Mock(recheck={"answers": {}})))
+        self.assertIn("[Refused: save it with record_finding first", json.dumps(sent[-1]["messages"]))
+        self.assertEqual(covered["recheck"]["answers"]["1"]["idea"], "product-search")
+        self.assertEqual({tool["function"]["name"] for tool in sent[-1]["tools"]} & {"close_entry", "note_suspicion", "answer_dismissal"}, {"answer_dismissal"})
+
     def test_opening_marks_app_text_as_data_and_is_stable(self):
         snap, _ = self.prepare("vulnerable")
         system, user = hunt.opening(snap, "notes here")

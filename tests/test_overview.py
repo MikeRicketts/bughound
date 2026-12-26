@@ -88,6 +88,9 @@ class OverviewTests(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()) as said:
             app = next(app for app in overview.load(self.root) if app["name"] == "one")
         self.assertIn("is about gone", said.getvalue())
+        proven = {"id": "f9", "title": "t", "severity": "high", "state": "LEAD", "proof": {"proven": True}, "challenge": {"verdict": "unsure"}}
+        self.assertEqual((overview.state(proven), overview.group(proven)), ("Maybe intended", overview.GROUPS[1]))
+        self.assertEqual(overview.state({**proven, "hand": {"verdict": "real"}}), "Proven")
         self.assertEqual({f["id"]: (overview.state(f), overview.level(f)) for f in app["findings"]}, {"f1": ("Already public", "Medium"), "f2": ("Checked by hand", "High"), "f3": ("Not checked", "Low"), "f4": ("Proven", "High")})
         self.assertEqual((app["next"], app["notes"]), ("Send it", "My note"))
         (self.root / "one-all/notes.md").write_text("Only a note\n")

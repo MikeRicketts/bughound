@@ -169,7 +169,7 @@ def run(client, role, start, tools, folder, max_turns=80, max_seconds=3600, cloc
             # Requests have their own cap, and a retry uses one too, so they can run out before the turns do.
             turns_left = min(max_turns - log.turns, settings["max_requests"] - client.ledger.requests(group))
             low = turns_left <= max(1, max_turns // 10) or left <= max_seconds * 0.1 \
-                or (limit is not None and spent >= limit * 0.75)
+                or (limit is not None and spent >= min(limit * 0.75, limit * 0.9 - client.worst))
             if low and not log.warned:
                 open_work = missing() if missing else None
                 log.message({"role": "user", "content": "This run is close to a limit. Stop reading new code. Save anything "

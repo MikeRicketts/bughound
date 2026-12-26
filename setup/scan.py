@@ -179,7 +179,7 @@ def results(path):
     agreed = [f for f in findings if not combine.proven(f) and (f.get("challenge") or {}).get("verdict") == "holds"]
     lines = [f"{len(findings)} findings: {len(proven)} proven, {len(agreed)} more that the second model agrees with."]
     for what, chosen in (("PROVEN", proven), ("AGREED", agreed)):
-        lines += [f"  {what} ({(f.get('challenge') or {}).get('severity') or f.get('severity')}): {f['title'][:140]}" for f in chosen[:10]]
+        lines += [f"  {what}{', MAYBE INTENDED' if what == 'PROVEN' and (f.get('challenge') or {}).get('verdict') == 'unsure' else ''} ({(f.get('challenge') or {}).get('severity') or f.get('severity')}): {f['title'][:140]}" for f in chosen[:10]]
     return lines + ["Proven shows what the app does. Whether the project wants that is for you to decide."]
 
 
@@ -207,6 +207,7 @@ def scan(options):
     name = f"{name}-{json.loads((copy / 'snapshot.json').read_text(encoding='utf-8'))['commit'][:7]}"
     configs = areas(copy, folder, options.notes.read_text(encoding="utf-8") if options.notes else NOTES)
     caps = {role: roles[role]["cap_usd"] for role in ("read_cheap", "setup", "challenge")}
+    caps["read_cheap"] += roles["recheck"]["cap_usd"]  # The same hunt runs both.
     before = spent(name)
     budget = options.limit - caps["challenge"] - (0 if options.no_setup else caps["setup"])  # What is left for reading.
     print(f"  {len(configs)} areas. It stops before this project has cost more than ${options.limit:.2f}" + (f", of which ${before:.2f} is spent already." if before else "."), flush=True)

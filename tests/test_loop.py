@@ -154,6 +154,15 @@ class LoopTests(Base):
         warnings = [m for m in self.sent[-1]["messages"] if "close to a limit" in m["content"]]
         self.assertEqual(len(warnings), 1)
 
+    def test_the_warning_comes_before_a_small_cap_refuses_the_next_request(self):
+        more = [reply(calls=[call("read_file", n, path="src/app.js", start=n)]) for n in range(1, 30)]
+        client = self.client(more)
+        one = client.config["prices_usd_per_million"][client.config["roles"]["hunt"]["model"]]["output"] * client.config["roles"]["hunt"]["max_output"] / 1e6
+        client.config["roles"]["hunt"].update(cap_usd=round(one * 1.5 + 0.05, 4))  # Room for few requests of one cent, since each must fit at its worst price.
+        result = loop.run(client, "hunt", START, self.files.tools(), self.root / "run")
+        self.assertEqual(result["stopped"], "cost limit", result)
+        self.assertTrue(any("close to a limit" in str(m["content"]) for m in self.sent[-1]["messages"]))
+
     def test_the_warning_also_comes_when_requests_run_out_first(self):
         client = self.client([self.lines()])
         client.config["roles"]["hunt"]["max_requests"] = 12

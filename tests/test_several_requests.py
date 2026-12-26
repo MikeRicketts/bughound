@@ -246,10 +246,12 @@ class CoverageTests(AreaBase):
         entries = [{"file": f"r/{name}.js", "kind": kind, "line": 1, "method": "", "path": ""} for name, kind, count in (("a", "route", 5), ("b", "route", 20), ("c", "route", 4), ("d", "route", 8), ("e", "middleware", 3)) for _ in range(count)]
         entries = [{**entry, "line": number} for number, entry in enumerate(entries, 1)]
         areas = coverage.split(entries + [{**entries[0], "file": "s/f.js", "kind": "upload"}])
-        self.assertEqual(areas, [{"files": ["r/a.js", "r/c.js"]}, {"files": ["r/b.js"], "lines": [1, 15]}, {"files": ["r/b.js"], "lines": [16, 10 ** 6]}, {"files": ["r/d.js"]}, {"files": ["s/f.js"]}])
-        self.assertEqual([len(coverage.in_area(entries, area)) for area in areas], [9, 10, 10, 8, 0])
+        self.assertEqual(areas, [{"files": ["r/a.js", "r/c.js"]}, {"files": ["r/b.js"], "lines": [1, 15]}, {"files": ["r/b.js"], "lines": [16, 10 ** 6]}, {"files": ["r/d.js", "s/f.js"]}])
+        self.assertEqual([len(coverage.in_area(entries, area)) for area in areas], [9, 10, 10, 8])
         for area in areas:
             coverage.check_area({"name": "x", **area})
+        full = coverage.split([{**entries[0], "file": f"{folder}/x.js", "line": n} for folder, count in (("p", 7), ("q", 6), ("s", 6)) for n in range(count)])
+        self.assertEqual(full, [{"files": ["p/x.js"]}, {"files": ["q/x.js", "s/x.js"]}])  # Small neighbours are joined up to the usual size.
         self.assertEqual(coverage.split([{**entries[0], "line": 7} for _ in range(40)]), [{"files": ["r/a.js"], "lines": [1, 10 ** 6]}])
 
     def test_bad_areas_are_refused(self):

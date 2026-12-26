@@ -79,6 +79,21 @@ class ChallengeTests(unittest.TestCase):
         review.prove(1, "read", "a", []), review.prove(1, "read", "a", [])
         self.refused("judge it now", review.prove, 1, "read", "a", [])
 
+    def test_the_reviewer_knows_the_guides(self):
+        """They say what is meant to be that way. The code and its tests do not."""
+        for name in ("README.md", "docs/guide.md", "docs/deep/api.rst", "LICENSE.md", "CONTRIBUTING.md", "CLAUDE.md", "node_modules/x/README.md", "tests/notes.md", "docs/logo.png"):
+            path = self.root / "more" / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("text\n")
+        snapshot.create(self.root / "more", self.root / "more-snap")
+        found = challenge.guides(challenge.FileTools(self.root / "more-snap"))
+        self.assertEqual(found, ["README.md", "docs/guide.md", "docs/deep/api.rst"])
+        self.assertIn("README.md, docs/guide.md", challenge.opening([finding(1)], None, found)[1]["content"])
+        self.assertNotIn("own guides", challenge.opening([finding(1)])[1]["content"])
+        self.assertTrue(challenge.listed([f"docs/{n}.md" for n in range(30)]).endswith("docs/24.md, and 5 more"))
+        self.answer = {"proven": True, "reason": "", "answers": "", "number": 0}
+        self.assertIn("search the project's guides", self.review(1).prove(1, "read", "a", []))
+
     def test_a_proven_finding_comes_first_and_says_how(self):
         proof = {"proven": True, "kind": "read", "copies": 2, "needs": {"FILE_B": "an old link"}, "notes": ["a visitor without an account sees it too"]}
         data = {"target": {}, "findings": [finding(1), finding(2, severity="low", proof=proof, missing="a test")]}

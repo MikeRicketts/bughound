@@ -73,6 +73,35 @@ class ConfirmTests(unittest.TestCase):
             return {"ok": True, "text": "\n".join(json.dumps(a) for a in given + [visitor] * (len(requests) - len(given)))}
         return confirm.run(proof, ACCOUNTS, ask, second_opinion.new_mark)
 
+    def test_the_deciding_request_cannot_bring_the_mark_itself(self):
+        for proof, position in ((WRITE, 3), (MARKUP, 1)):
+            with self.subTest(proof["kind"]):
+                self.bad("must not send the mark itself", proof, position, headers={**key("B"), "X-Trace": "{mark}"})
+                self.bad("must not send the mark itself", proof, position, path="/list?q={number}")
+
+    def test_a_record_number_in_a_header_is_not_a_login(self):
+        proof = copy.deepcopy(READ)
+        proof["needs"] = {"FILE_B": "printed on a receipt"}
+        deciding = next(step for step in proof["steps"] if step.get("decides"))
+        deciding["headers"] = {**deciding["headers"], "X-Record": "${FILE_B}"}
+        confirm.check(proof, ACCOUNTS)
+        for name, who in (("X-Session", deciding), ("X-Record", proof["steps"][0])):  # Where logins go, or sent by its owner.
+            other = copy.deepcopy(proof)
+            other["steps"][proof["steps"].index(who)]["headers"][name] = "${FILE_B}"
+            with self.subTest(name), self.assertRaisesRegex(confirm.ProofError, "somebody else's login: FILE_B"):
+                confirm.check(other, ACCOUNTS)
+
+    def test_a_change_that_was_saved_counts_although_the_app_crashed_after_it(self):
+        result = self.go(WRITE, self.changed("write", 2, status=500))
+        self.assertTrue(result["proven"])
+        self.assertIn("answered 500 to the attack, but the change was made", " ".join(result["notes"]))
+        for position, more in ((0, {}), (1, {}), (3, {"mark": True})):  # Before it, the control and the deciding request.
+            with self.subTest(position):
+                self.assertIn("a crash proves nothing", self.go(WRITE, self.changed("write", position, status=500, **more))["reason"])
+        both = self.changed("write", 2, status=500)
+        both[3] = ok(mark=False)
+        self.assertFalse(self.go(WRITE, both)["proven"])
+
     def bad(self, words, proof, position=None, drop=(), **changes):
         proof = copy.deepcopy(proof)
         target = proof if position is None else proof["steps"][position]
@@ -102,6 +131,12 @@ class ConfirmTests(unittest.TestCase):
         result = self.go(READ, self.changed("read", 2, carries=["TOKEN_B"]))
         self.assertIn("TOKEN_B, which belongs to b", result["reason"])
         self.bad("somebody else's login", READ, needs={"TOKEN_B": "stolen"})
+        for place, used in (("json:data.access_token", {}), ("json:value", {"Authorization": "Bearer ${BROWSER_DATA}"}), ("cookies", {}), ("json:refresh_token", {})):
+            renamed = copy.deepcopy(ENDED)  # The same login under a name that says nothing.
+            renamed["steps"][0] = {"as": "a", "path": "/login", "json": {"password": "{password_a}"}, "save": {"BROWSER_DATA": place}}
+            renamed["steps"][5]["headers"] = used or {"X-Any": "1"}
+            with self.subTest(place):
+                self.bad("BROWSER_DATA. Another name for it changes nothing. Let the attacker sign in themselves", renamed, needs={"BROWSER_DATA": "copied from the browser"})
         self.assertIn("FILE_B", self.go(READ, self.changed("read", 2, carries=["FILE_B"]))["reason"])
         result = self.go({**READ, "needs": {"FILE_B": "seen before"}}, self.changed("read", 2, carries=["FILE_B"]))
         self.assertEqual((result["proven"], result["needs"]), (True, {"FILE_B": "seen before"}))
@@ -131,6 +166,7 @@ class ConfirmTests(unittest.TestCase):
     def test_a_proof_without_a_fair_comparison_is_refused(self):
         self.bad("must show the attacker being refused", READ, 1, drop=["control"])
         self.bad("must not send the mark", READ, 2, path="/search?q={mark}")
+        self.bad("Request 3 sends {mark} or {number}, and both count", READ, 2, path="/search?q={number}")
         self.bad("somebody else must save", READ, 0, json={"text": "fixed"})
         self.bad("exactly one request", READ, 2, drop=["decides"])
         self.bad("must come before the attack", WRITE, 0, path="/other")
@@ -145,6 +181,7 @@ class ConfirmTests(unittest.TestCase):
         confirm.check(same, ACCOUNTS)
         self.bad("not a made-up one", READ, 1, headers={"X-Key": "invalid"})
         self.bad("not a made-up one", READ, 1, drop=["headers"])
+        self.bad(r'Request 2 sends no login: "as" only says who it is', READ, 1, drop=["headers"])
         signed_in = {**WRITE, "attacker": "a", "steps": [{**step, "as": "a", "headers": key("A")} if step["as"] == "visitor" else step for step in WRITE["steps"]]}
         confirm.check(signed_in, ACCOUNTS)
         self.bad("not a made-up one", signed_in, 1, headers={"X-Key": "invalid", "X-CSRF": "x"})
@@ -159,8 +196,8 @@ class ConfirmTests(unittest.TestCase):
         self.bad("the very same request", READ, 3, path="/notes/${FILE_B}")
         self.bad("the very same request", READ, 3, drop=["expect"])
         self.bad("about the same thing", WRITE, 1, path="/admin")
-        for path in ("/import", "/import?x=1"):
-            confirm.check({**WRITE, "steps": [WRITE["steps"][0], {**WRITE["steps"][1], "path": path}, *WRITE["steps"][2:]]}, ACCOUNTS)
+        self.bad("about the same thing", WRITE, 1, path="/import?for=staff")
+        confirm.check({**WRITE, "steps": [WRITE["steps"][0], {**WRITE["steps"][1], "path": "/import"}, *WRITE["steps"][2:]]}, ACCOUNTS)
         self.bad("come before the attack", {**WRITE, "steps": [{**step, "path": "/notes/${NOTE_B}"} if step["as"] == "b" else step for step in WRITE["steps"]]}, 0, path="/notes/${FILE_B}")
         other = {**ENDED, "steps": [{**step, "path": "/notes/${NOTE_B}"} if step.get("control") or step.get("decides") else step for step in ENDED["steps"]]}
         confirm.check(other, ACCOUNTS)
@@ -246,6 +283,160 @@ class ConfirmTests(unittest.TestCase):
         self.assertTrue(result["proven"])
         saved = proofs.saved(result["number"], "app-1")
         self.assertEqual((saved["proof"], saved["app"], "answers" in saved), (READ, "app-1", False))
+
+
+
+class TidyTests(unittest.TestCase):
+    """Slips in the form are repaired. What counts as proven stays the same."""
+    ACCOUNTS = {**ACCOUNTS, "checks": [{"path": "/notes/${NOTE_B}", "headers": key("B"), "secret": True}, {"path": "/notes/${NOTE_B}", "headers": key("A"), "secret": False}]}
+
+    def tidy(self, proof):
+        before = copy.deepcopy(proof)
+        result = confirm.tidy(proof, self.ACCOUNTS)
+        self.assertEqual(proof, before)  # The original stays as it was written.
+        return result
+
+    def test_good_proofs_stay_the_same(self):
+        for proof in (READ, WRITE, ENDED, MARKUP, FILE, RUNS, WRITES):
+            self.assertEqual(self.tidy(proof), (proof, []))
+
+    def test_a_forgotten_login_is_the_senders_own(self):
+        proof = copy.deepcopy(READ)
+        del proof["steps"][1]["headers"], proof["steps"][3]["headers"]
+        with self.assertRaises(confirm.ProofError):
+            confirm.check(proof, self.ACCOUNTS)
+        fixed, changed = self.tidy(proof)
+        self.assertEqual(fixed, READ)
+        self.assertEqual(len(changed), 2)
+        self.assertEqual(confirm.check(fixed, self.ACCOUNTS), 2)
+
+    def test_a_record_called_secret_is_no_login(self):
+        accounts = {**self.ACCOUNTS, "steps": [*ACCOUNTS["steps"], {"path": "/x", "save": {"SECRET_ID": "json:id"}}], "checks": [{"path": "/notes/${SECRET_ID}", "headers": key("A"), "secret": False}]}
+        proof, changed = confirm.tidy({"kind": "read", "attacker": "a", "steps": [{"as": "a", "path": "/notes/${SECRET_ID}", "headers": {"X-Other": "1"}}]}, accounts)
+        self.assertEqual((proof["steps"][0]["headers"], len(changed)), ({"X-Other": "1", **key("A")}, 1))
+
+    def test_the_owner_is_not_the_attacker(self):
+        proof = copy.deepcopy(ENDED)
+        for number in (1, 2):
+            proof["steps"][number]["as"] = "c"
+        with self.assertRaisesRegex(confirm.ProofError, "request 2 ends the access and is sent as c.*two letters"):
+            confirm.check(proof, self.ACCOUNTS)
+
+    def test_a_proof_that_follows_the_rules_is_not_touched(self):
+        for proof in (REDIRECT, {**READ, "steps": [*READ["steps"], {"as": "a", "path": "/about"}]}):
+            self.assertEqual(self.tidy(proof), (proof, []))
+
+    def test_a_save_that_is_no_object_is_named(self):
+        proof = copy.deepcopy(READ)
+        proof["steps"][0]["save"] = "NOTE_X"
+        answer = second_opinion.Proofs(self.ACCOUNTS).run(proof)
+        self.assertIn("request 1: save must map a NAME", answer["refused"])
+
+    def test_the_control_is_about_the_same_page(self):
+        """On a safe app: everybody may write on the public board, and only the staff on theirs."""
+        def proof(control, page):
+            return {"kind": "write", "attacker": "a", "needs": {}, "steps": [
+                {"as": "b", "path": page, "headers": key("B"), "expect": "hides"},
+                {"as": "a", "path": control, "headers": key("A"), "control": True, "expect": "refused"},
+                {"as": "a", "method": "POST", "path": "/posts", "headers": key("A"), "json": {"text": "{mark}"}},
+                {"as": "b", "path": page, "headers": key("B"), "decides": True, "expect": "shows"}]}
+        for control, page in (("/feed?board=staff", "/feed?board=public"), ("/feed?board=staff", "/feed")):
+            with self.assertRaisesRegex(confirm.ProofError, "about the same thing"):
+                confirm.check(proof(control, page), self.ACCOUNTS)
+        for control, page in (("/feed", "/feed?owner=all"), ("/feed?x=1", "/feed?y=2&x=1"), ("/feed?key=${TOKEN_A}", "/feed")):
+            self.assertEqual(confirm.check(proof(control, page), self.ACCOUNTS), 3)
+
+    def test_the_mark_is_saved_in_one_place(self):
+        """On a safe app: names are public and notes are private, so a mark in both proves nothing."""
+        def proof(name):
+            return {"kind": "read", "attacker": "a", "needs": {}, "steps": [
+                {"as": "d", "method": "POST", "path": "/users", "json": {"username": name, "password": "Own-pass-1"}, "save": {"D_TOKEN": "json:t"}},
+                {"as": "d", "method": "POST", "path": "/notes", "headers": {"X-Key": "${D_TOKEN}"}, "json": {"text": "{mark}"}, "save": {"NOTE_D": "json:id"}},
+                {"as": "a", "path": "/notes/${NOTE_D}", "headers": key("A"), "control": True, "expect": "refused"},
+                {"as": "d", "path": "/notes/${NOTE_D}", "headers": {"X-Key": "${D_TOKEN}"}, "expect": "shows"},
+                {"as": "a", "path": "/users", "headers": key("A"), "decides": True, "expect": "shows"}]}
+        with self.assertRaisesRegex(confirm.ProofError, "requests 1, 2 all save the mark"):
+            confirm.check(proof("dora{number}"), self.ACCOUNTS)
+        fixed, changed = self.tidy(proof("dora{number}"))  # Then the public list no longer shows the mark, and the proof fails when it runs.
+        self.assertEqual((fixed, len(changed)), (proof("dora481632"), 1))
+        searching = proof("dora")
+        searching["steps"].insert(3, {"as": "d", "path": "/notes?q={mark}", "headers": {"X-Key": "${D_TOKEN}"}})
+        self.assertEqual(confirm.check(searching, self.ACCOUNTS), 5)
+
+    def test_a_name_always_means_the_same_record(self):
+        """On a safe app: b's note is private, and a adds a public note of their own."""
+        def proof(first, second):
+            return {"kind": "write", "attacker": "a", "needs": {}, "steps": [
+                {"as": "b", "method": "POST", "path": "/notes", "headers": key("B"), "json": {"text": "mine"}, "save": {first: "json:id"}},
+                {"as": "b", "path": "/notes/${%s}" % first, "headers": key("B"), "expect": "hides"},
+                {"as": "a", "method": "PUT", "path": "/notes/${%s}" % first, "headers": key("A"), "json": {"text": "x"}, "control": True, "expect": "refused"},
+                {"as": "a", "method": "POST", "path": "/notes", "headers": key("A"), "json": {"text": "{mark}", "public": True}},
+                {"as": "b", "path": "/notes", "headers": key("B"), "save": {second: "json:0.id"}},
+                {"as": "b", "path": "/notes/${%s}" % second, "headers": key("B"), "decides": True, "expect": "shows"}]}
+        with self.assertRaisesRegex(confirm.ProofError, "request 5: PAGE is saved already"):
+            confirm.check(proof("PAGE", "PAGE"), self.ACCOUNTS)
+        for second in ("OTHER", "KEY_TWO"):
+            with self.assertRaisesRegex(confirm.ProofError, "the same request as the deciding one"):
+                confirm.check(proof("KEY_ONE", second), self.ACCOUNTS)
+        overwritten = copy.deepcopy(READ)
+        overwritten["steps"][0]["save"] = {"NOTE_B": "json:id"}
+        with self.assertRaisesRegex(confirm.ProofError, "NOTE_B is saved already"):
+            confirm.check(overwritten, self.ACCOUNTS)
+
+    def test_a_login_in_the_address_is_still_no_record(self):
+        first, second = ({"as": "a", "path": "/notes/1?api_key=${%s}" % name} for name in ("TOKEN_A", "TOKEN_B"))
+        self.assertEqual(confirm.asked(first), confirm.asked(second))
+        self.assertEqual(confirm.records(first), set())
+
+    def test_no_login_where_there_may_be_none_on_purpose(self):
+        steps = [{"as": "a", "path": "/session", "save": {"NEW_ONE": "json:access_token"}}, {"as": "a", "method": "POST", "path": "/notes", "json": {"auth": "${NEW_ONE}"}}, {"as": "a", "path": "/login", "json": {"password": "{password_a}"}}, {"as": "a", "path": "/login", "save": {"CSRF_X": "cookie:csrftoken"}}, {"as": "visitor", "path": "/notes"},
+                 {"as": "d", "path": "/notes"}, {"as": "a", "path": "/notes", "headers": {"x-key": "made up"}}, {"as": "a", "path": "/notes", "headers": key("B")}]
+        self.assertEqual(self.tidy({"kind": "read", "attacker": "a", "steps": steps})[1], ["request 1 had no login, so it got the prepared one of a"])
+
+    def test_the_mark_in_a_sign_up_becomes_a_fixed_text(self):
+        proof = copy.deepcopy(READ)
+        proof["attacker"] = "d"
+        signs_up = {"as": "d", "method": "POST", "path": "/users", "json": {"email": "d-{number}@example.org", "name": "{mark}", "password": "Own-pass-1"}, "save": {"D_TOKEN": "json:t"}}
+        proof["steps"] = [signs_up, proof["steps"][0], {"as": "b", "path": "/find?q=d-{number}@example.org", "headers": key("B")}]
+        fixed, changed = self.tidy(proof)
+        self.assertEqual(fixed["steps"][0]["json"], {"email": "d-481632@example.org", "name": "fixed-text", "password": "Own-pass-1"})
+        self.assertEqual(fixed["steps"][1]["json"], {"text": "{mark}"})  # The private data keeps the mark.
+        self.assertEqual(fixed["steps"][2]["path"], "/find?q=d-481632@example.org")
+        self.assertEqual(len(changed), 1)
+
+    def test_a_mark_that_the_attacker_sends_elsewhere_is_still_refused(self):
+        proof = copy.deepcopy(READ)
+        proof["steps"][2]["path"] = "/search?q={mark}"
+        fixed, changed = self.tidy(proof)
+        self.assertEqual(changed, [])
+        with self.assertRaisesRegex(confirm.ProofError, "must not send the mark"):
+            confirm.check(fixed, self.ACCOUNTS)
+
+    def test_a_borrowed_login_is_still_refused(self):
+        proof = copy.deepcopy(READ)
+        del proof["steps"][1]["headers"]
+        proof["steps"][2]["headers"] = key("B")
+        fixed, _ = self.tidy(proof)
+        self.assertEqual(fixed["steps"][2]["headers"], key("B"))
+        proof["needs"] = {"TOKEN_B": "found it"}
+        with self.assertRaisesRegex(confirm.ProofError, "somebody else's login"):
+            confirm.check(self.tidy(proof)[0], self.ACCOUNTS)
+
+    def test_all_wrong_requests_are_named_at_once(self):
+        proof = copy.deepcopy(READ)
+        del proof["steps"][0]["as"]
+        proof["steps"][3]["expect"] = "secret"
+        self.assertEqual(self.tidy(proof), (proof, []))
+        with self.assertRaisesRegex(confirm.ProofError, r'request 1: "as" must say.*request 4: expect must be'):
+            confirm.check(proof, self.ACCOUNTS)
+
+    def test_the_reviewer_hears_what_changed(self):
+        proof = copy.deepcopy(READ)
+        del proof["steps"][1]["headers"]
+        ran = second_opinion.Proofs(self.ACCOUNTS, ask=lambda *_, **__: {"ok": False, "text": "did not start"})
+        answer = ran.run(proof)
+        self.assertIn("request 2 had no login", answer["changed"][0])
+        self.assertEqual(ran.saved(answer["number"], "app")["proof"], READ)  # The saved proof is the one that ran.
 
 
 if __name__ == "__main__":
