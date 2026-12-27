@@ -1,4 +1,5 @@
-FROM python:3.11.18-slim-trixie@sha256:460ebf263e489b10d56154d7e3f4380623a3dbbb28c1c71d49a0a9766864801d
+# The newest Python, because an older one cannot read code that is written for a newer one.
+FROM python:3.14.11-slim-trixie@sha256:6d1ef73b35eb9aa9e2e268517bc82e2e8ec7a74dbac397b46c70b020331084d0
 ENV PYTHONDONTWRITEBYTECODE=1
 RUN groupadd --gid 10001 bughunter && useradd --uid 10001 --gid bughunter --no-create-home bughunter && install -d -o 10001 -g 10001 /work && install -d /opt/bughunter/hunter /opt/bughunter/prompts
 COPY --chmod=0555 docker/common/diagnostics.py /opt/bughunter/diagnostics.py

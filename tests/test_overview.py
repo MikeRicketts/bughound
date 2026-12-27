@@ -63,6 +63,14 @@ class OverviewTests(unittest.TestCase):
         self.assertIn("- **Draft report:** [f4.md](../draft-reports/one/f4.md)", (self.root / "out/hunts/one.md").read_text())
         self.assertEqual({path.relative_to(self.root / "out/draft-reports").as_posix() for path in (self.root / "out/draft-reports").rglob("*.*")}, {"one/f4.md", "one/f4.py"})
 
+    def test_a_page_names_files_that_were_not_covered(self):
+        (self.root / "one-all/unread.json").write_text(json.dumps([{"file": "app/<b>.py", "why": "SyntaxError"}]))
+        (self.root / "two-all/unread.json").write_text("[]")
+        overview.write(overview.load(self.root), self.root / "out")
+        self.assertIn("## Not covered", (self.root / "out/hunts/one.md").read_text())
+        self.assertIn("- app/\\<b\\>.py (SyntaxError)", (self.root / "out/hunts/one.md").read_text())
+        self.assertNotIn("Not covered", (self.root / "out/hunts/two.md").read_text())
+
     def test_counts_and_formulas_agree(self):
         hunts, findings = self.cells(overview.load(self.root))
         heads, (two, one) = self.table(hunts)

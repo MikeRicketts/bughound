@@ -29,6 +29,13 @@ done
 
 expect_success "the agent image has no verifier or manager code" docker exec bughunter-agent sh -c \
   '! ls /opt/bughunter/hunter | grep -E "verify|verdict|final_check|manager|cases"'
+expect_success "the agent reads code that is written for new versions of Python" docker exec bughunter-agent python3 -c '
+import sys; sys.path.insert(0, "/opt/bughunter/hunter")
+import calls, map as mapper
+new = """@app.route("/new")\ndef new(row):\n    return f"{row["title"]}"\n"""
+newest = """@app.route("/newest")\ndef newest(row):\n    return t"{row}"\n"""
+code = calls.Code({"new.py": new, "newest.py": newest})
+sys.exit(code.broken != [] or len(code.parts) != 2 or not all(list(mapper.python_entries(text)) for text in (new, newest)))'
 expect_success "the work folder is writable and is a volume" docker exec bughunter-agent sh -c \
   'touch /work/.check && rm /work/.check && grep -q " /work " /proc/mounts'
 capture "$ROOT/setup/hunt.sh" "$LOCAL/snapshot" container-test "$ROOT/hunter/config.json" || true

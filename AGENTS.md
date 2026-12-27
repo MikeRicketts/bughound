@@ -1,77 +1,36 @@
 # Agent handoff
 ## Project and design
-This project reviews local copies of open-source web apps for security bugs. A
-human reviews and privately submits results. `BLUEPRINT-REPO.md` is the design;
-current operator instructions take precedence and stages require approval.
-## Finished and tested
+This project reviews local copies of open-source web apps for security bugs. The goal:
+point it at a project it has never seen. It finds real security bugs, proves them safely
+on a local copy, and writes a report the developers can act on. A human reviews and
+privately submits results. `BLUEPRINT-REPO.md` is the design; current operator
+instructions take precedence and stages require approval.
+## State on 2026-12-26
+- One command, `setup/scan.py`, takes a Python web app from its GitHub address to a ranked
+  list and draft reports. `README.md` lists what works and what is new.
+- DeepSeek reads. Kimi checks every finding rated critical, high or medium, proven or not.
+  Plain code decides what is proven.
+- It has shown 36 findings on local copies of eight real projects. A person still has to
+  check them. None has been reported.
 - Container foundation is isolated and fail-closed. Targets use `runsc`; only
   manager has the Docker socket, only Ollama has the GPU, and only agent has
-  model API keys, which are fake unless the operator loads real ones. No model is downloaded.
-- The Stage 3 full run passed 19 test files, with 0 failed and 0 not run. Its log
-  is `runs/isolation/20261224T040840Z.log`, SHA-256
-  `948bbba7c140eef5cc7aa867f3f62e914c6d354152ef47db7101c3719a5ad6ff`.
-- `trial/read_trial.py` provides safe reading tools, limits, transcripts and JSON
-  reports using only the standard library. Its fake-server tests make no real
-  model call. The real trial
-  passed on 2026-12-23 (4 of 5 known bugs found, scored by reading only).
-- Owned vulnerable/fixed pairs now cover path traversal, IDOR, SSRF and command
-  injection. Finals use four fresh executions, unique secrets/nonces, stopped
-  witnesses, strict request matching and type-specific evidence. Each new pair's
-  real matrix audits all 16 container IDs and has 59 passing assertions. The owned
-  authenticated workflow matrix has 77 passing assertions and both vulnerable/fixed
-  finals audit all 16 IDs.
-- The multi-request full run passed 25 test files, with 0 failed and 0 not run. Its
-  log is `runs/isolation/20261224T130309Z.log`, SHA-256
-  `7c13522799ffa74737bb58be16ca204564416f4aba6476f09a8464d1d4aa2cfe`.
-- The full run for the `real-a` work passed 26 test files, with 0 failed and 0 not run.
-  Its log is `runs/isolation/20261224T191017Z.log`, SHA-256
-  `e0a72fd5dbd4d2f60ae8b75973c021b7ae72818d8155ab36135ee5501781f8a2`. Its containers were
-  built from `4c238cc`, so it does not cover later container changes.
-- The run at `b4b04a9` covers the checker fix, the wider proof format and the first
-  hunter: 26 passed, 0 failed, 0 not run. Its log is
-  `runs/isolation/20261224T204455Z.log`, SHA-256
-  `4e86088852aa00a83ed07820f993d25b3ae3c390bee3e3e6ee6ee887cc66cfec`.
-- The run at `f7413ff` adds the SQL injection pair and the `real-a-proof` case: 27 passed,
-  0 failed, 0 not run. Its log is `runs/isolation/20261224T212505Z.log`, SHA-256
-  `fd4dbd94bf8e4c2ef496db2af8e627c1aa0248fa39ab451796ee60193a0ab712`. It does not cover
-  the hunter's move into the agent container.
-- The run at `0015370` covers that move: 28 passed, 0 failed, 0 not run. Its log is
-  `runs/isolation/20261224T221434Z.log`, SHA-256
-  `4260566cabde4433a4ec79d63c18bb487cabbf8996e3ed1780a858fd1c05e341`.
-- The run at `b05f74c` covers the fuller draft report: 28 passed, 0 failed, 0 not run. Its
-  log is `runs/isolation/20261224T225833Z.log`, SHA-256
-  `a3cf132cec15e5c555ccadad04382817b583c28e4d8d185915de34aa9f39183d`.
-- The run at `5fcbb40` covers everything up to building from a pinned published image and the
-  `real-d` cases: 28 passed, 0 failed, 0 not run. Its log is
-  `runs/isolation/20261225T020756Z.log`, SHA-256
-  `1e4141cc79372d2059ac69df745564c12e895c1cb0c6bb4ea296733b44fc8ac2`. Only the case list has
-  changed since.
-- A known, already fixed bug in `real-a` was proved through the real verifier (case
-  `real-a-proof`): `REPRODUCED` twice. The same request with a normal address, which the
-  app refuses, gave a `LEAD`. That attack was written by hand. A
-  hunt later found and proved the same bug by itself.
-- Hunts so far, all with Kimi K3.1 Pro: the known bug was proved in `real-a`, `real-b`,
-  `real-c` and `real-d`, with no false proof on the fixed versions. The fixed `real-c` still
-  has a second, separate bug, which was proved in both versions. The notes named the bug type
-  and what the secret or test address was. The fifth known-bug app is not set up.
+  model API keys, which are fake unless the operator loads real ones. No local model is
+  downloaded or used.
+- The full suite has 29 test files and takes about 40 minutes. `docs/review-log.md` has
+  one row per run, with its log and SHA-256, and says which commits it covers.
+- The older way, a hunt that finds and proves in one go, proved the known bug in four real
+  apps (`real-a` to `real-d`) with no false proof on the fixed versions. The fifth
+  known-bug app was never set up.
 - Wrong file, line and quoted-code citations are returned once for correction and
   become a lead on the second bad citation. Verifier-owned persistent draft
   budgets enforce 15 per hypothesis and 40 per hunt across verifier restarts.
-- The setup-only `real-a` snapshot built from a digest-pinned official Node image
-  and lockfile packages with install scripts disabled. It ran under the existing
-  target isolation, passed 112 network and 49 hardening assertions plus three
-  normal smoke requests, and was removed. No bug testing or hunter ran. Source,
-  identity, host paths and target-specific smoke configuration stayed out of git.
 ## Who does what
 Read `docs/work-split.md` before starting. It says which work belongs to Claude Code,
 which belongs to the other agent, and what each is waiting for.
 ## Not built and next step
-The whole path works: snapshot, route listing, app builder, hunter, proofs, reports and
-scoring. With a real model it proved 4 of 5 known bugs with no false `REPRODUCED`, and found
-no reportable bug yet in the first app without a known one. Proofs with several requests, data
-changes and one-area hunts are new and have only run with a scripted model or by hand.
-Escalation, the challenge step and the deserialization pair do not exist. The next steps
-are in `docs/work-split.md`; each still needs operator approval.
+Node apps cannot be set up automatically. Escalation, local models and the deserialization
+practice pair do not exist. The next steps are in `docs/work-split.md`; each still needs
+operator approval.
 
 ## Commands
 Run from `/home/mr/bughunter`. Lifecycle commands use the reviewed restricted
@@ -83,7 +42,9 @@ LAN_IP=10.0.0.1 ./setup/preflight.sh
 ./tests/run.sh
 LAN_IP=10.0.0.1 ./setup/repeat.sh
 python3 -m unittest -v trial/test_read_trial.py
+python3 -m unittest tests/test_NAME.py
 ```
+A scan spends real money and loads the real keys. Only Claude Code and the operator start one.
 For owned practice-app tests only, the agent may run `./setup/stop.sh` and
 `./setup/start.sh` when tests need fresh proof state, including start.sh's existing
 read-only `sudo -n /usr/local/sbin/bughunter-firewall-verify`. No other sudo is
@@ -100,17 +61,18 @@ or raise its limits without operator approval.
 If a suite run is interrupted, remove its leftover `bughunter-<case>-app`, `-probe`,
 `-witness` and `-canary` containers by exact name before `./setup/start.sh`;
 otherwise the proof volume stays in use and startup fails.
-Trial syntax is in `trial/README.md`. Never open, list or search
+Trial syntax is in `trial/README.md`; that trial is finished. Never open, list or search
 `/home/mr/trial-cases/`; use only the exact case path supplied by the operator
 when the real trial is approved.
 ## Open items
 Owned proofs support query/form/JSON/path selectors and bounded ordered sequences. The workflow
 pair covers login, form/CSRF and three requests; URL-path coverage is in the
-structured-payload matrix. Real-target authentication remains case-owned; only
-the `real-a` setup and normal smoke ran, with no exploit testing. The draft-limit test intentionally
+structured-payload matrix. In these proofs, real-target authentication remains
+case-owned; the second opinion (`hunter/confirm.py`) signs in with accounts that the app
+setup made. The draft-limit test intentionally
 exhausts its hunt; use the reviewed stop/start proof-state recreation before
-another full-suite run. Model-download networking is unresolved. `setup/build_app.py`
-builds other apps, but only already approved ones may be used. Only slot `a`
+another full-suite run. Model-download networking is unresolved, and nothing needs it
+now. `setup/build_app.py` builds other apps, but only already approved ones may be used. Only slot `a`
 exists; `b`/`c` are reserved. `.wslconfig` is not
 applied. Fresh-distro provisioning is untested. The operator decided on 2026-12-24 to keep `mr`
 in the Docker group. Two rules replace its removal: OpenCode and other AI tools

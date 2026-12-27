@@ -9,7 +9,7 @@ reviews and privately reports anything that survives.
 them safely on a local copy, and writes a report the developers can act on.
 
 **Status: work in progress.** One command now takes a Python web app from its GitHub address
-to a ranked list and draft reports. It has shown 29 findings on local copies of eight real
+to a ranked list and draft reports. It has shown 36 findings on local copies of eight real
 projects, and a few of them overlap. A person still has to check them, and none has been
 reported yet, so no developer has confirmed one.
 
@@ -41,13 +41,13 @@ flowchart LR
 | Part | State |
 |---|---|
 | Isolated containers and firewall | Working |
-| One command from a GitHub address to draft reports (`setup/scan.py`) | Working; tried on five Python web apps |
+| One command from a GitHub address to draft reports (`setup/scan.py`) | Working; tried on six Python web apps, one of them in two versions |
 | Starting an app with test accounts by itself | Working for Python apps; Node apps are set up by hand |
 | Reading every part of an app with a cheap model, with a second look at what it dismissed | Working |
 | Comparing places that do the same job, such as signing up and logging in | New. It costs a few cents per project and gave some leads, but it missed the three practice bugs it was tried on |
 | Repeating every ordinary request as another user and as a visitor, by plain code on a running copy | New. It found 2 of 3 proven bugs again in one app, 2 of 10 in another and 1 of 4 in a third. The third, a bigger app, first gave dozens of false alarms. After the fixes it gave 5 results: 3 real, and 2 pages that the app shows to everybody on purpose |
-| Second-model review of every serious finding | Working |
-| Proofs: private data read or changed, access that should have ended, script injection (XSS), redirects, files read or written, attacker's code run by the server, server opening an attacker's address, one request that hangs the server, a limit that breaks when requests overlap | Working; seven of the eleven kinds have shown something in a real app |
+| Second-model review of every finding | Working. Kimi checks everything rated critical, high or medium, proven or not, and low findings about other people's data. DeepSeek checks the other low ones |
+| Proofs: private data read or changed, access that should have ended, script injection (XSS), redirects, files read or written, attacker's code run by the server, server opening an attacker's address, one request that hangs the server, a limit that breaks when requests overlap | Working; eight of the eleven kinds have shown something in a real app |
 | Unsafe loading of data (deserialization) | Readers look for it, and the proof for "attacker's code run by the server" covers it. No real case found yet |
 | Race conditions | New: a proof for limits that break when the same request arrives several times at once. Tried on a small test app only |
 | Draft report and script for each proven bug | Working; a person checks and sends them |
@@ -65,6 +65,13 @@ flowchart LR
 
 ## What I have learned so far
 
+- **Old versions show what it misses.** Seven published bugs apply to an old version of one
+  app. A full scan listed six of them and proved five, in 33 minutes for $0.49. That flatters
+  the tool: an earlier scan of the same app listed four and proved three, and some changes
+  since then came out of that scan.
+- **The checker is worth its price.** Given ten real bugs and four wrong claims, Kimi proved
+  nine or ten in each of four runs and believed at most one wrong claim. DeepSeek proved
+  seven in its one run, for about an eighth of the cost. GLM, Hy4.1 flash and Muse Ember did no better than DeepSeek.
 - **Cheap models can read well.** On eleven recently fixed bugs, with the right files
   given, DeepSeek Flash found 7 to 10 per try for about $1. Kimi found 9 in one try for
   about $5. Limits matter as much as the model: one run scored worse because it was cut

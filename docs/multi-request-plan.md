@@ -1,5 +1,7 @@
 # Authenticated and multi-request proofs
 
+**Finished on 2026-12-24. Kept as a record; `docs/work-split.md` has the current state.**
+
 Operator-approved scope: Stages 3.1 through 3.6 run in order without approval
 stops between them. Follow `AGENTS.md` for design discussions, reviews, tests,
 commits and early-stop conditions. Never push.

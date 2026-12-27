@@ -84,8 +84,14 @@ def areas(copy, folder, notes):
         must("Splitting the app", sys.executable, CLI, "areas", copy, config, place)
     found = sorted(place.glob("area-*.json"))
     if not found:
-        raise ScanError("No entry points were found, so there is nothing to read. The tool looks for web apps.")
+        raise ScanError("No entry points were found, so there is nothing to read. The tool looks for web apps." + (f" {len(unread(folder))} files could not be read, see {(place / 'unread.json').relative_to(ROOT)}." if unread(folder) else ""))
     return found
+
+
+def unread(folder):
+    """The files whose addresses nobody was sent to, because the code in them could not be taken apart."""
+    path = folder / "areas/unread.json"
+    return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else []
 
 
 def checked(name):
@@ -267,6 +273,9 @@ def scan(options):
     listed = options.no_setup or (ROOT / "runs/hunts" / f"{name}-read-replay/run.json").is_file()
     budget = options.limit - checking - (0 if done else caps["setup"]) - (0 if listed else caps["requests"])  # What is left for reading.
     print(f"  {len(configs)} areas. It stops before this project has cost more than ${options.limit:.2f}" + (f", of which ${before:.2f} is spent already." if before else "."), flush=True)
+    if missed := unread(folder):
+        print(f"  {len(missed)} files could not be read, so pages in them may be missing from the areas:", flush=True)
+        print("\n".join(f"    {item['file']!r} ({item['why']})" for item in missed[:20]) + (f"\n    and {len(missed) - 20} more, see {(folder / 'areas/unread.json').relative_to(ROOT)}" if len(missed) > 20 else ""), flush=True)
     if budget < caps["read_cheap"]:
         raise ScanError(f"${options.limit:.2f} is too low, so nothing was spent. It needs at least ${options.limit - budget + caps['read_cheap']:.2f}.")
     if run("docker", "exec", AGENT, "true")[0]:
@@ -303,8 +312,11 @@ def scan(options):
         keys(False)
     if options.blind:
         (combined / "blind").touch()  # A test of the tool. It does not belong in the list of projects.
+    (combined / "unread.json").write_text(json.dumps(missed) + "\n", encoding="utf-8")  # For the page of this project.
     print("4. Results", flush=True)
     print("\n".join(results(combined / "all.json")), flush=True)
+    if missed:
+        print(f"Not covered: {len(missed)} files that could not be read. They are listed above and on the project's page.", flush=True)
     print(f"This project has cost ${spent(name):.2f} so far.", flush=True)
     try:
         written = drafts.write(combined)

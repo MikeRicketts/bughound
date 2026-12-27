@@ -93,6 +93,29 @@ class ScanTests(unittest.TestCase):
         order = [next(n for n, call in enumerate(self.calls) if part in call) for part in ("clone", " known ", "use-real-keys.sh", "hunt.sh", " combine ", "second_opinion.py", "use-real-keys.sh off", "overview.py")]
         self.assertEqual(order, sorted(order))
 
+    def test_files_that_could_not_be_read_are_named(self):
+        self.assertNotIn("could not be read", self.go()[1])
+        self.assertEqual(json.loads((self.root / "runs/hunts/my-app-abcdef1-all/unread.json").read_text()), [])
+        missed = [{"file": f"app/new{n}.py", "why": "SyntaxError"} for n in range(22)]
+        (self.root / "runs/scans/my-app/areas/unread.json").write_text(json.dumps(missed))
+        code, out, _ = self.go()
+        self.assertEqual(code, 0)
+        self.assertIn("22 files could not be read", out)
+        self.assertIn("'app/new19.py' (SyntaxError)", out)
+        self.assertNotIn("new20.py", out)
+        self.assertIn("and 2 more, see runs/scans/my-app/areas/unread.json", out)
+        self.assertIn("Not covered: 22 files", out)
+        self.assertEqual(json.loads((self.root / "runs/hunts/my-app-abcdef1-all/unread.json").read_text()), missed)
+
+    def test_an_app_without_pages_still_names_unread_files(self):
+        self.areas = 0
+        place = self.root / "runs/scans/my-app/areas"
+        place.mkdir(parents=True)
+        (place / "unread.json").write_text(json.dumps([{"file": "a.py", "why": "SyntaxError"}]))
+        code, _, err = self.go()
+        self.assertEqual(code, 1)
+        self.assertIn("1 files could not be read", err)
+
     def test_a_second_run_keeps_what_is_done(self):
         self.go()
         self.calls.clear()

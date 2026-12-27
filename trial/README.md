@@ -1,5 +1,7 @@
 # Reading-only model trial
 
+**Finished on 2026-12-23: 4 of 5 known bugs found. Kept as a record. The tool itself is in `hunter/` and `setup/`.**
+
 Python standard library only. Run directly as `mr`; no sudo or container is used.
 The script calls only `http://127.0.0.1:11434/api/chat`, without an authorization
 header or API-key handling. Supported models are exactly:

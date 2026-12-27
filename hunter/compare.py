@@ -37,7 +37,7 @@ Work like this:
 2. Open both, down to the line that reads, changes or shows the data. Write down for each what is checked, what is changed and what is reset before and after that line.
 3. Send each pair with `compare_places` as soon as you know it. If one side leaves out a step and somebody can use that, save it with `record_finding` first.
 
-A difference is not a bug by itself. Say who could do what with it. Do not save what is on the list as a lead already. The list can have gaps where a reader ran out of room, so use `search` for a place that should exist and is not on it.
+A difference is not a bug by itself. Say who could do what with it. One kind always counts: one place refuses a value and the other saves it. Save that as a lead of `low` severity, even if people can only do it to their own records. Do not save what is on the list as a lead already, but the same place can have another bug that is not on it. The list can have gaps where a reader ran out of room, so use `search` for a place that should exist and is not on it.
 
 """
 
@@ -56,7 +56,7 @@ class Compare:
             "job": {"type": "string", "description": "What both of them do, in one sentence"},
             "first": place, "second": place,
             "difference": {"type": "string", "description": "Which checks, changes or resets one has and the other does not, in full sentences"},
-            "result": {"type": "string", "enum": ["safe", "lead"], "description": "safe: nobody gains anything from the difference. lead: somebody does, and you saved it with record_finding"},
+            "result": {"type": "string", "enum": ["safe", "lead"], "description": "safe: nobody gains anything from the difference. lead: somebody does, or one place saves a value that the other refuses, and you saved it with record_finding"},
             "idea": {"type": "string", "description": "For lead: the idea name of the finding"},
         }, ("job", "first", "second", "difference", "result"))]
 

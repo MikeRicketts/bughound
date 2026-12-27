@@ -6,6 +6,7 @@ import argparse
 import json
 from pathlib import Path
 import sys
+import warnings
 
 import challenge
 import combine
@@ -24,6 +25,7 @@ import snapshot
 
 
 def main(arguments=None):
+    warnings.filterwarnings("ignore", category=SyntaxWarning)  # About the code of the projects, not ours.
     parser = argparse.ArgumentParser(prog="hunter", description="Find and prove bugs in local copies of web apps.")
     commands = parser.add_subparsers(dest="command", required=True)
     item = commands.add_parser("snapshot", help="copy a repo at one commit, without its git history")
@@ -154,8 +156,11 @@ def main(arguments=None):
             print(json.dumps({"summary": summary, "listing": found}), flush=True)
         elif options.command == "areas":
             config = hunt.load_config(options.config)
-            entries = hunt.entry_points(options.snapshot)["entry_points"]
+            found = hunt.entry_points(options.snapshot)
+            entries = found["entry_points"]
             Path(options.folder).mkdir(parents=True)
+            if found["unread"]:  # Nobody is sent to an address in these files, so a person has to know.
+                (Path(options.folder) / "unread.json").write_text(json.dumps(found["unread"], indent=1) + "\n", encoding="utf-8")
             for number, part in enumerate(slow.share(coverage.split(entries), slow.find(options.snapshot)), 1):
                 area = {"name": f"area-{number:02}", **part}
                 target = Path(options.folder) / f"{area['name']}.json"

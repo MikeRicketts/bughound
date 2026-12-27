@@ -1,5 +1,7 @@
 # real-a setup-only build and smoke
 
+**Finished on 2026-12-24. Kept as a record; `docs/work-split.md` has the current state.**
+
 Operator-approved scope: one already supplied source snapshot, one official pinned
 Node image and its lockfile packages. No other downloads, sudo, firewall/network
 or privilege changes, database, hunter, bug testing, new bug types, or push.

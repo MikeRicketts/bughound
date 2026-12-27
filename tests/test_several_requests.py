@@ -272,6 +272,11 @@ class CoverageTests(AreaBase):
             self.assertEqual(cli.main(["areas", str(self.root / "snap"), str(reading), str(self.root / "cheap")]), 0)
         self.assertEqual({hunt.load_config(path)["role"] for path in (self.root / "cheap").iterdir()}, {"read_cheap"})
         self.assertEqual([item["area"]["files"] for item in made], [["a.js", "b.js"]])
+        (self.root / "snap/map.json").unlink(missing_ok=True)
+        (self.root / "snap/source/broken.py").write_text("def f(:\n")
+        with mock.patch("builtins.print"):
+            self.assertEqual(cli.main(["areas", str(self.root / "snap"), str(reading), str(self.root / "gaps")]), 0)
+        self.assertEqual(json.loads((self.root / "gaps/unread.json").read_text()), [{"file": "broken.py", "why": "SyntaxError"}])
 
     def go(self, turns, **options):
         client = llm.Client(self.root / "run/cost.jsonl")

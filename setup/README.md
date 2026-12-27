@@ -1,35 +1,19 @@
-# Container-foundation setup
+# Setup guide
 
-## Scope and current state
+## What is in here
 
-This is the narrowed Milestone 1b container foundation for our harmless
-`hello-world` app and owned path-traversal, IDOR, SSRF, and command-injection
-pairs, including fail-closed proof verdicts and persistent draft limits. It does
-not include a hunter, model calls, third-party target apps, SQL-injection or
-deserialization pairs, report files, automatic fixed-version scoring, or
-later-milestone modules.
+- **To scan a project:** go to [One command for a whole project](#one-command-for-a-whole-project).
+  The sections after it explain each stage.
+- **To set up a new machine:** read from here on, in order.
 
 Installed and tested on this machine: Docker Engine `29.10.2`, Compose `5.8.1`,
 NVIDIA Container Toolkit `1.20.3`, the root-owned firewall/helper, and gVisor
 `runsc=20261223.0`. App, probe, witness, and canary run under `runsc`; Ollama
-alone sees the RTX 4090 and publishes no host port. No model is downloaded. The
-existing distro Ollama/OpenCode installations are not project dependencies.
+alone sees the RTX 4090 and publishes no host port. No model is downloaded, and nothing
+needs one now. The existing distro Ollama/OpenCode installations are not project dependencies.
 
-The setup-only `real-a` exception built production packages from its Yarn lock
-with scripts disabled and used a digest-pinned official Node image. The app ran
-on the existing port-8080 target path with no database or firewall change; 112
-network and 49 hardening assertions passed with no failures or unproven results,
-and three normal smoke requests passed. Its containers, image and build trees
-were removed. This is not vulnerability-test evidence or a general builder for
-other repositories.
-
-The Stage 2b final passed **14 test files, 0 failed, 0 not run** in
-`runs/isolation/20261224T025637Z.log`. The latest Stage 3 full result is **19 test
-files passed, 0 failed, 0 not run**, with no `FAIL` or `NOT PROVEN`; its log is
-`runs/isolation/20261224T040840Z.log` (SHA-256
-`948bbba7c140eef5cc7aa867f3f62e914c6d354152ef47db7101c3719a5ad6ff`). Logs stay
-out of git. An earlier clean repeat preserved `ollama_models` while recreating
-auth/proof state. `.wslconfig` remains deliberately unapplied.
+The full suite has 29 test files. `docs/review-log.md` lists every full run with its log and
+SHA-256; the logs stay out of git. `.wslconfig` remains deliberately unapplied.
 
 ## WSL settings
 
@@ -248,6 +232,7 @@ that overlaps an existing route before any containers start.
 All application images use immutable bases; none uses `latest`:
 
 - `python:3.11.18-slim-trixie@sha256:460ebf263e489b10d56154d7e3f4380623a3dbbb28c1c71d49a0a9766864801d`
+- `python:3.14.11-slim-trixie@sha256:6d1ef73b35eb9aa9e2e268517bc82e2e8ec7a74dbac397b46c70b020331084d0` for the agent, which reads the code of the projects and cannot read what is newer than its own Python
 - `ollama/ollama:0.40.25@sha256:d77166071334b4e4f1047054cbf9492e444b2d34dcd4b4dea571ef3aeeed896d`
 - Project image tag: `1.0.0`
 
@@ -347,15 +332,13 @@ the official `runsc install`, restarts Docker, and prints runtimes. `runsc`
 worked for all three target containers; no `runc` exception was used.
 Source: <https://gvisor.dev/docs/user_guide/install/>.
 
-## Later stage notes
+## Who gets what
 
-- gVisor was tested in Stage 4 and works here. No `runc` exception or
+- gVisor works here. No `runc` exception or
   `runs/isolation/gvisor-exception.txt` was needed.
 - Only the manager container receives the Docker socket. Only Ollama receives
   GPU device requests. Only agent receives model API keys, and they are
   fake unless the operator loads real ones.
-- Stage 2 initially wrote only files; the current installed/tested state and
-  latest passing log are recorded at the top of this document.
 
 ## runsc, random manager authentication, and repeatability
 
@@ -394,7 +377,8 @@ resources.
 
 ## Owned proof checks and draft budgets
 
-The registry approves only `hello-world-a` and the owned vulnerable/fixed pairs.
+The registry (`docker/manager/cases.json`) approves `hello-world-a`, the owned vulnerable/fixed
+pairs, and the cases for real apps, such as `project-access`.
 Each final execution creates a new app/probe/witness/canary set. After the app is
 healthy, manager invokes the image's fixed seed program and sends the generated
 secret only over stdin. The proof receives only its finished payload. Before each
@@ -425,22 +409,22 @@ bounded ordered requests. The workflow pair proves login, cookie/CSRF bindings a
 three requests; URL-path proof coverage is in `21_structured_payloads.sh`. Finals
 seal complete logs, stop witness/app, and quiesce the running canary. Records contain
 response status and hashed metadata, never plaintext response bodies or raw values.
-These are owned practice-app results; general real-target authentication remains
-case-owned and untested.
+These are owned practice-app results. In a scan, sign-ins on real apps are handled by the
+accounts from the automatic setup and by `hunter/confirm.py`; see [A second opinion](#a-second-opinion).
 
 ## Open item: model-download network
 
 The current firewall intentionally rejects everything from
 `bughunter_model_download` (`172.31.7.0/24`), so future model downloads cannot
-work yet, and the local map and report models are missing. The hunter works without
-them. The simplest fix needs no firewall change: a temporary Ollama container on the
+work yet. Nothing needs one: no stage uses a local model, and the operator decided on
+2026-12-26 to leave them out for now. If that changes, the simplest fix needs no firewall change: a temporary Ollama container on the
 build network that downloads into the `ollama_models` volume and is then removed. The
 normal Ollama container stays offline. Not built yet.
 
 ## Real API keys
 
 Only you run this; agents and tests always use the fake keys. The hunter
-uses Kimi and DeepSeek through OpenRouter. A key for DeepSeek itself is only needed for the second look. Give the
+uses Kimi and DeepSeek through OpenRouter. A key for DeepSeek itself is not used by a scan. Give the
 OpenRouter key its own credit limit when you create it, as a second safety net.
 
 Create the file in an editor so the keys do not end up in your shell history:
@@ -479,7 +463,8 @@ It loads the real keys itself and puts the fake ones back at the end, also after
 
 It stops before one project has cost more than $15, counted over all runs; `--limit` changes that. Areas that no longer fit
 are named, and the rest still gets its second opinion. Run the same command again, also with a higher limit, and it goes on
-where it was. If the app cannot be set up, the findings are only checked by reading. Once it can, those are checked again
+where it was. Files whose code could not be read are named too, on screen and on the project's page, because pages in them
+are missing from the areas. If the app cannot be set up, the findings are only checked by reading. Once it can, those are checked again
 on the running copy.
 
 For every bug that was proven, and that nothing in the project's own guides explains, it writes a draft report and a script
@@ -630,7 +615,7 @@ python3 setup/second_opinion.py runs/snapshots/APP runs/APP-all --app APP
 ./setup/use-real-keys.sh off
 ```
 
-Another model tries to show that each finding on the list is wrong. With `--app`, it can send
+Another model tries to show that each finding on the list is wrong: Kimi for everything rated critical, high or medium. With `--app`, it can send
 requests to a throwaway copy made from an automatic setup, in a container without a network. It
 may only call a finding wrong with such a test, or with the exact line of code that stops it.
 Those go to the end of the list with the reason. Nothing is deleted, and a proven bug stays
@@ -772,7 +757,7 @@ can see it and the hunter cannot. The hunter sends a stand-in such as `TOKEN_A`,
 in the real login, so random tokens are no problem. It never swaps in the other user's,
 and that user's password is random on every start, so the hunter cannot sign in as them.
 `start.py --check` tries all of it and says which request failed. It needs Python in the image, so
-it does not work for Node images yet. It has only run one real app so far.
+it does not work for Node images yet. It has run ten real Python projects so far.
 
 **Letting a cheap model do the setup.** `python3 setup/auto_setup.py SNAPSHOT NAME` has DeepSeek
 read the project and fill in the install settings and `accounts.json`. Each suggestion is checked,
@@ -780,10 +765,8 @@ built and tried in a container without a network, and the model gets the error i
 stops after 8 tries or $0.40. A pass means that the app runs, the owner sees a test secret and
 the hunter does not. The result in `runs/apps/NAME/` looks like a setup made by hand, and uses the
 shared case `project-access`, so a new project needs no change to this repo. It covers Python apps
-that run without a separate database server. On the first real app it passed twice, each time on the
-second try, in about 2 minutes and for about $0.05. A planted leak in that copy was `REPRODUCED`.
-The next two apps failed, because they
-need Python 3.12. The app can now ask for Python 3.11 to 3.14. Load the real keys first, and unload them afterwards.
+for Python 3.11 to 3.14, also with PostgreSQL, Redis or background workers. In the seven scans so far it
+cost $0.01 to $0.09 per project. Load the real keys first, and unload them afterwards; `setup/scan.py` does that itself.
 
 **What to put in the practice data.** The `seed` program decides what an `idor` proof can show.
 Besides the victim's private records, add records whose access has ended, with the secret in
@@ -803,6 +786,6 @@ build step (npm) and `real-a` (Yarn). Each started, passed 49 hardening and 112 
 checks, and answered its normal requests.
 
 **Not supported yet:** pnpm, Yarn 2 or later, Python packages without a ready-made
-wheel, packages that download files while installing, and apps that need a separate
-database. For Node packages with native code, try `["npm", "rebuild"]` as a build
+wheel, packages that download files while installing, and apps that need another
+database server than PostgreSQL or Redis. For Node packages with native code, try `["npm", "rebuild"]` as a build
 step.

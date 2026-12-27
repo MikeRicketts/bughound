@@ -100,10 +100,12 @@ def load(hunts):
         label = name if names.count(name) == 1 else f"{name} {commit[:7]}"
         day = datetime.date.fromtimestamp(source.stat().st_mtime)
         note = source.parent / "notes.md"
+        gaps = source.parent / "unread.json"
         first, _, rest = (note.read_text(encoding="utf-8") if note.is_file() else "").partition("\n")
         if not first.startswith("Next:"):
             first, rest = "", f"{first}\n{rest}"
-        app = {"name": label, "file": re.sub(r"[^a-z0-9]+", "-", label.lower()).strip("-") + ".md", "repo": repo, "commit": commit[:10], "day": day, "usd": costs[repo, commit], "findings": sorted(findings, key=order), "notes": rest.strip()}
+        app = {"name": label, "file": re.sub(r"[^a-z0-9]+", "-", label.lower()).strip("-") + ".md", "repo": repo, "commit": commit[:10], "day": day, "usd": costs[repo, commit], "findings": sorted(findings, key=order), "notes": rest.strip(),
+               "unread": json.loads(gaps.read_text(encoding="utf-8")) if gaps.is_file() else []}
         apps.append({**app, "next": first[5:].strip() or advice(app)})
     return sorted(apps, key=lambda app: ([-n for n in counts(app)], app["name"].lower()))
 
@@ -158,6 +160,8 @@ def page(app):
             lines.append("")
     if app["notes"]:
         lines += ["## Notes", "", app["notes"], ""]
+    if app["unread"]:
+        lines += ["## Not covered", "", "The tool could not read these files, so bugs in them may be missing here.", "", *(f"- {report.text(item['file'])} ({report.text(item['why'])})" for item in app["unread"]), ""]
     for heading, findings, last, words in (("Small bugs", small, "Status", state), ("Still to check", found[GROUPS[1]], "Status", state), ("Not bugs, or already public", found[GROUPS[2]], "Why", lambda f: f"{state(f)}. {why(f)}")):
         if findings:
             lines += [f"## {heading}", "", *table(findings, last, words), ""]

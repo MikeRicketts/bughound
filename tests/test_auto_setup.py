@@ -79,6 +79,8 @@ class AutoSetupTests(unittest.TestCase):
         images = auto_setup.build_app.base_images()
         for version, name in auto_setup.build_app.PYTHONS.items():
             self.assertRegex(images[name], rf"^python:{version}\.[0-9]+-slim-trixie@sha256:[0-9a-f]{{64}}$")
+        newest = images[auto_setup.build_app.PYTHONS[max(auto_setup.build_app.PYTHONS, key=lambda version: int(version.split(".")[1]))]]
+        self.assertIn(f"FROM {newest}\n", (auto_setup.ROOT / "docker/agent/Dockerfile").read_text())  # Or the agent cannot read what these apps are written in.
 
     def test_bad_suggestions_never_reach_docker(self):
         for app, accounts, words in (({"base": "evil:1"}, ACCOUNTS, "app may only have"), ({"install": "image"}, ACCOUNTS, "app may only have"),
