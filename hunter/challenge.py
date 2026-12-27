@@ -26,7 +26,7 @@ PROOFS_PER_FINDING = 4
 MAX_GUIDES = 25
 STORIES, MAX_STORY = 2, 5_000
 NO_GUIDE = re.compile(r"(?i)licen[cs]e|conduct|contribut|template|node_modules|vendor|(^|/)(claude|agents)\.md")
-SHOWN = ("title", "type", "entry_point", "attacker_needs", "impact", "summary", "trace", "reproduce", "missing", "severity")
+SHOWN = ("title", "type", "entry_point", "attacker_needs", "impact", "summary", "trace", "reproduce", "replay", "missing", "severity")
 LIVE = """You can test. `try_requests` starts a fresh copy of the app, creates the practice accounts, sends your requests in order and shows the answers. Nothing is kept between calls. Test a claim whenever a few requests can settle it, and include a request that should work, so that a refusal means something. The copy is set up like this:
 
 {notes}

@@ -13,6 +13,7 @@ import compare
 import coverage
 import group
 import hunt
+import listing
 import prepare
 import llm
 import map as mapper
@@ -54,6 +55,10 @@ def main(arguments=None):
     item = commands.add_parser("group", help="name the findings that one fix would solve; setup/second_opinion.py runs this in the agent container")
     item.add_argument("run", help="folder for the transcript")
     item.add_argument("claims", help="JSON file with findings")
+    item = commands.add_parser("requests", help="write one ordinary request for every address; setup/replay.py runs this in the agent container")
+    item.add_argument("snapshot")
+    item.add_argument("run", help="folder for the answers")
+    item.add_argument("about", help="JSON file with steps, names and notes of the prepared copy")
     item = commands.add_parser("areas", help="write one hunt config for each area of the app")
     item.add_argument("snapshot")
     item.add_argument("config", help="hunt config whose cases and notes every area shares")
@@ -144,6 +149,9 @@ def main(arguments=None):
         elif options.command == "group":
             groups, summary = group.run(llm.Client(Path(options.run) / "cost.jsonl"), options.run, json.loads(Path(options.claims).read_text(encoding="utf-8"))["findings"])
             print(json.dumps({"summary": summary, "groups": groups}), flush=True)
+        elif options.command == "requests":
+            found, summary = listing.run(llm.Client(Path(options.run) / "cost.jsonl"), options.snapshot, options.run, json.loads(Path(options.about).read_text(encoding="utf-8")))
+            print(json.dumps({"summary": summary, "listing": found}), flush=True)
         elif options.command == "areas":
             config = hunt.load_config(options.config)
             entries = hunt.entry_points(options.snapshot)["entry_points"]

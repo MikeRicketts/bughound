@@ -18,6 +18,7 @@ If the image has PostgreSQL or Redis in it ("postgres" or "redis": true in app.j
 Standard library only. accounts.json is data: nothing in it is run except the start command.
 """
 import base64
+import hashlib
 import html.parser
 import http.client
 import io
@@ -406,6 +407,12 @@ def watch(port, step, names, ready, workers=()):
     return done.get("answer", (0, [], "")), {"seconds": round(seconds, 1), "work": round(work() - before, 1), "others": others, **({"later": round(later, 1)} if workers else {})}
 
 
+def compared(body):
+    """For setup/replay.py: which of its own texts are anywhere in the answer, and a fingerprint without the tokens that are new every time."""
+    text = re.sub(r"(?i)<[^>]*csrf[^>]*>|nonce=.[^ >]*|\bcsrf\w*. *: *.[^,}]*|[\w.+/=~-]{32,}", "", body)
+    return {"marks": sorted({mark.lower() for mark in re.findall(r"(?i)mk[a-z]\d{3}z", body)}), "hash": hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()[:16]}
+
+
 def ask(port, asked, names, ready="/", workers=()):
     """Send a reviewer's requests in order and print what came back. Any status is an answer."""
     names.update(asked.get("values", {}))
@@ -438,6 +445,8 @@ def ask(port, asked, names, ready="/", workers=()):
                 answer["statuses"] = statuses
             if step.get("look"):
                 answer.update(look(step, headers, body, names))
+            if asked.get("compare"):  # Thousands of answers, so only a little of each.
+                answer.update(compared(body), body=body[:300])
             for name, source in step.get("save", {}).items():
                 names[name] = pick(source, status, headers, body)
                 if names[name] in (None, ""):

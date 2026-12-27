@@ -61,6 +61,7 @@ def fold(data, groups):
         others = [finding for finding in members if finding is not best]
         best["same_bug"] = [*best.get("same_bug", []), *others]
         best["one_fix"] = group["fix"]
+        best.update(combine.with_replay(best, others))
         best["hunts"] = sorted({name for finding in members for name in finding["hunts"]})
         best["also"] = sorted({title for finding in members for title in (finding["title"], *finding["also"])} - {best["title"]})
         inside |= {id(finding) for finding in others}

@@ -569,6 +569,24 @@ in takes. After all areas were read, `setup/scan.py` runs one more hunt with `"r
 every entry point with the line that protects it (`"compare"` in the hunt config), and has to name pairs of places
 that do the same job and how they differ. The pairs are saved as `compare.json`. It has its own cap of $0.40.
 
+**Replaying requests.** Reading misses a check that is only forgotten in one place. So once the app is set up,
+`setup/scan.py` also runs `setup/replay.py`. DeepSeek writes one ordinary request for every address, for 1 to 10 cents,
+and plain code does the rest on fresh copies, for free and in 1 to 10 minutes. Two users each go through the whole list with
+their own records. Then the other user and a visitor open the same pages, send the same changes, and put a single ID of the
+first user into their own requests. Every saved text has a mark, so it is plain where a private one shows up. It also tries
+a sign-in again after signing out or changing the password. What stood out is repeated with only the requests it needs, and
+goes on the list as a lead together with those requests, at most 12 per project. What does not show again is dropped, and
+one cause on many pages is one lead. Requests that end the user's own sign-in or share a record on purpose are found by
+trying them, and wait until last. The second opinion decides whether the app
+means it that way and proves it. It sees nothing that a request with somebody else's sign-in cannot show, such as script
+injection or a server that hangs. By hand, with the real keys loaded:
+
+```bash
+python3 setup/replay.py runs/snapshots/APP APP
+```
+
+The list is kept in `runs/hunts/APP-read-replay/list.json`, so running it again costs nothing.
+
 **Several requests.** The hunter can put requests before and after the main one, up to 8 in
 all. The planted secret may come back in the main reply or a later one, but not before the
 payload was sent. The control sends the same requests with the harmless value and must stay

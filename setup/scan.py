@@ -177,6 +177,21 @@ def set_up(copy, name, folder):
     return (app / "hunt.json").is_file()
 
 
+def replayed(copy, name, folder):
+    """Every ordinary request of the app, repeated as somebody else on fresh copies. Returns the result folder, or None."""
+    out = ROOT / "runs/hunts" / f"{name}-read-replay"
+    if not (out / "findings.json").is_file() and (not read_done(out) or (out / "list.json").is_file()):  # A list that is paid for can be tried again.
+        _, text = run(sys.executable, ROOT / "setup/replay.py", copy, name, out, log=folder / "replay.log")
+        print("  replay: " + (text.strip().splitlines() or ["no output"])[-1][:300], flush=True)
+    return out if (out / "findings.json").is_file() else None
+
+
+def prepare(copy, name, folder):
+    """Set the app up and try it out while the areas are still being read. A replay that fails costs only its own findings."""
+    ready = set_up(copy, name, folder)
+    return ready, replayed(copy, name, folder) if ready else None
+
+
 def merge(combined, good, known):
     """One list of everything that was read. What was found out about a finding before stays with it."""
     path = combined / "all.json"
@@ -244,12 +259,13 @@ def scan(options):
         print("\n".join(f"  {line}" for line in text.strip().splitlines()), flush=True)
     name = f"{name}-{json.loads((copy / 'snapshot.json').read_text(encoding='utf-8'))['commit'][:7]}"
     configs = areas(copy, folder, options.notes.read_text(encoding="utf-8") if options.notes else NOTES)
-    caps = {role: roles[role]["cap_usd"] for role in ("read_cheap", "compare", "setup", "group")}
+    caps = {role: roles[role]["cap_usd"] for role in ("read_cheap", "compare", "setup", "group", "requests")}
     caps["read_cheap"] += roles["recheck"]["cap_usd"]  # The same hunt runs both.
     before = spent(name)
     checking = max(CHECKING - checked(name), roles["challenge"]["cap_usd"] + caps["group"])  # Checks of an earlier run are paid for.
     done = options.no_setup or (ROOT / "runs/apps" / name / "hunt.json").is_file()
-    budget = options.limit - checking - (0 if done else caps["setup"])  # What is left for reading.
+    listed = options.no_setup or (ROOT / "runs/hunts" / f"{name}-read-replay/run.json").is_file()
+    budget = options.limit - checking - (0 if done else caps["setup"]) - (0 if listed else caps["requests"])  # What is left for reading.
     print(f"  {len(configs)} areas. It stops before this project has cost more than ${options.limit:.2f}" + (f", of which ${before:.2f} is spent already." if before else "."), flush=True)
     if budget < caps["read_cheap"]:
         raise ScanError(f"${options.limit:.2f} is too low, so nothing was spent. It needs at least ${options.limit - budget + caps['read_cheap']:.2f}.")
@@ -260,13 +276,15 @@ def scan(options):
         keys(True)
         code, credit = run("docker", "exec", AGENT, "python3", "-c", CREDIT)
         print(f"  OpenRouter credit: {'$' + credit.strip() if not code else 'could not be read'}", flush=True)
-        print("2. Set the app up, and read all of it at the same time", flush=True)
+        print("2. Set the app up and repeat its requests as somebody else, and read all of it at the same time", flush=True)
         with ThreadPoolExecutor(1) as pool:
-            waiting = None if options.no_setup else pool.submit(set_up, copy, name, folder)
+            waiting = None if options.no_setup else pool.submit(prepare, copy, name, folder)
             good = read(copy, name, configs, folder, budget, caps["read_cheap"])
             if good and (more := compared(copy, name, folder, configs, budget, caps["compare"])):
                 good.append(more)
-            ready = waiting.result() if waiting else (ROOT / "runs/apps" / name / "hunt.json").is_file()
+            ready, tried = waiting.result() if waiting else ((ROOT / "runs/apps" / name / "hunt.json").is_file(), None)
+            if tried:
+                good.append(tried)
         if not good:
             raise ScanError("Reading gave no results. See the logs in " + str(folder.relative_to(ROOT)))
         merge(combined, good, known)

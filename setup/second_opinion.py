@@ -45,11 +45,11 @@ ASK_SECONDS, OUTPUT = 120, 400_000
 IMAGE = "bughunter/real-project:1.0.0"
 
 
-def answers(accounts, requests, image=IMAGE, values=None):
-    """Start a fresh copy, send the requests and return what came back."""
+def answers(accounts, requests, image=IMAGE, values=None, compare=False, seconds=ASK_SECONDS, size=OUTPUT):
+    """Start a fresh copy, send the requests and return what came back. With compare, each answer also says which marks it holds."""
     mark = secrets.token_hex(12)
-    code, text = auto_setup.tail(auto_setup.check_command(image, asking=True), ASK_SECONDS, json.dumps({"accounts": accounts, "requests": {"mark": mark, "requests": requests, **({"values": values} if values else {})}}).encode(),
-                                 ["docker", "rm", "-f", auto_setup.CHECK], OUTPUT)
+    code, text = auto_setup.tail(auto_setup.check_command(image, asking=True), seconds, json.dumps({"accounts": accounts, "requests": {"mark": mark, "requests": requests, **({"values": values} if values else {}), **({"compare": True} if compare else {})}}).encode(),
+                                 ["docker", "rm", "-f", auto_setup.CHECK], size)
     found = [line[len(mark):] for line in text.splitlines() if line.startswith(mark)]
     if code or len(found) != len(requests):
         if found:  # Most often the copy ran into its own limits, such as the number of processes.

@@ -30,6 +30,8 @@ flowchart LR
   A[Repo at one commit] --> B[Snapshot]
   B --> C[Entry-point map]
   C --> D[Cheap model reads every part]
+  B --> R[Plain code repeats every request as somebody else on a copy]
+  R --> E
   D --> E[Second model tests each serious finding on a copy]
   E --> F{Plain code repeats the proof on two fresh copies}
   F -- shown --> G[Draft report and script for a person]
@@ -43,6 +45,7 @@ flowchart LR
 | Starting an app with test accounts by itself | Working for Python apps; Node apps are set up by hand |
 | Reading every part of an app with a cheap model, with a second look at what it dismissed | Working |
 | Comparing places that do the same job, such as signing up and logging in | New. It costs a few cents per project and gave some leads, but it missed the three practice bugs it was tried on |
+| Repeating every ordinary request as another user and as a visitor, by plain code on a running copy | New. It found 2 of 3 proven bugs again in one app, 2 of 10 in another and 1 of 4 in a third. The third, a bigger app, first gave dozens of false alarms. After the fixes it gave 5 results: 3 real, and 2 pages that the app shows to everybody on purpose |
 | Second-model review of every serious finding | Working |
 | Proofs: private data read or changed, access that should have ended, script injection (XSS), redirects, files read or written, attacker's code run by the server, server opening an attacker's address, one request that hangs the server, a limit that breaks when requests overlap | Working; seven of the eleven kinds have shown something in a real app |
 | Unsafe loading of data (deserialization) | Readers look for it, and the proof for "attacker's code run by the server" covers it. No real case found yet |

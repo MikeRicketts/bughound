@@ -124,11 +124,11 @@ def look_up(findings, known, limit=5):
 def same(one, other):
     """Two hunts described the same bug: the type is the same, and most of the shorter path through the code is shared.
     Two different mistakes can sit in the same lines, so another type stays apart. The model that folds repeats decides about those."""
-    if one["type"] != other["type"]:
+    if one["type"] != other["type"] or one.get("replay") and other.get("replay"):  # Two requests, even if one line of code lists both addresses.
         return False
     paths = [{(step["file"], step["line"]) for step in finding["trace"]} for finding in (one, other)]
     shared, shorter = len(paths[0] & paths[1]), min(map(len, paths))
-    return shared >= min(2, shorter) and shared * 2 >= shorter
+    return shorter > 0 and shared >= min(2, shorter) and shared * 2 >= shorter
 
 
 def severity(finding):
@@ -162,6 +162,12 @@ def rank(finding):
     return (not proven(finding), doubted(finding), LEVELS.get(severity(finding), 4), OPINION.get((finding.get("challenge") or {}).get("verdict"), 1), SURE.get(finding.get("confidence"), 3), -len(finding["hunts"]), finding["title"])
 
 
+def with_replay(best, others):
+    """The requests that setup/replay.py saw working stay with a bug, whoever described it best."""
+    found = next((finding["replay"] for finding in (best, *others) if finding.get("replay")), None)
+    return {"replay": found} if found else {}
+
+
 def combine(runs):
     """Merge findings into one list. The best version of each bug is kept, with the other titles next to it."""
     groups, target = [], None
@@ -180,7 +186,7 @@ def combine(runs):
     merged = []
     for group in groups:
         best = min(group, key=rank)
-        merged.append({**best, "hunts": sorted({name for f in group for name in f["hunts"]}), "also": sorted({f["title"] for f in group} - {best["title"]})})
+        merged.append({**best, **with_replay(best, group), "hunts": sorted({name for f in group for name in f["hunts"]}), "also": sorted({f["title"] for f in group} - {best["title"]})})
     return {"target": target or {}, "findings": sorted(merged, key=rank)}
 
 
@@ -213,6 +219,8 @@ def render(data):
             proof = finding["proof"]
             lines.append(f"- **Proof:** {confirm.KINDS[proof['kind']]}, shown on {proof['copies']} fresh copies" + "".join(f"; {text(note)}" for note in proof["notes"]))
             lines += [f"- **The attacker must also know:** {text(name)}: {text(how)}" for name, how in proof["needs"].items()]
+        elif finding.get("replay"):
+            lines.append(f"- **Seen on a running copy:** {text(finding['replay']['shown'])}. The second opinion still has to say whether it is a bug")
         elif finding.get("missing"):
             lines.append(f"- **Still to show:** {text(finding['missing'])}")
         lines += [f"- **Similar, probably the same bug:** {text(title)}" for title in finding["also"]]

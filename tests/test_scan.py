@@ -22,7 +22,7 @@ class ScanTests(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.root, self.calls, self.fail, self.areas, self.cost, self.slow, self.busy = Path(folder.name), [], {}, 3, 0.25, 0, [0, 0]
-        for change in (mock.patch.object(scan, "ROOT", self.root), mock.patch.object(scan, "run", self.fake), mock.patch.object(scan.signal, "signal")):
+        for change in (mock.patch.object(scan, "ROOT", self.root), mock.patch.object(scan, "run", self.fake), mock.patch.object(scan.combine, "save", lambda data, folder: (folder / "all.json").write_text(json.dumps(data))), mock.patch.object(scan.signal, "signal")):
             change.start()
             self.addCleanup(change.stop)
 
@@ -60,8 +60,13 @@ class ScanTests(unittest.TestCase):
             app = self.root / "runs/apps" / words[-1]
             app.mkdir(parents=True)
             (app / "hunt.json").write_text("{}")
+        elif "replay.py" in text:
+            out = Path(words[-1])
+            out.mkdir(parents=True, exist_ok=True)
+            for file in ("run.json", "findings.json", "list.json"):
+                (out / file).write_text(json.dumps({"finished": True, "error": None}))
         elif "combine" in words:
-            Path(words[3]).mkdir(parents=True)
+            Path(words[3]).mkdir(parents=True, exist_ok=True)
             (Path(words[3]) / "all.json").write_text(json.dumps({"findings": [FINDING, {**FINDING, "title": "Shown", "proof": {"proven": True}}]}))
         return 0, "fine\n"
 
@@ -80,6 +85,7 @@ class ScanTests(unittest.TestCase):
         self.assertEqual([call.split()[2][-8:] for call in self.asked("hunt.sh")][3:], ["-compare"])  # After the three areas.
         self.assertEqual(json.loads((self.root / "runs/scans/my-app/compare.json").read_text())["compare"], [f"- GET /my-app-abcdef1-read-0{n}: a.py:1 `check()`" for n in (1, 2, 3)])
         self.assertIn("my-app-abcdef1-read-compare", self.asked(" combine ")[0])
+        self.assertIn("my-app-abcdef1-read-replay", self.asked(" combine ")[0])
         self.assertIn("--app my-app-abcdef1", self.asked("second_opinion.py")[0])
         self.assertIn("--limit 13.70 ", self.asked("second_opinion.py")[0])  # $15, less $1.00 for reading and $0.30 for folding repeats.
         self.assertIn("2 findings: 1 proven, 1 more", out)
@@ -91,7 +97,7 @@ class ScanTests(unittest.TestCase):
         self.go()
         self.calls.clear()
         self.assertEqual(self.go()[0], 0)
-        for part in ("clone", " snapshot ", "hunt.sh", "auto_setup.py", " combine "):
+        for part in ("clone", " snapshot ", "hunt.sh", "auto_setup.py", "replay.py", " combine "):
             self.assertEqual(self.asked(part), [], part)
         self.assertEqual(len(self.asked("second_opinion.py")), 1)
 
@@ -105,10 +111,10 @@ class ScanTests(unittest.TestCase):
 
     def test_reading_stops_before_the_limit_and_goes_on_with_a_higher_one(self):
         self.areas = 30
-        code, out, _ = self.go("--limit", "5")  # $1.60 is left for reading, and each area costs $0.25.
+        code, out, _ = self.go("--limit", "5")  # $1.40 is left for reading, and each area costs $0.25.
         first = len(self.asked("hunt.sh"))
         self.assertEqual(code, 0)
-        self.assertLessEqual(first * 0.25, 1.6)
+        self.assertLessEqual(first * 0.25, 1.4)
         self.assertGreater(first, 3)
         self.assertIn(f"{30 - first} of 30 areas were not read", out)
         self.assertEqual([call for call in self.asked("hunt.sh") if "compare" in call], [])
@@ -117,14 +123,13 @@ class ScanTests(unittest.TestCase):
         data = json.loads(path.read_text())
         data["findings"][0]["challenge"]["reason"] = "Asked before"
         path.write_text(json.dumps(data))
-        with mock.patch.object(scan.combine, "save", lambda data, folder: (folder / "all.json").write_text(json.dumps(data))):
-            self.assertIn("is spent already", self.go("--limit", "20")[1])
+        self.assertIn("is spent already", self.go("--limit", "20")[1])
         self.assertEqual((len(self.asked("hunt.sh")), len(self.asked(" combine "))), (31, 2))
         self.assertEqual(json.loads(path.read_text())["findings"][0]["challenge"]["reason"], "Asked before")
 
     def test_areas_wait_for_the_real_cost_of_the_ones_before(self):
         self.areas, self.cost, self.slow = 9, 0.05, 0.1
-        out = self.go("--limit", "5")[1]  # At their most expensive, only three fit at once.
+        out = self.go("--limit", "5.2")[1]  # At their most expensive, only three fit at once.
         self.assertIn("Read 9 of 9 areas", out)
         self.assertEqual(self.busy, [0, 3])
 
@@ -147,8 +152,8 @@ class ScanTests(unittest.TestCase):
         with mock.patch.object(scan.combine, "save", lambda data, folder: saved.append(data) or path.write_text(json.dumps(data))):
             self.go()
             self.go()
-        self.assertEqual(len(saved), 1)
-        self.assertEqual(["challenge" in f for f in saved[0]["findings"]], [False, True])  # What was proven stays.
+        self.assertEqual(len(saved), 2)  # Once for the list with the replay in it, and once to forget the opinions.
+        self.assertEqual(["challenge" in f for f in saved[1]["findings"]], [False, True])  # What was proven stays.
 
     def test_a_refused_account_stops_everything_and_can_go_on(self):
         self.areas = 30
@@ -168,6 +173,22 @@ class ScanTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertNotIn("--app", self.asked("second_opinion.py")[0])
         self.assertIn("can only read", out)
+
+    def test_a_failed_replay_costs_nothing_else(self):
+        self.fail["replay.py"] = (3, "The replay did not work: the copy stopped")
+        code, out, _ = self.go()
+        self.assertEqual(code, 0)
+        self.assertIn("replay: The replay did not work", out)
+        self.assertNotIn("replay", self.asked(" combine ")[0])
+        self.assertIn("--app", self.asked("second_opinion.py")[0])
+        place = self.root / "runs/hunts/my-app-abcdef1-read-replay"
+        place.mkdir()
+        (place / "run.json").write_text('{"finished": false, "error": "The model wrote no usable request."}')
+        self.go()
+        self.assertEqual(len(self.asked("replay.py")), 1)
+        (place / "list.json").write_text("{}")  # The list was fine, only the copy was not.
+        self.go()
+        self.assertEqual(len(self.asked("replay.py")), 2)
 
     def test_draft_reports_are_counted_and_a_failure_does_not_hide_the_list(self):
         for found, part in (([Path("one.md"), Path("two.md")], "Draft reports: 2"), (KeyError("steps"), "could not be written: KeyError")):

@@ -201,6 +201,18 @@ class KitTests(unittest.TestCase):
         self.assertEqual((done.returncode, [item.get("status") for item in found]), (0, [403, None, 200, 200]), done.stderr)
         self.assertIn("error", found[1])
 
+    def test_long_answers_are_compared_without_what_is_new_every_time(self):
+        page = "<p>%s</p>" % ("x" * 2000) + "<input name='csrf_token' value='%s'> MKB012Z mka003z mkb012z and mkb12z <script nonce='%s'>send('" + "ab1_" * 9 + "%s')"
+        one, two = kit.compared(page % ("1a", "2b", "x")), kit.compared(page % ("3c", "4d", "y"))
+        self.assertEqual((one, one["marks"]), (two, ["mka003z", "mkb012z"]))
+        self.assertNotEqual(one["hash"], kit.compared(page.replace("MKB012Z", "MKB013Z", 1) % ("1a", "2b", "x"))["hash"])
+        requests = [{"path": "/notes", "headers": {"X-Key": "${TOKEN_B}"}, "json": {"text": "y" * 3000 + "mkb001z"}, "save": {"NEW": "json:id"}}, {"path": "/notes/${NEW}", "headers": {"X-Key": "${TOKEN_B}"}}]
+        for compare in (True, False):
+            (self.root / "requests.json").write_text(json.dumps({"mark": "MARK", "requests": requests, "compare": compare}))
+            done = subprocess.run([sys.executable, str(KIT / "start.py"), "--ask"], env={**self.environment(), "BUGHUNTER_REQUESTS": str(self.root / "requests.json")}, capture_output=True, text=True, timeout=30)
+            found = [json.loads(line[4:]) for line in done.stdout.splitlines() if line.startswith("MARK")]
+            self.assertEqual((found[1].get("marks"), len(found[1]["body"])), (["mkb001z"], 300) if compare else (None, 1500), done.stderr)
+
     def test_a_proof_sees_the_mark_the_logins_and_uploads(self):
         values = {"mark": "bh0123456789abcdef", "number": 482130}
         requests = [{"path": "/notes", "headers": {"X-Key": "${TOKEN_B}"}, "json": {"text": "{mark}", "n": "{number}"}, "save": {"NEW": "json:id"}, "look": True},
