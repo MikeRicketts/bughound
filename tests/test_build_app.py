@@ -1,7 +1,9 @@
 """Unit tests for setup/build_app.py. No containers or network."""
+import contextlib
 import io
 import json
 from pathlib import Path
+import re
 import sys
 import tarfile
 import tempfile
@@ -112,6 +114,29 @@ class BuildAppTest(unittest.TestCase):
             done.returncode = 1
             with mock.patch.object(b, "docker", return_value=done), self.assertRaisesRegex(b.BuildError, "start the project"):
                 b.share_source({"source": source}, "real-a-proof", "image")
+
+    def test_only_steps_of_app_builds_are_cleared(self):
+        done, shown = mock.Mock(returncode=0, stderr=""), io.StringIO()
+        with mock.patch.object(b, "docker", return_value=done) as asked, contextlib.redirect_stdout(shown):
+            b.tidy()
+            self.assertEqual(shown.getvalue(), "")
+            done.returncode, done.stderr = 1, "no such filter"
+            b.tidy()  # A build does not fail over this.
+        self.assertIn("no such filter", shown.getvalue())
+        command = asked.call_args.args
+        self.assertEqual(command[:2], ("builder", "prune"))
+        self.assertEqual((command[command.index("--filter") + 1], command[command.index("--max-used-space") + 1]), (f'description~="{b.APP_STEPS}"', b.KEPT_STEPS))
+        def steps(text):
+            """The names that Docker gives to the steps that are kept."""
+            lines = [line for line in text.replace("\\\n", " ").splitlines() if re.match(r"(FROM|COPY|ADD|RUN|WORKDIR)\b", line)]
+            return [f"[{number}/{len(lines)}] {line}" for number, line in enumerate(lines, 1) if not line.startswith("FROM")]
+        app = steps(b.dockerfile(self.config(install="npm", start=["node", "x.js"]), "node"))
+        self.assertEqual(len(app), 2)
+        for step in app:
+            self.assertRegex(step, b.APP_STEPS)
+        for file in (ROOT / "docker").rglob("*Dockerfile*"):
+            for step in steps(file.read_text(encoding="utf-8")):
+                self.assertNotRegex(step, b.APP_STEPS)
 
     def test_plain_requirements_are_accepted(self):
         text = ("flask==3.0.0  # web\n\nuvicorn[standard]>=0.30,<1\nx~=1.0 ; python_version < '3.13'\n"

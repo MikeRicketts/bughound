@@ -134,7 +134,7 @@ class ScanTests(unittest.TestCase):
 
     def test_reading_stops_before_the_limit_and_goes_on_with_a_higher_one(self):
         self.areas = 30
-        code, out, _ = self.go("--limit", "5")  # $1.40 is left for reading, and each area costs $0.25.
+        code, out, _ = self.go("--limit", "5.2")  # $1.40 is left for reading, and each area costs $0.25.
         first = len(self.asked("hunt.sh"))
         self.assertEqual(code, 0)
         self.assertLessEqual(first * 0.25, 1.4)
@@ -152,20 +152,20 @@ class ScanTests(unittest.TestCase):
 
     def test_areas_wait_for_the_real_cost_of_the_ones_before(self):
         self.areas, self.cost, self.slow = 9, 0.05, 0.1
-        out = self.go("--limit", "5.2")[1]  # At their most expensive, only three fit at once.
+        out = self.go("--limit", "5.4")[1]  # At their most expensive, only three fit at once.
         self.assertIn("Read 9 of 9 areas", out)
         self.assertEqual(self.busy, [0, 3])
 
     def test_checks_that_are_paid_for_leave_room_for_reading(self):
         self.areas, self.cost = 9, 0.25
-        self.assertIn("were not read", self.go("--limit", "5")[1])
+        self.assertIn("were not read", self.go("--limit", "5.2")[1])
         paid = self.root / "runs/hunts/my-app-abcdef1-all/opinions/1/cost.jsonl"
         paid.parent.mkdir(parents=True)
         paid.write_text('{"event": "settle", "usd": 1.5}\n')
         before = len(self.asked("hunt.sh"))
-        self.go("--limit", "5.2")
+        self.go("--limit", "5.4")
         self.assertGreater(len(self.asked("hunt.sh")), before)
-        self.assertLessEqual(sum(0.25 for _ in self.asked("hunt.sh")) + 1.5, 5.2)
+        self.assertLessEqual(sum(0.25 for _ in self.asked("hunt.sh")) + 1.5, 5.4)
 
     def test_opinions_from_reading_are_asked_again_once_the_app_runs(self):
         self.fail["auto_setup.py"] = (3, "gave up")

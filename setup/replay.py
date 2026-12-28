@@ -148,7 +148,7 @@ class Replay:
         step, rest = self.steps[i], actor if only else owner
         out = {key: value for key, value in step.items() if key in SENT or (saves and key == "wait")}
         out["headers"] = {**{key: value for key, value in step.get("headers", {}).items() if actor or key.lower() not in ("cookie", "authorization")}, **(self.logins.get(step["login"], self.usual) if actor and step.get("login") else {})}
-        text = json.dumps(out).replace("{letter}", rest).replace("{text}", f"mk{letter}{i:03}z")
+        text = json.dumps(out).replace("{letter}", rest).replace("{text}", f"mk{letter}{i:03}z").replace("{password_me}", "{password_%s}" % actor.lower() if actor else "none")
         out = json.loads(NAME.sub(lambda name: "none" if name[2] == "ME" and not actor and name[1] in self.secret else  # A visitor has no sign-in in the address either.
                                   "${%s_%s}" % (name[1], (actor or "A") if name[2] == "ME" else owner if only in (None, name[1]) else rest), text))
         if saves and step.get("save"):

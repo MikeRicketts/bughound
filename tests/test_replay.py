@@ -175,6 +175,10 @@ class ReplayTests(unittest.TestCase):
         self.assertEqual(tried.made(0, "B", "A", "X")["headers"], {"X-Other": "${TOKEN_A}", "Cookie": "c=1", "X-Kind": "1", "X-Key": "${TOKEN_A}"})
         self.assertEqual(replay.sign_in({"checks": [{"path": "/x?key=${TOKEN_B}", "secret": True}]}), {})
 
+    def test_everybody_uses_their_own_password(self):
+        tried = replay.Replay(self.accounts, {"logins": {}, "steps": [{"method": "DELETE", "path": "/users/${USER_OWNER}", "json": {"password": "{password_me}"}}]})
+        self.assertEqual([tried.made(0, "B", actor, "X")["json"]["password"] for actor in ("B", "A", None)], ["{password_b}", "{password_a}", "none"])
+
     def test_an_id_from_a_list_needs_what_was_created_before(self):
         steps = [{"method": "POST", "path": "/games", "json": {"name": "{text}"}}, {"method": "GET", "path": "/clock"}, {"method": "GET", "path": "/games", "save": {"GAME_OWNER": "json:0.id"}}, {"method": "POST", "path": "/games/${GAME_OWNER}/rounds"},
                  {"method": "PUT", "path": "/games/${GAME_OWNER}"}, {"method": "GET", "path": "/games/${GAME_OWNER}", "save": {"ROUND_OWNER": "json:rounds.0"}}, {"method": "POST", "path": "/games/${GAME_OWNER}/end", "last": True}]

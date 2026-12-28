@@ -567,7 +567,7 @@ every entry point with the line that protects it (`"compare"` in the hunt config
 that do the same job and how they differ. The pairs are saved as `compare.json`. It has its own cap of $0.40.
 
 **Replaying requests.** Reading misses a check that is only forgotten in one place. So once the app is set up,
-`setup/scan.py` also runs `setup/replay.py`, for Python apps only so far. DeepSeek writes one ordinary request for every address, for 1 to 10 cents,
+`setup/scan.py` also runs `setup/replay.py`. DeepSeek writes one ordinary request for every address, for 1 to 10 cents,
 and plain code does the rest on fresh copies, for free and in 1 to 10 minutes. Two users each go through the whole list with
 their own records. Then the other user and a visitor open the same pages, send the same changes, and put a single ID of the
 first user into their own requests. Every saved text has a mark, so it is plain where a private one shows up. It also tries
@@ -583,6 +583,18 @@ python3 setup/replay.py runs/snapshots/APP APP
 ```
 
 The list is kept in `runs/hunts/APP-read-replay/list.json`, so running it again costs nothing.
+
+The addresses of a Python app come from its map. Those of a Node app come from `hunter/routes.py`, because a Node app often writes
+an address in pieces that are spread over several files. It puts them together for Express, Koa, Fastify, Hono and NestJS, and for
+Next.js (`pages/api` and `route.ts`), SvelteKit and Nuxt, where the name of the file is the address. The model gets the files with
+the addresses and what those import. A part that the app puts together while it runs is marked, and the model looks it up. Apps with
+a way of their own, such as ThinkJS controllers, tRPC or GraphQL, give no addresses, or not all of them. If there
+are none, the replay says so and the scan goes on without it.
+
+**Disk space.** Docker keeps the steps of every build, up to 7 GB each time a big app is built, and never clears them by itself. So
+after each app build `setup/build_app.py` clears the oldest steps of app builds, until about 20 GB of them are left. Those that an
+image still uses do not count. Images, copies, results and the steps of the tool's own images stay. An app whose steps are gone takes about a minute longer to build again. The disk file
+of WSL on Windows does not get smaller by itself, but the freed space is used again.
 
 **Several requests.** The hunter can put requests before and after the main one, up to 8 in
 all. The planted secret may come back in the main reply or a later one, but not before the

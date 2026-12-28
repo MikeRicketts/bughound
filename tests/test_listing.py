@@ -24,7 +24,7 @@ def step(route, method="GET", **more):
 
 
 class ListingTests(unittest.TestCase):
-    def go(self, *answers):
+    def go(self, *answers, more=None):
         """Runs with these answers of the model. Returns the list, the summary and what was sent."""
         answers, sent = [a if isinstance(a, str) else json.dumps(a) for a in answers], []
         with tempfile.TemporaryDirectory() as folder:
@@ -34,7 +34,10 @@ class ListingTests(unittest.TestCase):
             (root / "repo/store.py").write_text("def load(number):\n    return number\n")
             (root / "repo/unused.py").write_text("SPARE = 1\n")
             (root / "repo/tests/test_app.py").write_text('from app import app\n@app.route("/only-in-tests")\ndef fake():\n    pass\n')
-            (root / "repo/server.js").write_text('app.get("/node", (req, res) => res.send("x"));\n')
+            (root / "repo/page.js").write_text('api.get("/called").then(show);\n')
+            for name, text in (more or {}).items():
+                (root / "repo" / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / "repo" / name).write_text(text)
             snapshot.create(root / "repo", root / "snap")
             client = llm.Client(root / "cost.jsonl", llm.load_config(), sleep=lambda _: None)
 
@@ -56,7 +59,7 @@ class ListingTests(unittest.TestCase):
         opening = sent[0]["messages"][1]["content"]
         for part in ("1. GET", "18. GET", "=== app.py", "=== store.py", "A shop.", "TOKEN_B", 'ready: {"main": ', "addresses 1 to 16."):
             self.assertIn(part, opening)
-        for part in ("unused.py", "only-in-tests", "/node"):
+        for part in ("unused.py", "only-in-tests", "/called"):
             self.assertNotIn(part, opening)
         self.assertIn("addresses 17 to 18.", sent[1]["messages"][-1]["content"])
         self.assertIn("16 (POST); 18 (GET, POST)", sent[2]["messages"][-1]["content"])
@@ -67,11 +70,23 @@ class ListingTests(unittest.TestCase):
         self.assertTrue(found["steps"][-1]["last"])  # Deleting comes at the end, whenever it was written.
         self.assertEqual(found["addresses"][0]["file"], "app.py")
 
-    def test_an_app_without_python_addresses_costs_nothing(self):
-        with mock.patch.object(listing, "addresses", return_value=[]), tempfile.TemporaryDirectory() as folder:
+    def test_a_node_app_gets_its_whole_addresses_and_the_code_behind_them(self):
+        found, summary, sent = self.go({"steps": [step(n, method) for n in range(1, 17) for method in ("GET", "POST")]}, {"steps": [step(n, method) for n in (17, 18) for method in ("GET", "POST")] + [step(19)]}, {"endings": []}, more={
+            "server/index.js": 'const app = require("express")();\napp.use("/api", require("./notes"));\n',
+            "server/notes.js": 'const { load } = require("./db");\nconst router = require("express").Router();\nrouter.get("/notes/:id", (req, res) => res.json(load(req.params.id)));\nmodule.exports = router;\n',
+            "server/db.js": "exports.load = (id) => rows[id];\n", "server/mailer.js": "exports.send = () => {};\n"})
+        self.assertTrue(summary["finished"])
+        opening = sent[0]["messages"][1]["content"]
+        for part in ("19. GET /api/notes/:id (server/notes.js:3)", "=== server/notes.js", "=== server/db.js", "=== server/index.js"):
+            self.assertIn(part, opening)
+        self.assertNotIn("server/mailer.js", opening)
+        self.assertEqual((found["addresses"][18]["path"], found["forgotten"]), ("/api/notes/:id", []))
+
+    def test_an_app_without_addresses_costs_nothing(self):
+        with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             (root / "repo").mkdir()
-            (root / "repo/server.js").write_text('app.get("/node", (req, res) => res.send("x"));\n')
+            (root / "repo/page.js").write_text('api.get("/called").then(show);\n')
             snapshot.create(root / "repo", root / "snap")
             client = llm.Client(root / "cost.jsonl", llm.load_config())
             with mock.patch.object(client, "_send", side_effect=AssertionError("asked a model")):

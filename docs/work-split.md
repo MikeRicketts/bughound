@@ -81,8 +81,8 @@ Each of these still needs the operator's yes.
 
 1. A person repeats one proven bug by hand from its draft report. If that works, the first report can
    go to a project. This is the only way to learn whether developers agree.
-2. The request replay for Node apps. It only understands Python apps, and so do the links between
-   functions that the reader gets.
+2. Links between functions for Node apps. The reader gets them for Python only, so in a Node app it
+   has to look for every function itself.
 3. A real browser in the copies, for bugs that only a page script shows.
 
 ### Rule for hunts with proofs

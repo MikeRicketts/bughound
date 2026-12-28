@@ -62,6 +62,8 @@ HEALTH = {
 }
 TRY_IMAGE = "bughunter/setup-try:latest"
 SOURCES = "bughunter_case_sources"
+KEPT_STEPS = "20GB"  # Of earlier builds, so that the same app is quick to build again.
+APP_STEPS = "COPY root/ /|3/3. WORKDIR |copy /context /|buildkit-session"  # What dockerfile() copies, the step after it, and the archive it comes from. A step stays as long as a later one needs it, so none may be missing here. The tool's own images have other steps.
 REQUIREMENT = re.compile(
     r"[A-Za-z0-9][A-Za-z0-9._-]*(\[[A-Za-z0-9._, -]+\])?"   # name[extras]
     r"(\s*[<>=!~]{1,3}\s*[A-Za-z0-9.*+!]+\s*,?)*"           # versions
@@ -355,6 +357,13 @@ def docker(*args, check=True, **options):
     return result
 
 
+def tidy():
+    """Docker keeps the steps of every build, several GB for a big app, and never clears them by itself. Only steps of app builds go, those that were not used for the longest time first. No image, copy or result needs them."""
+    done = docker("builder", "prune", "--force", "--filter", f'description~="{APP_STEPS}"', "--max-used-space", KEPT_STEPS, check=False, capture_output=True, text=True)
+    if done.returncode:  # The build itself is fine.
+        print(f"The steps of earlier builds could not be cleared, so they go on taking up space: {done.stderr.strip()[-300:]}", flush=True)
+
+
 def public_address(host):
     for item in socket.getaddrinfo(host, 443, socket.AF_INET, socket.SOCK_STREAM):
         if ipaddress.ip_address(item[4][0]).is_global:
@@ -605,6 +614,7 @@ def build(path, trying=False):
             add_app(archive, "root")
     with (out / "context.tar").open("rb") as handle:
         docker("build", "--pull=false", "--network", "none", "-t", tag, "-", stdin=handle)
+    tidy()
     for leftover in out.glob("*.tar"):
         if not trying or leftover.name not in ("packages.tar", "tool.tar", "databases.tar", "prisma.tar"):
             leftover.unlink()

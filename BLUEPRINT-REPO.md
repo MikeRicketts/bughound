@@ -96,6 +96,7 @@ In `hunter/`:
 | `hunt.py` | One hunt or reading of one area, with the second look at what was dismissed |
 | `compare.py` | Compare the places that do the same job |
 | `prepare.py`, `listing.py` | How to start an app with practice accounts, and one ordinary request for every address |
+| `routes.py` | The whole addresses of a Node app, put together from several files by plain code |
 | `combine.py`, `group.py` | One ranked list, public reports marked, findings that one fix would solve folded together |
 | `challenge.py`, `confirm.py` | The second opinion, and the plain code that decides whether its test proves the bug |
 | `report.py`, `score.py` | Reports from saved results, and the benchmark table |
