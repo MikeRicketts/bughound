@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Set up a new Python app with two practice accounts, with a cheap model filling in the details.
+"""Set up a new Python or Node app with two practice accounts, with a cheap model filling in the details.
 
     ./setup/use-real-keys.sh
     python3 setup/auto_setup.py SNAPSHOT NAME
@@ -32,7 +32,8 @@ CASE = "project-access"
 MAX_TRIES, MAX_CHECKS = 8, 16  # Tries that were built, and suggestions in total.
 CHECK_SECONDS, BUILD_SECONDS = 150, 1500
 MAX_LINE, SHOWN = 100_000, 5000
-APP_FIELDS = {"packages", "requirements", "directory", "build", "python", "postgres", "redis"}
+SHARED_FIELDS = {"directory", "build", "postgres", "redis", "writable"}
+APP_FIELDS = {"pip": SHARED_FIELDS | {"packages", "requirements", "python"}, "node": SHARED_FIELDS | {"node", "dev", "only"}}
 
 spec = importlib.util.spec_from_file_location("kit_start", ROOT / "docker/kit/start.py")
 kit = importlib.util.module_from_spec(spec)
@@ -115,11 +116,12 @@ class Setup:
         app, accounts, notes = message.get("app"), message.get("accounts"), message.get("notes")
         if not isinstance(app, dict) or not isinstance(accounts, dict) or not isinstance(notes, str):
             return False, "app and accounts must be objects, and notes must be text."
-        if set(app) - APP_FIELDS:
-            return False, f"app may only have: {', '.join(sorted(APP_FIELDS))}. Put the start command and settings in accounts."
+        fields = APP_FIELDS["node" if "node" in app else "pip"]
+        if set(app) - fields:
+            return False, f"app may only have: {', '.join(sorted(fields))}. Put the start command and settings in accounts."
         saved = self.folder / "proof/accounts.json"
         saved.write_text(json.dumps(accounts, indent=1) + "\n", encoding="utf-8")
-        config = {"case": CASE, "source": str(self.source), "install": "pip", **app, "start": ["python3", "/opt/bughunter/start.py"], "proof_files": "proof"}
+        config = {"case": CASE, "source": str(self.source), **({} if "node" in app else {"install": "pip"}), **app, "start": ["python3", "/opt/bughunter/start.py"], "proof_files": "proof"}
         (self.folder / "app.json").write_text(json.dumps(config, indent=1) + "\n", encoding="utf-8")
         copy_kit(self.folder)
         try:
@@ -136,7 +138,8 @@ class Setup:
             self.built = key
         code, text = tail(check_command(build_app.TRY_IMAGE), CHECK_SECONDS, json.dumps({"accounts": accounts}).encode(), ["docker", "rm", "-f", CHECK])
         if code:
-            return False, f"It was installed, but the setup failed. The end of the output:\n{text}"
+            ran = "; ".join(" ".join(command).split("\n")[0][:100] for command in app.get("build", []))
+            return False, f"It was installed, but the setup failed. The commands of build that ran: {ran or 'none'}. The end of the output:\n{text}"
         (self.folder / "hunt.json").write_text(json.dumps({"cases": {"idor": CASE}, "notes": hunt_notes(accounts, notes)}, indent=1) + "\n", encoding="utf-8")
         return True, "It passed: the app runs, both users are signed in, B sees the secret and A does not. Finish now."
 

@@ -1,13 +1,13 @@
 # Repo-First AI Bug Hunter: Blueprint
 
-**Status:** draft 8, 2026-12-26 (brought in line with what is built). This is a separate design from `BLUEPRINT.md` and `BLUEPRINT-v1.6.md`.
+**Status:** draft 8, 2026-12-27 (brought in line with what is built). This is a separate design from `BLUEPRINT.md` and `BLUEPRINT-v1.6.md`.
 **[VERIFY]** marks a fact to check before relying on it.
 
-**Current status:** One command takes a Python web app from its GitHub address to a ranked list
-and draft reports. It has shown 36 findings on local copies of eight real projects, and a few of
+**Current status:** One command takes a Python or Node web app from its GitHub address to a ranked list
+and draft reports. It has proven 55 findings on local copies of ten real projects, and a few of
 them overlap. A person still has to check them, and none has been reported, so no developer has
-confirmed one. Node apps are still set up by hand, and nobody knows yet how many bugs the tool
-misses. `docs/work-split.md` has the next steps, and `docs/review-log.md` the test results.
+confirmed one. Automatic setup of Node apps is new, and no Node app has had a full scan with it yet.
+Nobody knows yet how many bugs the tool misses. `docs/work-split.md` has the next steps, and `docs/review-log.md` the test results.
 
 ## 1. Goal
 
@@ -101,7 +101,7 @@ In `hunter/`:
 | `report.py`, `score.py` | Reports from saved results, and the benchmark table |
 | `manager.py`, `verify.py`, `sandbox.py`, `prove.py`, `verdict.py`, `final_check.py` and others | The manager and verifier containers, and the hunter's client for them |
 
-In `setup/`: `scan.py` runs all stages. `auto_setup.py`, `build_app.py`, `replay.py`, `second_opinion.py`, `drafts.py` and `overview.py` are the stages, and each can run by itself. `known_answers.py` measures the second opinion on findings with known answers.
+In `setup/`: `scan.py` runs all stages. `auto_setup.py`, `build_app.py`, `replay.py`, `second_opinion.py`, `drafts.py` and `overview.py` are the stages, and each can run by itself. `poc.py` writes the short script of a draft, and `try_bug.py` shows a proven bug to a person on a fresh copy. `known_answers.py` measures the second opinion on findings with known answers.
 
 ### 3.1 Snapshot
 
@@ -401,14 +401,14 @@ Roles, prices and caps live in `hunter/config.json`, so swapping a model never n
 
 Stop after each step, show real output and wait for approval.
 
-Where they stand on 2026-12-26. The plans below are kept as they were written.
+Where they stand on 2026-12-27. The plans below are kept as they were written.
 
 | Milestone | State |
 |---|---|
 | 1. Five-bug trial | Passed: 4 of 5 known bugs found and proved, no false proof. The fifth app was not set up. The ranking and escalation parts were dropped |
 | 2. Ready to report | Built: second opinion, merging, draft reports with a script. Not shown yet: that a reader can repeat a bug from its report alone |
 | 3. Real benchmark | Replaced by smaller tests: 16 recently fixed bugs for reading, 15 findings for checking, and two old app versions scanned in full. Nothing was compared with semgrep |
-| 4. Projects it has not seen | Under way: eight projects with something shown, three with nothing shown. Setup is automatic for Python apps, so the half-day rule no longer matters there. No report sent yet |
+| 4. Projects it has not seen | Under way: ten projects with something proven, one with nothing proven. Setup is automatic for Python apps, so the half-day rule no longer matters there. No report sent yet |
 
 ### Milestone 1: five-bug trial
 
@@ -497,7 +497,7 @@ Five cases is a weak filter: even a tool with only a 20% chance of finding each 
 ## 8. Known limits
 
 - Bugs needing several steps, unusual configuration or deep business knowledge will often be missed.
-- Apps that are hard to run locally are effectively out of reach. For Node apps, a person has to do the setup.
+- Apps that are hard to run locally are effectively out of reach. That includes apps that need MongoDB or MySQL, and packages that need system libraries.
 - The reader can still miss checks that one action has and a similar one lacks, and problems in single sign-on. Its instructions name both since 2026-12-26, but that was only tried on four areas, and the two bugs it found there were known.
 - Popular projects are already being searched by other people with AI tools, so duplicates are likely.
 - A clean result means "nothing found in what was checked", not "secure".
@@ -512,7 +512,7 @@ hunter/                  the modules in Section 3
 hunter/config.json       model roles, prices, limits
 prompts/                 hunt.md, challenge.md, group.md, replay.md, setup.md
 docker/                  one Dockerfile per container we write, compose.yaml, the practice apps (cases/)
-docker/kit/              starts any Python app with practice accounts, for set-up, replay and proofs
+docker/kit/              starts any Python or Node app with practice accounts, for set-up, replay and proofs
 setup/                   the scan and its stages, distro setup scripts, firewall rules
 tests/                   29 test files for the containers, and unit tests
 docs/                    who does what, the review log, finished plans

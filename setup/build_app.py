@@ -12,6 +12,7 @@
 The app's own Dockerfile is never used. Archives from the containers are checked
 and rewritten here, but never unpacked on this machine. See setup/README.md.
 """
+import contextlib
 import hashlib
 import io
 import ipaddress
@@ -25,6 +26,8 @@ import sys
 import tarfile
 import tomllib
 
+import node_app
+
 ROOT = Path(__file__).resolve().parent.parent
 UID = 10001
 MAX_FILES = 200_000
@@ -33,10 +36,12 @@ DOWNLOAD_SECONDS = 900
 BUILD_SECONDS = 1200
 CONTAINER = "bughunter-app-builder"
 FIELDS = {"case", "source", "directory", "install", "requirements", "packages", "dev",
-          "build", "start", "env", "smoke", "proof_files", "workspaces", "base", "python", "postgres", "redis"}
+          "build", "start", "env", "smoke", "proof_files", "workspaces", "base", "python", "postgres", "redis", "node", "only", "writable"}
 INSTALLERS = {
     "npm": ("NODE_IMAGE", ["registry.npmjs.org"]),
     "yarn": ("NODE_IMAGE", ["registry.yarnpkg.com", "registry.npmjs.org"]),
+    "pnpm": ("NODE_24_IMAGE", ["registry.npmjs.org"]),
+    "yarn4": ("NODE_24_IMAGE", ["registry.yarnpkg.com", "registry.npmjs.org"]),
     "pip": ("PYTHON_IMAGE", ["pypi.org", "files.pythonhosted.org"]),
 }
 # PostgreSQL as an ordinary Python package. docker/kit/start.py starts it when it is there.
@@ -111,11 +116,12 @@ def load_config(path):
         raise BuildError("base only works with install \"image\"")
     if "python" in config and (config["install"] != "pip" or config["python"] not in PYTHONS):
         raise BuildError(f"python must be one of {', '.join(PYTHONS)}, as text, and only works with install \"pip\"")
-    if "postgres" in config and (config["install"] != "pip" or not isinstance(config["postgres"], bool)):
-        raise BuildError("postgres must be true or false, and only works with install \"pip\"")
-    if "redis" in config and (config["install"] != "pip" or not isinstance(config["redis"], bool)):
-        raise BuildError("redis must be true or false, and only works with install \"pip\"")
-    if config.get("redis") and config.get("python") not in REDIS_PYTHONS:
+    if "node" in config and (config["install"] in ("pip", "image") or config["node"] not in node_app.NODES):
+        raise BuildError(f"node must be one of {', '.join(node_app.NODES)}, as text, and only works for Node apps")
+    for name in ("postgres", "redis"):
+        if name in config and (config["install"] != "pip" and "node" not in config or not isinstance(config[name], bool)):
+            raise BuildError(f"{name} must be true or false, and only works with install \"pip\" or with node")
+    if config.get("redis") and config["install"] == "pip" and config.get("python") not in REDIS_PYTHONS:
         raise BuildError(f"redis only works here with python set to {' or '.join(REDIS_PYTHONS)}")
     if "workspaces" in config:
         if config["install"] != "npm" or config["directory"] != ".":
@@ -124,16 +130,27 @@ def load_config(path):
             inside = PurePosixPath(name)
             if inside.is_absolute() or ".." in inside.parts or not (source / inside / "package.json").is_file():
                 raise BuildError(f"no package.json in workspace {name}")
+    if "only" in config:
+        if config["install"] not in ("npm", "pnpm", "yarn4"):
+            raise BuildError("only works with npm, pnpm and Yarn 4")
+        config["only"] = [name for name in strings(config["only"], "only") if posixpath.normpath(name) != "."]  # The top package always comes along.
+        if not config["only"]:
+            raise BuildError("only must name the folder of a part, such as apps/server")
+        for name in config["only"]:
+            if not node_app.inside(name) or not (source / directory / name / "package.json").is_file():
+                raise BuildError(f"no package.json in {name}, seen from directory")
+    if "writable" in config:
+        for name in strings(config["writable"], "writable"):
+            if not node_app.inside(name) or (source / name).is_file():
+                raise BuildError("writable must list folders inside the project, seen from its top folder")
     return config
 
 
 def detect(folder):
-    if (folder / "pnpm-lock.yaml").is_file():
-        raise BuildError("pnpm apps are not supported yet")
-    for name, tool in (("package-lock.json", "npm"), ("npm-shrinkwrap.json", "npm"),
-                       ("yarn.lock", "yarn"), ("requirements.txt", "pip"), ("pyproject.toml", "pip")):
-        if (folder / name).is_file():
-            return tool
+    if found := node_app.detect(folder):
+        return found
+    if (folder / "requirements.txt").is_file() or (folder / "pyproject.toml").is_file():
+        return "pip"
     raise BuildError("found no lockfile or requirements; set \"install\" in the config")
 
 
@@ -215,6 +232,11 @@ def install_plan(config):
         command = ["npm", "ci" if lock else "install", "--ignore-scripts", "--no-audit", "--no-fund",
                    "--include=dev" if dev else "--omit=dev"]
         return {posixpath.join("app", name): (folder / name).read_bytes() for name in names}, command, "app"
+    if tool in ("pnpm", "yarn4") or tool == "npm" and lock and node_app.has_workspaces(folder):
+        if node_app.detect(folder) != tool:
+            raise BuildError(f"{tool} found no lockfile in this folder")
+        files = node_app.workspace_files(folder, tool)
+        return {posixpath.normpath(posixpath.join("app", config["directory"], name)): content for name, content in files.items()}, node_app.command(config, folder), "app"
     if lock is None:
         raise BuildError(f"{tool} needs {' or '.join(locks)}")
     # Only these two files are sent, so an .npmrc or .yarnrc in the app has no effect.
@@ -233,7 +255,7 @@ class Archive:
 
     def __init__(self, path):
         self.tar = tarfile.open(path, "w")
-        self.names, self.bytes = set(), 0
+        self.names, self.bytes, self.moved = set(), 0, {}
 
     def __enter__(self):
         return self
@@ -241,7 +263,17 @@ class Archive:
     def __exit__(self, *_):
         self.tar.close()
 
+    def writable(self, folder, name):
+        """Only /tmp can be written once the app runs. The folder becomes a link to it, and docker/kit/start.py puts its files there."""
+        link, kept = posixpath.join(folder, name), posixpath.join("root/opt/bughunter/writable", name)
+        self._add(link, tarfile.SYMTYPE, 0o777, link=f"/tmp/writable/{name}")
+        self.moved[link] = kept
+        self._add(kept, tarfile.DIRTYPE, 0o755)
+
     def _add(self, name, kind, mode, data=None, size=0, link=""):
+        for old, new in self.moved.items():
+            if name == old or name.startswith(old + "/"):
+                name = new + name[len(old):]
         if name in self.names:
             return
         self.names.add(name)
@@ -350,7 +382,7 @@ class Box:
 
     def run(self, command, seconds, folder=".", env=None):
         extra = [part for k, v in (env or {}).items() for part in ("--env", f"{k}={v}")]
-        print("+", " ".join(command), flush=True)
+        print("+", " ".join(command).strip().splitlines()[0][:300], flush=True)
         try:
             docker("exec", *extra, "--workdir", posixpath.join("/work", folder), CONTAINER, *command,
                    timeout=seconds)
@@ -372,13 +404,15 @@ class Box:
             raise BuildError(f"could not copy {folder} out of the container")
 
 
-def dockerfile(config, image):
+def dockerfile(config, image, places=None):
     folder = posixpath.normpath(posixpath.join("/app", config["directory"]))
     env = dict(BASE_ENV)
     if config["install"] == "pip":
         env.update(PYTHONDONTWRITEBYTECODE="1", PYTHONUNBUFFERED="1",
                    PATH="/deps/bin:/usr/local/bin:/usr/bin:/bin")
-    env.update(config["env"])
+    elif "node" in config:
+        env.update(node_app.settings(node_app.tool(config, config["source"] / config["directory"])), PATH=f"{folder}/node_modules/.bin:/deps/tool/node_modules/.bin:/usr/local/bin:/usr/bin:/bin")
+    env.update({**(places or {}), **config["env"]})
     health = json.dumps(HEALTH["python" if config["install"] == "pip" or config["install"] == "image" and config["start"][0] != "node" else "node"])
     # json.dumps gives Docker's quoting, except that Docker also expands "$".
     lines = [f"FROM {image}"]
@@ -402,32 +436,92 @@ def stop_neighbours():
     return stopped
 
 
-def download(config, image, registries, out):
-    """Returns the folder that was filled, saved in packages.tar."""
-    files, command, produced = install_plan(config)
-    with Archive(out / "manifest.tar") as archive:
-        for name, content in files.items():
-            archive.data(name, content)
-    wanted = hashlib.sha256(json.dumps([image, command, {name: content.decode("utf-8", "replace") for name, content in files.items()}]).encode()).hexdigest()
-    saved = out / "packages.sha256"
-    if (out / "packages.tar").is_file() and saved.is_file() and saved.read_text() == wanted:
-        print("1. Download: the same packages are already here", flush=True)
-        return produced
+@contextlib.contextmanager
+def fetching(out, name, wanted):
+    """Whether something has to be downloaded. What came from the same request is used again."""
+    saved, wanted = out / f"{name}.sha256", hashlib.sha256(json.dumps(wanted).encode()).hexdigest()
+    if (out / f"{name}.tar").is_file() and saved.is_file() and saved.read_text() == wanted:
+        yield False
+        return
     saved.unlink(missing_ok=True)
-    print(f"1. Download packages with {config['install']} (internet, no app code runs)", flush=True)
     stopped = stop_neighbours()
     try:
-        with Box(image, "bughunter_build_egress", [(h, public_address(h)) for h in registries]) as box:
-            box.send(out / "manifest.tar")
-            box.run(["mkdir", "-p", produced], 30)
-            box.run(command, DOWNLOAD_SECONDS, "app" if produced == "app" else ".", env={"TMPDIR": "/work", "YARN_CACHE_FOLDER": "/work/.cache",
-                                                    "NPM_CONFIG_CACHE": "/work/.cache"})
-            box.fetch(produced, out / "packages.tar")
+        yield True
         saved.write_text(wanted)
     finally:
         if stopped:
             docker("start", *stopped, stdout=subprocess.DEVNULL)
+
+
+def have(image):
+    # Building our own images does not leave their base image behind to run from.
+    if docker("image", "inspect", image, check=False, capture_output=True).returncode:
+        print(f"Fetch the pinned base image {image}", flush=True)
+        docker("pull", "--quiet", image)
+
+
+def download(config, image, registries, out):
+    """Returns the folder that was filled, saved in packages.tar."""
+    files, command, produced = install_plan(config)
+    tool = node_app.tool(config, config["source"] / config["directory"])
+    if tool:
+        files.update(node_app.tool_files(tool))
+    prisma = config["install"] != "pip" and any(b"@prisma/engines" in content for content in files.values())
+    registries = [*registries, *([node_app.PRISMA_HOST] if prisma else [])]
+    with Archive(out / "manifest.tar") as archive:
+        for name, content in files.items():
+            archive.data(name, content)
+    with fetching(out, "packages", [image, command, node_app.PRISMA * prisma, {name: content.decode("utf-8", "replace") for name, content in files.items()}]) as needed:
+        if not needed:
+            print("1. Download: the same packages are already here", flush=True)
+            return produced
+        print(f"1. Download packages with {config['install']} (internet, no app code runs)", flush=True)
+        (out / "prisma.tar").unlink(missing_ok=True)
+        with Box(image, "bughunter_build_egress", [(h, public_address(h)) for h in registries]) as box:
+            box.send(out / "manifest.tar")
+            box.run(["mkdir", "-p", produced], 30)
+            env = {"TMPDIR": "/work", "YARN_CACHE_FOLDER": "/tmp/cache", "NPM_CONFIG_CACHE": "/tmp/cache", **(node_app.settings(tool) if tool else {})}
+            if tool:
+                box.run(["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"], 300, "tool", env=env)
+            box.run(command, DOWNLOAD_SECONDS, posixpath.join("app", config["directory"]) if produced == "app" else ".", env=env)
+            if prisma:
+                box.run(["python3", "-I", "-c", node_app.PRISMA, produced], 300)
+                box.fetch("prisma", out / "prisma.tar")
+            box.fetch(produced, out / "packages.tar")
+            if tool:
+                box.fetch("tool", out / "tool.tar")
     return produced
+
+
+def databases(config, out):
+    """PostgreSQL and Redis for a Node app. They come from Python packages, and only their programs are used."""
+    wanted = [name for name, on in ((POSTGRES, config.get("postgres")), (REDIS, config.get("redis"))) if on]
+    if "node" not in config or not wanted:
+        return False
+    image = base_images()["PYTHON_IMAGE"]
+    have(image)
+    with fetching(out, "databases", [image, wanted]) as needed:
+        if needed:
+            print("1. Download the database programs (internet, no app code runs)", flush=True)
+            with Box(image, "bughunter_build_egress", [(h, public_address(h)) for h in INSTALLERS["pip"][1]]) as box:
+                box.run(["pip", "install", "--no-cache-dir", "--disable-pip-version-check", "--no-input", "--no-deps", "--only-binary=:all:", "--target", "deps", *wanted],
+                        DOWNLOAD_SECONDS, env={"TMPDIR": "/work"})
+                box.fetch("deps", out / "databases.tar")
+    return True
+
+
+def prisma_places(out, folder):
+    """Settings that tell Prisma where its programs are."""
+    if not (out / "prisma.tar").is_file():
+        return {}
+    with tarfile.open(out / "prisma.tar", "r:") as programs:
+        return {node_app.PRISMA_PLACES[name]: f"{folder}/prisma/{name}" for name in (posixpath.basename(item.name) for item in programs if item.isreg()) if name in node_app.PRISMA_PLACES}
+
+
+def native(archive):
+    """Folders of downloaded packages that have to be compiled."""
+    with tarfile.open(archive, "r:") as packages:
+        return node_app.to_compile([posixpath.normpath(item.name) for item in packages if item.isreg() or item.islnk()])
 
 
 def build(path, trying=False):
@@ -439,33 +533,47 @@ def build(path, trying=False):
         image = config["base"]
     else:
         variable, registries = INSTALLERS[config["install"]]
-        image = base_images()[PYTHONS[config["python"]] if "python" in config else variable]
-    # Building our own images does not leave their base image behind to run from.
-    if docker("image", "inspect", image, check=False, capture_output=True).returncode:
-        print(f"Fetch the pinned base image {image}", flush=True)
-        docker("pull", "--quiet", image)
+        image = base_images()[PYTHONS[config["python"]] if "python" in config else node_app.NODES[config["node"]] if "node" in config else variable]
+    have(image)
     out = Path(path).resolve().parent / "build"
     out.mkdir(exist_ok=True)
-    produced = None
+    produced, compiled, with_databases = None, [], databases(config, out)
     if not published:
         produced = download(config, image, registries, out)
+        compiled = native(out / "packages.tar") if "node" in config else []
+    tool = None if published else node_app.tool(config, config["source"] / config["directory"])
+    extras = [out / "tool.tar"] * bool(tool) + [out / "prisma.tar"] * (out / "prisma.tar").is_file()
+    steps = config.get("build") or compiled
     prefix = produced if produced in ("deps", "app") else posixpath.normpath(
         posixpath.join("app", config["directory"], "node_modules"))
 
     def add_app(archive, base):
+        if tool:  # The first file of a name stays.
+            package = posixpath.join(config["directory"], "package.json")
+            archive.data(posixpath.normpath(posixpath.join(base, "app", package)), node_app.any_version(config["source"] / package))
         archive.folder(config["source"], posixpath.join(base, "app"))
         if produced:
             archive.archive(out / "packages.tar", posixpath.join(base, posixpath.dirname(prefix)))
 
-    if config.get("build"):
+    if steps:
         print("2. Build (app code runs, no network)", flush=True)
         with Archive(out / "input.tar") as archive:
             add_app(archive, "")
+            for extra in extras:
+                archive.archive(extra)
+            if "node" in config:
+                archive.data("fonts.js", node_app.FONTS.encode())
         with Box(image, "none") as box:
             box.send(out / "input.tar")
             env = {"npm_config_nodedir": "/usr/local", "PYTHONPATH": "/work/deps",
-                   "PATH": "/work/deps/bin:/usr/local/bin:/usr/bin:/bin", **config["env"]}
-            for step in config["build"]:
+                   "PATH": "/work/deps/bin:/usr/local/bin:/usr/bin:/bin"}
+            if "node" in config:
+                env = {**node_app.settings(tool), "npm_config_nodedir": "/usr/local", "JOBS": "2", "NEXT_FONT_GOOGLE_MOCKED_RESPONSES": "/work/fonts.js", "PATH": posixpath.normpath(posixpath.join("/work/app", config["directory"], "node_modules/.bin"))
+                       + ":/work/tool/node_modules/.bin:/usr/local/bin:/usr/bin:/bin"}
+            env.update({**prisma_places(out, "/work"), **config["env"]})
+            if compiled:
+                box.run(["python3", "-I", "-c", node_app.COMPILE, *(posixpath.join("/work", posixpath.dirname(prefix), folder) for folder in compiled)], BUILD_SECONDS, env=env)
+            for step in config.get("build", []):
                 box.run(step, BUILD_SECONDS, posixpath.join("app", config["directory"]), env)
             box.fetch("app", out / "built.tar")
     else:
@@ -473,16 +581,23 @@ def build(path, trying=False):
 
     print("3. Make the image (nothing runs)", flush=True)
     with Archive(out / "context.tar") as archive:
-        archive.data("Dockerfile", dockerfile(config, image).encode())
+        archive.data("Dockerfile", dockerfile(config, image, prisma_places(out, "/deps")).encode())
         if "proof_files" in config:
             archive.folder(config["proof_files"], "root/opt/bughunter")
+        for name in config.get("writable", []):
+            archive.writable("root/app", name)
+        if with_databases:
+            archive.archive(out / "databases.tar", "root")
+        for extra in extras:
+            archive.archive(extra, "root/deps")
         if produced == "deps":
             # A .pth file puts packages after the standard library, so none can replace it.
             version = re.search(r"python:(\d+\.\d+)", image)[1]
             archive.data(f"root/usr/local/lib/python{version}/site-packages/app.pth", b"/deps\n")
+        if produced == "deps" or "node" in config:
             # PostgreSQL refuses to start for a user without a name.
             archive.data("root/etc/passwd", f"root:x:0:0:root:/root:/bin/sh\nnobody:x:65534:65534:nobody:/nonexistent:/bin/false\napp:x:{UID}:{UID}:app:/tmp:/bin/false\n".encode())
-        if config.get("build"):
+        if steps:
             archive.archive(out / "built.tar", "root")
             if produced == "deps":
                 archive.archive(out / "packages.tar", "root")
@@ -491,7 +606,7 @@ def build(path, trying=False):
     with (out / "context.tar").open("rb") as handle:
         docker("build", "--pull=false", "--network", "none", "-t", tag, "-", stdin=handle)
     for leftover in out.glob("*.tar"):
-        if not trying or leftover.name != "packages.tar":
+        if not trying or leftover.name not in ("packages.tar", "tool.tar", "databases.tar", "prisma.tar"):
             leftover.unlink()
     if trying:
         print(f"Built {tag}")

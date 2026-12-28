@@ -10,7 +10,7 @@ instructions take precedence and stages require approval.
   list and draft reports. `README.md` lists what works and what is new.
 - DeepSeek reads. Kimi checks every finding rated critical, high or medium, proven or not.
   Plain code decides what is proven.
-- It has shown 36 findings on local copies of eight real projects. A person still has to
+- It has proven 55 findings on local copies of ten real projects. A person still has to
   check them. None has been reported.
 - Container foundation is isolated and fail-closed. Targets use `runsc`; only
   manager has the Docker socket, only Ollama has the GPU, and only agent has
@@ -28,7 +28,7 @@ instructions take precedence and stages require approval.
 Read `docs/work-split.md` before starting. It says which work belongs to Claude Code,
 which belongs to the other agent, and what each is waiting for.
 ## Not built and next step
-Node apps cannot be set up automatically. Escalation, local models and the deserialization
+Automatic setup covers Python apps, and since 2026-12-27 Node apps too. Escalation, local models and the deserialization
 practice pair do not exist. The next steps are in `docs/work-split.md`; each still needs
 operator approval.
 

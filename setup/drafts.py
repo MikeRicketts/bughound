@@ -10,9 +10,9 @@ nothing. A report that exists is kept, because a person may have edited it; --ag
 Nothing is sent to anyone. Bugs that the project's own guides may describe as intended get no draft.
 """
 import argparse
-import ast
 import html
 import json
+import os
 from pathlib import Path
 import re
 import sys
@@ -23,11 +23,10 @@ ROOT = auto_setup.ROOT
 sys.path.insert(0, str(ROOT / "hunter"))
 import combine
 import confirm
+import poc
 import report
 import second_opinion
 
-KIT = ROOT / "docker/kit/start.py"
-NEEDED = ("fill", "signed", "tokens", "pick", "pack", "sheet", "multipart", "remember", "along", "send", "volley", "Tags", "leads_to")
 LOGIN = re.compile(r"(?i)cookie|authorization|csrf|xsrf|token|api-?key|session|referer|origin|content-type|hx-request|^accept$")
 RESULTS = {  # What happens, and what should happen.
     "read": ("The attacker gets data that is private to somebody else.", "The app should refuse the request, or leave that data out."),
@@ -48,116 +47,6 @@ RESULTS = {  # What happens, and what should happen.
 SHOWN = {"redirect": "**The app redirects to the other site.**", "markup": "**The tag is live on this page.**", "file_read": "**The answer contains the server's file.**",
          "file_write": "**The file is there.**", "server_runs": "**The answer contains the calculated result.**", "server_opens": "**The server has opened the address.**", "busy": "**The server keeps working on this one request.**", "at_once": "**It contains that text more often than the app allows.**", "write": "**The attacker's text is on this page.**",
          "other_site": "**It worked: the answer now contains that text.**", "removed": "**It is gone: the answer does not contain that text any more.**", "read": "**The answer contains that private text.**", "ended": "**It still works: the answer contains that text.**", "default_key": "**The app accepts the token, and the answer contains that private text.**"}
-SCRIPT = '''#!/usr/bin/env python3
-"""%(title)s
-
-Sends the requests from the report to a copy of the app on THIS computer, and says whether the bug is there.
-
-    python3 %(name)s PORT
-
-Use a fresh test copy without real data: it creates accounts and records.%(note)s
-Python 3 only, nothing to install.
-"""
-import base64
-import hmac
-import html.parser
-import http.client
-import io
-import json
-import re
-import secrets
-import sys
-import threading
-import time
-from urllib.parse import quote_plus, urlsplit
-from xml.sax.saxutils import escape
-import zipfile
-
-KIND = %(kind)r
-LIMIT = %(limit)r  # For at_once: how often the text is there after the same requests one after the other.
-KEY = json.loads(%(key)r)  # For default_key: the key that the project ships, and what the token says.
-SETUP = json.loads(%(setup)r)
-PROOF = json.loads(%(proof)r)
-USED = re.compile(%(used)r)
-MAX_REPLY = 4 * 1024 * 1024
-PASSWORDS = {"password_a": "Practice-pass-A1", "password_b": "Practice-pass-B1", "password_c": "Practice-pass-C1", "password_admin": "Practice-pass-Admin1"}
-
-
-class SetupError(Exception):
-    pass
-
-
-%(functions)s
-
-
-def shows(step, status, headers, body, names):
-    """Whether this answer shows what the proof is about."""
-    if KIND == "busy":
-        return names["seconds"] >= 5
-    if KIND == "at_once" and step.get("decides"):
-        return body.count(names["mark"]) > LIMIT
-    if KIND == "redirect":
-        place = next((value for name, value in headers if name.lower() == "location"), None)
-        return 300 <= status < 400 and any((leads_to(place, scheme) or "").endswith("%(outside)s") for scheme in ("https", "http"))
-    if KIND == "markup" and step.get("decides"):
-        tags = Tags(names["mark"])
-        tags.feed(body)
-        return tags.found
-    if KIND == "server_runs":
-        return str(names["number"] * names["number2"]) in body.replace(",", "")
-    return names["mark"] in body or bool(re.search(rf"(?<!\\d){names['number']}(?!\\d)", body))
-
-
-def main():
-    if len(sys.argv) != 2 or not sys.argv[1].isdigit():
-        sys.exit(__doc__)
-    names = {**PASSWORDS, "secret": secrets.token_hex(8), "mark": "bh" + secrets.token_hex(8), "number": 100_000 + secrets.randbelow(900_000), "number2": 100_000 + secrets.randbelow(900_000)}
-    good = True
-    for part, steps in (("Setup", SETUP), ("Request", PROOF)):
-        for number, step in enumerate(steps, 1):
-            time.sleep(step.get("wait", 0))
-            for _ in range(2 if KIND == "busy" and step.get("control") else 1):  # The first use of a page can be slow.
-                began = time.monotonic()
-                if KEY and "token}" in json.dumps(step):
-                    names.update(tokens(KEY, names))
-                try:
-                    if step.get("times"):
-                        (status, headers, body), _ = volley(int(sys.argv[1]), {**step, "together": True}, names)
-                    else:
-                        status, headers, body = send(int(sys.argv[1]), step, names)
-                except TimeoutError:
-                    status, headers, body = 0, [], ""  # No answer within 15 seconds.
-                names["seconds"] = time.monotonic() - began
-                if names["seconds"] < 1:
-                    break
-            for name, source in step.get("save", {}).items():
-                names[name] = pick(source, status, headers, body)
-                if names[name] in (None, ""):
-                    sys.exit(f"{part} {number} ({step['path']}) was answered with {status}, and {name} is not in the answer. This says nothing about the bug.")
-            if part == "Setup":
-                continue
-            expect, shown = step.get("expect") or ("shows" if step.get("decides") else "hides" if step.get("control") and KIND in ("redirect", "busy") else None), shows(step, status, headers, body, names)
-            right = True if expect is None else shown if expect == "shows" else not shown and (expect == "hides" or status in (401, 403, 404) or 300 <= status < 400 or KIND == "default_key" and status in (400, 422))
-            if step.get("decides") and (KIND == "removed" or KIND == "other_site" and expect == "hides"):  # A redirect may only mean that this person is signed out.
-                right = right and (200 <= status < 300 or status in (404, 410))
-            good = good and right
-            print(f"{number}. {step['as']}: {step.get('method', 'GET')} {step['path']} -> {status}" + ("" if expect is None else f", {'shows it' if shown else 'does not show it'}") + ("" if right else "  <- not as in the report"))
-    print("\\nThe bug is there." if good else "\\nThe bug was not shown.")
-    return 0 if good else 1
-
-
-if __name__ == "__main__":
-    sys.exit(main())
-'''
-
-
-def functions():
-    """The parts of the kit that send a request, so the script does exactly what the proof did."""
-    parts = {}
-    for path in (Path(confirm.__file__), KIT):
-        source = path.read_text(encoding="utf-8")
-        parts.update({node.name: ast.get_source_segment(source, node) for node in ast.parse(source).body if isinstance(node, (ast.FunctionDef, ast.ClassDef))})
-    return "\n\n\n".join(parts[name] for name in NEEDED)
 
 
 def used(steps):
@@ -176,20 +65,7 @@ def claims(proof):
 def account_steps(proof, accounts):
     """The requests that create the practice accounts, or none if the proof makes its own."""
     text = json.dumps(proof["steps"])
-    return [*accounts["steps"], *accounts["plant"]] if used([*proof["steps"], claims(proof)]) or "{password_" in text or "{secret}" in text else []
-
-
-def script(finding, accounts, name):
-    proof = finding["proof"]["proof"]
-    setup = account_steps(proof, accounts)
-    note = "\nIt keeps the app busy, so restart the copy afterwards." if proof["kind"] == "busy" else ""
-    note += "\nChance decides who comes first, so try again on another fresh copy if it does not work at once." if proof["kind"] == "at_once" else ""
-    note += f"\nStart the copy without setting {proof['key'].get('setting') or 'a signing key'}, so that it uses the default." if proof["kind"] == "default_key" else ""
-    note += "\nIf signing in fails, create the accounts in SETUP by hand first, with the passwords below." if setup else ""
-    if proof["kind"] in ("file_read", "file_write", "server_opens"):
-        return None  # These need a file or a port on the server itself.
-    return SCRIPT % {"title": re.sub(r'["\\]', "'", report.text(finding["title"]).replace("\\", "")), "name": name, "note": note, "kind": proof["kind"], "limit": (finding["proof"].get("counts") or [1])[0], "used": confirm.USED.pattern, "outside": confirm.OUTSIDE,
-                     "key": json.dumps(proof.get("key")), "setup": json.dumps(setup), "proof": json.dumps(proof["steps"]), "functions": functions()}
+    return [*accounts["steps"], *accounts["plant"]] if used([*proof["steps"], claims(proof)]) or any(word in text for word in ("{password_", "{secret}", auto_setup.kit.PASSWORD_A)) else []
 
 
 def code(value):
@@ -247,13 +123,20 @@ def outside_page(proof):
     return ["The other website only needs this, here for a copy on port 8080. To try it, sign in to the copy, put the values in, and open it as a file in the same browser:", "", report.block("\n".join(parts)), ""] if parts else []
 
 
-def draft(finding, data, has_script):
+def see_it(name):
+    """The command that shows this bug on a fresh copy, for PowerShell if the tool runs in WSL."""
+    command, distro = f"python3 setup/try_bug.py {name}", os.environ.get("WSL_DISTRO_NAME")
+    return f"wsl -d {distro} --cd {ROOT} -- {command}" if distro else command
+
+
+def draft(finding, data, has_script, name):
     """The report. What only a person can do stands at the top, in a part to delete."""
     proof, target, challenge = finding["proof"]["proof"], data.get("target") or {}, finding.get("challenge") or {}
     happens, should = RESULTS[proof["kind"]]
     severity = challenge.get("severity") if challenge.get("severity") in report.SEVERITIES else finding.get("severity")
     before, known, policy = combine.missed(finding), finding.get("known") or [], (data.get("checked") or {}).get("policy")
-    todo = ["Run the script on your own copy, and check that you can explain the bug.", "Check that the newest release still has it."]
+    todo = [f"See the bug on a fresh copy. This takes about a minute: `{see_it(name)}`", "Read the script and the code below, and check that you can explain the bug." if has_script else "Read the code below, and check that you can explain the bug.",
+            "Check that the newest release still has it."]
     if policy:
         todo.append(f"Read the project's rules in {policy}. Some want a certain form, or have rules about AI.")
     if before:
@@ -289,7 +172,7 @@ def draft(finding, data, has_script):
     if meant:
         lines += ["In the requests, " + ", and ".join(meant) + ".", ""]
     seen = "; ".join(finding["proof"].get("notes") or []) if proof["kind"] in ("busy", "server_opens", "at_once", "removed", "other_site") else ""
-    lines += [*request_lines(proof), "", *outside_page(proof), f"**What happens:** {happens}" + (f" In our test: {report.prose(seen)}." if seen else ""), "", f"**What should happen:** {should}", "",
+    lines += [*request_lines(proof), "", *outside_page(proof), f"**What happens:** {happens}" + (f" In our test: {report.prose(seen.rstrip('.'))}." if seen else ""), "", f"**What should happen:** {should}", "",
               "Each round used a fresh local copy." if proof["kind"] == "at_once" else f"This gave the same result on {'two' if finding['proof'].get('copies', 2) == 2 else finding['proof']['copies']} fresh local copies.", "", "## Cause", ""]
     for number, step in enumerate(finding["trace"], 1):
         lines += [f"{number}. {report._link(data, step)}", "", report.block(str(step["code"]).strip()), ""]
@@ -320,10 +203,10 @@ def write(folder, again=False):
         if target.exists() and not again:
             continue
         accounts, _ = second_opinion.about(ROOT / "runs/apps" / finding["proof"]["app"])
-        source = script(finding, accounts, f"{finding['id']}.py")
+        source = poc.script(finding, account_steps(finding["proof"]["proof"], accounts), f"{finding['id']}.py")
         if source:
             (place / f"{finding['id']}.py").write_text(source, encoding="utf-8")
-        target.write_text(draft(finding, data, bool(source)).rstrip() + "\n", encoding="utf-8")
+        target.write_text(draft(finding, data, bool(source), f"{folder.name.removesuffix('-all')}/{finding['id']}").rstrip() + "\n", encoding="utf-8")
     return found
 
 

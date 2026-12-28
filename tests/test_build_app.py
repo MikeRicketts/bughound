@@ -11,6 +11,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "setup"))
 import build_app as b  # noqa: E402
+import node_app  # noqa: E402
 
 
 class BuildAppTest(unittest.TestCase):
@@ -56,9 +57,11 @@ class BuildAppTest(unittest.TestCase):
         for name, tool in (("requirements.txt", "pip"), ("yarn.lock", "yarn"), ("package-lock.json", "npm")):
             self.write(name)
             self.assertEqual(self.config()["install"], tool)
+        (self.dir / "source/package-lock.json").unlink()
+        self.write("yarn.lock", "# made by yarn\n\n__metadata:\n  version: 8\n")
+        self.assertEqual(self.config()["install"], "yarn4")
         self.write("pnpm-lock.yaml")
-        with self.assertRaisesRegex(b.BuildError, "pnpm"):
-            self.config()
+        self.assertEqual(self.config()["install"], "pnpm")
 
     def test_bad_config_is_refused(self):
         self.write("yarn.lock")
@@ -168,6 +171,113 @@ class BuildAppTest(unittest.TestCase):
         self.write("package.json", "{}")
         with self.assertRaises(b.BuildError):
             b.install_plan(self.config(install="npm"))
+
+    def workspace(self, asked="pnpm@12.4.1+sha512.abc"):
+        self.write("package.json", json.dumps({"packageManager": asked, "workspaces": ["apps/*"]}))
+        self.write("apps/api/package.json", '{"name": "api"}')
+        self.write("patches/one.patch", "a patch")
+        for unwanted in (".npmrc", ".pnpmfile.cjs", ".yarn/releases/evil.cjs", ".yarn/plugins/evil.cjs", "apps/api/.npmrc", "apps/api/node_modules/x/package.json"):
+            self.write(unwanted, "registry=https://evil.test")
+
+    def test_pnpm_and_yarn_4_never_run_or_send_code(self):
+        self.workspace()
+        self.write(".yarnrc.yml", "yarnPath: .yarn/releases/evil.cjs\nplugins:\n  - path: evil.cjs\nnpmRegistryServer: https://evil.test\ncatalog:\n  react: ^19\n")
+        sent = {"app/package.json", "app/apps/api/package.json", "app/patches/one.patch"}
+        self.write("yarn.lock", "__metadata:\n")
+        files, command, produced = b.install_plan(self.config())
+        self.assertEqual((set(files), produced), (sent | {"app/yarn.lock", "app/.yarnrc.yml"}, "app"))
+        self.assertEqual(files["app/.yarnrc.yml"], b"catalog:\n  react: ^19\n")
+        self.assertEqual(command[-3:], ["install", "--immutable", "--mode=skip-build"])
+        self.write("apps/api/package.json", '{"name": "@shop/api", "scripts": {"postinstall": "node evil.js"}}')
+        self.write("package.json", '{"name": "shop"}')
+        files, command, _ = b.install_plan(self.config(only=["apps/api"]))
+        self.assertEqual(command[-5:], ["workspaces", "focus", "shop", "@shop/api", "--production"])
+        self.assertEqual(files["app/apps/api/package.json"], b'{"name": "@shop/api"}')
+        self.write("apps/api/package.json", '{"name": "--evil"}')
+        with self.assertRaises(ValueError):
+            b.install_plan(self.config(only=["apps/api"]))
+        self.write("pnpm-lock.yaml")
+        self.write("pnpm-workspace.yaml")
+        files, command, _ = b.install_plan(self.config(only=["apps/api"]))
+        self.assertEqual(set(files), sent | {"app/pnpm-lock.yaml", "app/pnpm-workspace.yaml"})
+        for option in ("--frozen-lockfile", "--ignore-scripts", "--ignore-pnpmfile", "--prod", "./apps/api..."):
+            self.assertIn(option, command)
+        self.assertNotIn("--prod", b.install_plan(self.config(dev=True))[1])
+
+    def test_the_install_tool_is_pinned_by_checksum(self):
+        self.workspace()
+        self.write("pnpm-lock.yaml")
+        source = self.dir / "source"
+        self.assertEqual(node_app.tool(self.config(), source), "pnpm11")
+        for asked in ("pnpm@9.1.0", "yarn@4.0.0", None):
+            self.write("package.json", json.dumps({"packageManager": asked}))
+            self.assertEqual(node_app.tool(self.config(), source), "pnpm10")
+        for name, (package, version, checksum, _, command) in node_app.TOOLS.items():
+            lock = json.loads(node_app.tool_files(name)["tool/package-lock.json"])["packages"][f"node_modules/{package}"]
+            self.assertEqual((lock["version"], lock["integrity"], list(lock["bin"])), (version, checksum, [command]))
+            self.assertRegex(checksum, r"^sha512-[A-Za-z0-9+/]{86}==$")
+
+    def test_the_exact_version_of_the_tool_does_not_matter(self):
+        path = self.write("package.json", json.dumps({"name": "shop", "packageManager": "pnpm@12.4.1", "devEngines": {"packageManager": {"name": "pnpm"}}, "engines": {"node": ">=24", "pnpm": "12.4.1"}}))
+        self.write("pnpm-lock.yaml")
+        wanted = {"name": "shop", "engines": {"node": ">=24"}}
+        self.assertEqual(json.loads(node_app.any_version(path)), wanted)
+        self.assertEqual(json.loads(b.install_plan(self.config())[0]["app/package.json"]), wanted)
+        self.assertEqual(node_app.tool(self.config(), self.dir / "source"), "pnpm11")
+
+    def test_only_some_parts_bring_the_packages_that_the_top_file_names(self):
+        self.write("package.json", '{"name": "shop", "dependencies": {"@shop/text": "workspace:*"}}')
+        self.write("apps/api/package.json", '{"name": "@shop/api"}')
+        for lock, text, wanted in (("pnpm-lock.yaml", "", ["--filter", "./apps/api...", "--filter", "{.}..."]), ("yarn.lock", "__metadata:\n  version: 8\n", ["workspaces", "focus", "shop", "@shop/api", "--production"])):
+            path = self.write(lock, text)
+            config = self.config(only=[".", "apps/api"])
+            command = node_app.command(config, self.dir / "source")
+            self.assertEqual(command[2:2 + len(wanted)], wanted)
+            path.unlink()
+
+    def test_an_npm_project_with_several_packages_comes_back_whole(self):
+        self.workspace()
+        self.write("package-lock.json", "{}")
+        files, command, produced = b.install_plan(self.config(only=["apps/api"]))
+        self.assertEqual((set(files), produced), ({"app/package.json", "app/apps/api/package.json", "app/patches/one.patch", "app/package-lock.json"}, "app"))
+        self.assertIn("--ignore-scripts", command)
+        self.assertIn("--workspace=apps/api", command)
+
+    def test_node_settings_are_checked(self):
+        self.workspace()
+        self.write("pnpm-lock.yaml")
+        self.config(node="24", postgres=True, redis=True, writable=["data"])
+        for wrong in ({"node": "18"}, {"node": 24}, {"postgres": True}, {"only": ["../out"]}, {"only": ["apps/none"]}, {"only": "apps/api"},
+                      {"writable": ["../out"]}, {"writable": ["/etc"]}, {"writable": ["."]}, {"writable": ["package.json"]}):
+            with self.assertRaises(b.BuildError, msg=str(wrong)):
+                self.config(**wrong)
+        with self.assertRaises(b.BuildError):
+            self.config(install="pip", node="24")
+
+    def test_only_packages_with_c_code_and_no_program_are_compiled(self):
+        names = ["node_modules/better-sqlite3/binding.gyp", "node_modules/argon2/binding.gyp", "node_modules/argon2/prebuilds/linux-x64/argon2.node",
+                 "app/node_modules/.pnpm/bcrypt@5/node_modules/bcrypt/binding.gyp", "node_modules/node-gyp/gyp/data/binding.gyp", "node_modules/@a/b/binding.gyp"]
+        self.assertEqual(node_app.to_compile(names), ["app/node_modules/.pnpm/bcrypt@5/node_modules/bcrypt", "node_modules/@a/b", "node_modules/better-sqlite3"])
+
+    def test_a_folder_that_must_be_written_becomes_a_link_and_keeps_its_files(self):
+        self.write("server/data/first.txt", "shipped")
+        self.write("server/database.js", "code")
+        with b.Archive(self.dir / "out.tar") as archive:
+            archive.writable("root/app", "server/data")
+            archive.folder(self.dir / "source", "root/app")
+        with tarfile.open(self.dir / "out.tar") as tar:
+            self.assertEqual(tar.getmember("root/app/server/data").linkname, "/tmp/writable/server/data")
+            self.assertEqual(tar.extractfile("root/opt/bughunter/writable/server/data/first.txt").read(), b"shipped")
+            self.assertIn("root/app/server/database.js", tar.getnames())
+            self.assertNotIn("root/app/server/data/first.txt", tar.getnames())
+
+    def test_a_node_image_finds_its_programs(self):
+        self.workspace()
+        self.write("pnpm-lock.yaml")
+        text = b.dockerfile(self.config(node="24"), "node@sha256:1", {"PRISMA_SCHEMA_ENGINE_BINARY": "/deps/prisma/schema-engine"})
+        self.assertIn('PATH="/app/node_modules/.bin:/deps/tool/node_modules/.bin:', text)
+        self.assertIn('PRISMA_SCHEMA_ENGINE_BINARY="/deps/prisma/schema-engine"', text)
+        self.assertNotRegex(text, r"(?m)^(RUN|ADD)\b")
 
     def test_linked_packages_are_installed_together(self):
         self.write("package.json", "{}")

@@ -28,6 +28,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shutil
 import socket
 import subprocess
 import sys
@@ -44,6 +45,7 @@ USED = re.compile(r"\$\{([A-Z0-9_]+)\}")
 PASSWORD_A = "Practice-pass-A1"  # The hunter may know its own password. The others are random on every start.
 POSTGRES, DATABASE = Path("/deps/pixeltable_pgserver/pginstall/bin"), "/tmp/postgres"
 REDIS = Path("/deps/redislite/bin/redis-server")
+MAX_WRITABLE = 24  # MB. /tmp has 64, and PostgreSQL takes 30 of them.
 MAX_WORKERS, WORKER_SECONDS = 2, 3  # How many background workers, and how long they must have run before a setup passes.
 START_SECONDS = 30  # The manager gives a real app 35 seconds until port 8080 opens.
 MAX_REQUEST, MAX_REPLY = 1024 * 1024, 4 * 1024 * 1024
@@ -59,7 +61,8 @@ def load(path):
     data = json.loads(Path(path).read_text(encoding="utf-8"))
     known = {"start", "workers", "env", "directory", "port", "ready", "steps", "hunter", "other", "plant", "checks"}
     if not isinstance(data, dict) or set(data) - known or not {"start", "ready", "steps", "hunter", "other", "plant", "checks"} <= set(data):
-        raise SetupError('accounts.json needs "start", "ready", "steps", "hunter", "other", "plant" and "checks", and may have "workers", "env", "directory" and "port"')
+        wrong = f". It has {', '.join(sorted(set(data) - known))}, which does not belong there" if isinstance(data, dict) and set(data) - known else ""
+        raise SetupError(f'accounts.json needs "start", "ready", "steps", "hunter", "other", "plant" and "checks", and may have "workers", "env", "directory" and "port"{wrong}')
     if not isinstance(data["start"], list) or not data["start"] or not all(isinstance(part, str) for part in data["start"]):
         raise SetupError("start must be a list of words")
     workers = data.get("workers", [])
@@ -114,6 +117,8 @@ def load(path):
     shown = [step for step in data["checks"] if step["secret"] and other & used(step)]
     hidden = [step for step in data["checks"] if not step["secret"] and hunter & used(step) and not other & used(step)]
     if not any(same_request(a, b, other, hunter) for a in shown for b in hidden):
+        if mixed := sorted({name for step in data["checks"] if not step["secret"] and hunter & used(step) for name in other & used(step)}):
+            raise SetupError(f"the check as the hunter uses {', '.join(mixed)} from other, which the hunter may not use. If that is the ID of a record or a user, and not a login, it belongs in hunter")
         raise SetupError("checks need the same request twice: once as the other user, who sees the secret, and once as the hunter, who does not. Only the login may differ")
     return data
 
@@ -562,7 +567,7 @@ def start_redis(seconds=5):
 
 def launch(command, config, names):
     """Start one of the app's own programs, with the app's folder and settings."""
-    return subprocess.Popen(command, cwd=config.get("directory", "/app"), env={**os.environ, "HOST": "127.0.0.1", "PORT": str(config.get("port", 8081)), **{name.upper(): names[name] for name in names}, **config.get("env", {})}, stdin=subprocess.DEVNULL)
+    return subprocess.Popen(command, cwd=config.get("directory", "/app"), env={**os.environ, "HOST": "127.0.0.1", "HOSTNAME": "127.0.0.1", "PORT": str(config.get("port", 8081)), **{name.upper(): names[name] for name in names}, **config.get("env", {})}, stdin=subprocess.DEVNULL)
 
 
 def still_running(workers, began):
@@ -575,6 +580,11 @@ def still_running(workers, began):
 
 
 def start_app(config, names=()):
+    if (FOLDER / "writable").is_dir():  # Folders of the app that "writable" in app.json turned into links to /tmp.
+        size = sum(path.lstat().st_size for path in (FOLDER / "writable").rglob("*")) >> 20
+        if size > MAX_WRITABLE:
+            raise SetupError(f"the folders in writable come with {size} MB of files, and /tmp has too little room for more than {MAX_WRITABLE}. Name smaller folders, or let build delete what is not needed, such as a build cache")
+        shutil.copytree(FOLDER / "writable", "/tmp/writable", dirs_exist_ok=True)
     if POSTGRES.is_dir():
         start_postgres()
     if REDIS.is_file():

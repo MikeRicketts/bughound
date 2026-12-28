@@ -67,6 +67,18 @@ class ListingTests(unittest.TestCase):
         self.assertTrue(found["steps"][-1]["last"])  # Deleting comes at the end, whenever it was written.
         self.assertEqual(found["addresses"][0]["file"], "app.py")
 
+    def test_an_app_without_python_addresses_costs_nothing(self):
+        with mock.patch.object(listing, "addresses", return_value=[]), tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "repo").mkdir()
+            (root / "repo/server.js").write_text('app.get("/node", (req, res) => res.send("x"));\n')
+            snapshot.create(root / "repo", root / "snap")
+            client = llm.Client(root / "cost.jsonl", llm.load_config())
+            with mock.patch.object(client, "_send", side_effect=AssertionError("asked a model")):
+                found, summary = listing.run(client, root / "snap", root / "run", ABOUT)
+        self.assertEqual((found["steps"], summary["finished"], summary["turns"], summary["usd"]), ([], False, 0, 0))
+        self.assertIn("Node", summary["error"])
+
     def test_answers_that_make_no_sense_cost_only_themselves(self):
         odd = {"logins": "none", "steps": ["x", {"route": 1}, step(1, "BREW"), step(1, "get", save="ID", json=5, headers={"A": "b"}), {"path": "http://other/", "method": "GET"}]}
         found, summary, sent = self.go("I cannot", f"```json\n{json.dumps(odd)}\n```", "no", "no", {"steps": [{"route": [1], "skip": "?"}]}, "no", {"steps": "none"}, {"endings": None})

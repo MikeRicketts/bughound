@@ -56,6 +56,10 @@ class AutoSetupTests(unittest.TestCase):
         self.assertIn("`TOKEN_A`", saved["notes"])
         self.assertIn("/notes?key=${TOKEN_B}", saved["notes"])
 
+    def test_the_model_sees_which_build_commands_ran(self):
+        self.assertIn("ran: none.", self.tried((0, ""), (1, "no dist/main.js"))["text"])
+        self.assertIn("ran: make a; sh -c cd b.", self.tried((0, ""), (1, "x"), app={"build": [["make", "a"], ["sh", "-c", "cd b\nmake"]]})["text"])
+
     def test_the_app_is_only_built_again_when_its_install_changes(self):
         self.tried((0, ""), (1, "login failed"))
         self.assertTrue(self.tried((0, ""))["ok"])
@@ -81,6 +85,27 @@ class AutoSetupTests(unittest.TestCase):
             self.assertRegex(images[name], rf"^python:{version}\.[0-9]+-slim-trixie@sha256:[0-9a-f]{{64}}$")
         newest = images[auto_setup.build_app.PYTHONS[max(auto_setup.build_app.PYTHONS, key=lambda version: int(version.split(".")[1]))]]
         self.assertIn(f"FROM {newest}\n", (auto_setup.ROOT / "docker/agent/Dockerfile").read_text())  # Or the agent cannot read what these apps are written in.
+
+    def test_a_node_app_uses_its_lockfile_and_its_own_settings(self):
+        (self.root / "snap/source/server").mkdir()
+        (self.root / "snap/source/server/package-lock.json").write_text("{}")
+        self.assertTrue(self.tried((0, ""), (0, ""), app={"node": "24", "directory": "server", "dev": True, "postgres": True})["ok"])
+        config = auto_setup.build_app.load_config(self.root / "out/app.json")
+        self.assertEqual((config["install"], config["start"]), ("npm", ["python3", "/opt/bughunter/start.py"]))
+        for wrong in ({"node": "24", "directory": "server", "packages": ["flask"]}, {"dev": True}):
+            self.assertIn("app may only have", self.tried(app=wrong)["text"])
+
+    def test_the_model_reads_about_python_or_node_but_not_both(self):
+        python, node = prepare.prompt("python"), prepare.prompt("node")
+        for text, has, has_not in ((python, "requires-python", "package-lock.json"), (node, "package-lock.json", "requires-python")):
+            self.assertIn(has, text)
+            self.assertNotIn(has_not, text)
+            self.assertNotRegex(text, r"\{(language|stand_in)\}|\n---\n")
+            self.assertIn("not available here", text)
+        self.assertEqual(prepare.language(self.root / "snap"), "python")
+        for name, text in (("server.js", "app.get('/a', (req, res) => res.send(1));\napp.post('/b', (req, res) => res.send(2));\n"), ("tool.py", "print(1)\n")):
+            (self.root / "snap/source" / name).write_text(text)
+        self.assertEqual(prepare.language(self.root / "snap"), "node")
 
     def test_bad_suggestions_never_reach_docker(self):
         for app, accounts, words in (({"base": "evil:1"}, ACCOUNTS, "app may only have"), ({"install": "image"}, ACCOUNTS, "app may only have"),

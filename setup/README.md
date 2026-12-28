@@ -468,8 +468,20 @@ are missing from the areas. If the app cannot be set up, the findings are only c
 on the running copy.
 
 For every bug that was proven, and that nothing in the project's own guides explains, it writes a draft report and a script
-that shows the bug on a local copy: `runs/hunts/NAME-all/reports/ID.md` and `ID.py`. A person still has to try each one,
-check that it is new, and send it. `python3 setup/drafts.py runs/hunts/NAME-all` writes missing ones for an older list, for free.
+that shows the bug on a local copy: `runs/hunts/NAME-all/reports/ID.md` and `ID.py`. The script is short enough to read: it has
+one line for each request, and only the helpers that this bug needs. `python3 setup/drafts.py runs/hunts/NAME-all` writes missing
+ones for an older list, for free.
+
+A person still has to see each bug, check that it is new, and send it. To see one:
+
+```bash
+python3 setup/try_bug.py
+python3 setup/try_bug.py PROJECT/ID
+```
+
+The first line lists every proven bug. The second makes a fresh copy of the app without a network, runs the script of the draft
+against it and says whether the bug is there. That takes about a minute, costs nothing and uses no model. It refuses to start
+while a scan or the test suite runs, because they use the same container.
 
 `--version TAG` scans an older version, and `--blind` leaves public reports out and keeps the result out of the spreadsheet. Together they
 show which known bugs the tool finds by itself.
@@ -555,7 +567,7 @@ every entry point with the line that protects it (`"compare"` in the hunt config
 that do the same job and how they differ. The pairs are saved as `compare.json`. It has its own cap of $0.40.
 
 **Replaying requests.** Reading misses a check that is only forgotten in one place. So once the app is set up,
-`setup/scan.py` also runs `setup/replay.py`. DeepSeek writes one ordinary request for every address, for 1 to 10 cents,
+`setup/scan.py` also runs `setup/replay.py`, for Python apps only so far. DeepSeek writes one ordinary request for every address, for 1 to 10 cents,
 and plain code does the rest on fresh copies, for free and in 1 to 10 minutes. Two users each go through the whole list with
 their own records. Then the other user and a visitor open the same pages, send the same changes, and put a single ID of the
 first user into their own requests. Every saved text has a mark, so it is plain where a private one shows up. It also tries
@@ -737,7 +749,7 @@ Without `--again`, a bug report that exists is kept, because it may hold your ed
 ## Building a real app
 
 `setup/build_app.py` turns a snapshot into the image that the `real-a` case uses. It
-handles one app at a time, and works with npm, Yarn 1 and pip apps.
+handles one app at a time, and works with npm, pnpm, Yarn and pip apps.
 
 ```bash
 python3 hunter/cli.py snapshot /path/to/repo runs/apps/NAME
@@ -763,12 +775,15 @@ You write `app.json`. It stays in the uncommitted `runs/` folder:
 | `build` | Commands that need the app's own code. Often not needed. |
 | `dev` | `true` also installs development packages, which builds often need |
 | `directory` | The app's folder, if it is not the top one |
-| `install` | `npm`, `yarn` or `pip`. Found from the lockfile if left out. |
+| `install` | `npm`, `pnpm`, `yarn` (version 1), `yarn4` (2 or later) or `pip`. Found from the lockfile if left out. |
+| `node` | For Node apps: `"22"`, `"24"` or `"26"`, pinned images. Packages with C code are then compiled in the build step, and `postgres`, `redis` and `docker/kit` work as for Python apps. |
+| `only` | For one lockfile that covers several packages: the folders that are needed, such as `["apps/server"]`. |
+| `writable` | Folders inside the project that the app writes to. They become links to `/tmp`, and keep the files they come with. |
 | `workspaces` | For npm: the linked package folders the app needs. These may be installed without a lockfile, so versions can differ between builds. |
 | `base` | With `"install": "image"`: start from the image the app's developers publish, pinned as `name:tag@sha256:...`. For Python apps that need system libraries. Nothing else is downloaded, and the app's source from the snapshot is put in `/app`. |
 | `requirements`, `packages` | For Python: another requirements file, or a list of packages |
-| `postgres` | For Python apps that use `docker/kit`: `true` adds PostgreSQL 16 from a pinned Python package. The kit starts it empty before the app: `127.0.0.1:5432`, user, password and database `app`, at most 8 connections. |
-| `redis` | The same for Redis 6.2, on `127.0.0.1:6379` without a password. Needs `python` 3.11 or 3.12. |
+| `postgres` | For apps that use `docker/kit`: `true` adds PostgreSQL 16 from a pinned Python package. The kit starts it empty before the app: `127.0.0.1:5432`, user, password and database `app`, at most 8 connections. |
+| `redis` | The same for Redis 6.2, on `127.0.0.1:6379` without a password. A Python app needs `python` 3.11 or 3.12 for it. |
 | `env` | Practice values only, never real keys |
 | `proof_files` | A folder of setup and check programs for a proof, copied to `/opt/bughunter` |
 | `smoke` | Normal requests that show the app works. Replaces `runs/real-a/smoke.json`. |
@@ -788,8 +803,8 @@ and add records, the request that saves the secret as the other user, and checks
 can see it and the hunter cannot. The hunter sends a stand-in such as `TOKEN_A`, and the kit swaps
 in the real login, so random tokens are no problem. It never swaps in the other user's,
 and that user's password is random on every start, so the hunter cannot sign in as them.
-`start.py --check` tries all of it and says which request failed. It needs Python in the image, so
-it does not work for Node images yet. It has run ten real Python projects so far.
+`start.py --check` tries all of it and says which request failed. It needs Python in the image, which
+the pinned Node images have. It has run ten real Python projects so far.
 
 **Letting a cheap model do the setup.** `python3 setup/auto_setup.py SNAPSHOT NAME` has DeepSeek
 read the project and fill in the install settings and `accounts.json`. Each suggestion is checked,
@@ -797,8 +812,10 @@ built and tried in a container without a network, and the model gets the error i
 stops after 8 tries or $0.40. A pass means that the app runs, the owner sees a test secret and
 the hunter does not. The result in `runs/apps/NAME/` looks like a setup made by hand, and uses the
 shared case `project-access`, so a new project needs no change to this repo. It covers Python apps
-for Python 3.11 to 3.14, also with PostgreSQL, Redis or background workers. In the seven scans so far it
-cost $0.01 to $0.09 per project. Load the real keys first, and unload them afterwards; `setup/scan.py` does that itself.
+for Python 3.11 to 3.14 and Node apps for Node 22 to 26, also with PostgreSQL, Redis or background
+workers. Plain code decides which of the two a project is, by where its web addresses are, and the
+model only reads the instructions for that one (`prompts/setup-python.md` or `prompts/setup-node.md`). In the seven scans so far it
+cost $0.01 to $0.09 per project. The first three Node apps, with npm, pnpm and Yarn 4, cost $0.01 to $0.08. Load the real keys first, and unload them afterwards; `setup/scan.py` does that itself.
 
 **What to put in the practice data.** The `seed` program decides what an `idor` proof can show.
 Besides the victim's private records, add records whose access has ended, with the secret in
@@ -811,13 +828,18 @@ shows it. Then say in the notes which IDs they are.
 **Why it works in two steps.** Install scripts are the usual way a bad package
 attacks a build. The download step has internet but turns those scripts off and
 mounts its folders so nothing in them can run. The build step can run code but has no
-network. The app's own Dockerfile and `.npmrc` are never used.
+network. The app's own Dockerfile and `.npmrc` are never used, and neither are plugins, hook files or
+settings of pnpm and Yarn that load code. pnpm and Yarn 4 themselves come from npm by checksum
+(`setup/node_app.py`). Two things that install scripts normally do are made up for: packages with C
+code are compiled in the build step, and the database programs of Prisma are fetched by plain code
+from Prisma's server and compared with the checksum it gives.
+Next.js gets stand-in answers for Google Fonts, because it asks for them while it builds.
 
 **Tested on 2026-12-24** with a small Flask app (pip), a small TypeScript app with a
 build step (npm) and `real-a` (Yarn). Each started, passed 49 hardening and 112 network
 checks, and answered its normal requests.
 
-**Not supported yet:** pnpm, Yarn 2 or later, Python packages without a ready-made
-wheel, packages that download files while installing, and apps that need another
-database server than PostgreSQL or Redis. For Node packages with native code, try `["npm", "rebuild"]` as a build
-step.
+**Not supported yet:** Python packages without a ready-made wheel, packages that download files
+while installing (other than Prisma), Node packages that need system libraries, and apps that need
+another database server than PostgreSQL or Redis, such as MongoDB or MySQL. PostgreSQL comes without
+extensions such as `unaccent` or `pg_trgm`; the model may write a simple stand-in for searching, and says so in the notes.

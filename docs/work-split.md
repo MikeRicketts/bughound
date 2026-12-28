@@ -52,7 +52,7 @@ writes draft reports. `README.md` lists the state of each part.
 
 What the numbers say:
 
-- 36 findings shown on local copies of eight real projects. A person has not checked them yet, and
+- 55 findings proven on local copies of ten real projects. A person has not checked them yet, and
   none has been reported.
 - On an old version of one app, six of the seven published bugs that apply were listed and five were
   proved, for $0.49. The tool was partly tuned on that app, so this is not a hit rate.
@@ -78,7 +78,8 @@ Each of these still needs the operator's yes.
 
 1. A person repeats one proven bug by hand from its draft report. If that works, the first report can
    go to a project. This is the only way to learn whether developers agree.
-2. Automatic setup for Node apps. The biggest job here, and it opens up many more projects.
+2. A full scan of a Node app. Automatic setup covers Node since 2026-12-27, but reading, checking and
+   proving have only run on Python apps with it.
 
 ### Rule for hunts with proofs
 

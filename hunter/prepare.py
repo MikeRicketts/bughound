@@ -10,9 +10,10 @@ import sys
 
 import loop
 from llm import LLMError
+from map import list_entry_points
 from tools import FileTools, Tool, ToolError
 
-PROMPT = Path(__file__).resolve().parents[1] / "prompts/setup.md"
+PROMPTS = Path(__file__).resolve().parents[1] / "prompts"
 MAX_TRY_BYTES = 60_000
 
 
@@ -54,9 +55,24 @@ class Attempts:
                 Tool("give_up", "Stop because this app cannot be set up here.", self.give_up, {"reason": {"type": "string"}}, ("reason",))]
 
 
+def language(snapshot):
+    """Python or Node, by where the web addresses are in the code. A front end for a browser has hardly any."""
+    files = [entry["file"] for entry in list_entry_points(snapshot)["entry_points"] if entry["kind"] in ("route", "handler")]
+    python = sum(name.endswith(".py") for name in files)
+    if not files:
+        source = Path(snapshot) / "source"
+        python, files = any(source.rglob("*.py")), [None] * any(source.rglob("package.json"))
+    return "python" if python * 2 >= len(files) else "node"
+
+
+def prompt(kind):
+    install, stand_in = (PROMPTS / f"setup-{kind}.md").read_text(encoding="utf-8").split("\n---\n")
+    return (PROMPTS / "setup.md").read_text(encoding="utf-8").replace("{language}", install).replace("{stand_in}", stand_in.strip())
+
+
 def run(client, snapshot, folder, send=sys.stdout, answers=sys.stdin):
     attempts = Attempts(send, answers)
-    start = [{"role": "system", "content": PROMPT.read_text(encoding="utf-8")},
+    start = [{"role": "system", "content": prompt(language(snapshot))},
              {"role": "user", "content": "Set up this project. Start with its README, then how it starts, signs people up and signs them in."}]
     summary = loop.run(client, "setup", start, [*FileTools(snapshot).tools(), *attempts.tools()], folder, max_turns=90, missing=attempts.missing)
     summary["result"] = attempts.done or summary["stopped"]

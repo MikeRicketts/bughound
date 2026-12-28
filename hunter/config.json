@@ -24,7 +24,7 @@
     "read_cheap": {"provider": "openrouter", "model": "deepseek/deepseek-v4.1-flash-1214", "effort": "high", "max_output": 16000, "trim_at": 300000, "cap_usd": 0.30, "max_requests": 180},
     "recheck": {"provider": "openrouter", "model": "deepseek/deepseek-v4.1-flash-1214", "effort": "high", "max_output": 16000, "trim_at": 300000, "cap_usd": 0.20, "max_requests": 100},
     "compare": {"provider": "openrouter", "model": "deepseek/deepseek-v4.1-flash-1214", "effort": "high", "max_output": 16000, "trim_at": 300000, "cap_usd": 0.40, "max_requests": 140},
-    "setup": {"provider": "openrouter", "model": "deepseek/deepseek-v4.1-flash-1214", "effort": "high", "max_output": 16000, "trim_at": 300000, "cap_usd": 0.40, "max_requests": 80},
+    "setup": {"provider": "openrouter", "model": "deepseek/deepseek-v4.1-flash-1214", "effort": "high", "max_output": 16000, "trim_at": 300000, "cap_usd": 0.40, "max_requests": 160},
     "escalate": {"provider": "openrouter", "model": "moonshotai/kimi-k3.1-pro", "effort": "high", "max_output": 16000, "cap_usd": 1.20, "max_requests": 60},
     "challenge": {"provider": "openrouter", "model": "deepseek/deepseek-v4.1-flash-1214", "effort": "high", "max_output": 16000, "cap_usd": 1.20, "max_requests": 100},
     "requests": {"provider": "openrouter", "model": "deepseek/deepseek-v4.1-flash-1214", "effort": "low", "max_output": 32000, "cap_usd": 0.20, "max_requests": 60},

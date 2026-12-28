@@ -8,10 +8,10 @@ reviews and privately reports anything that survives.
 **The goal:** point it at a project it has never seen. It finds real security bugs, proves
 them safely on a local copy, and writes a report the developers can act on.
 
-**Status: work in progress.** One command now takes a Python web app from its GitHub address
-to a ranked list and draft reports. It has shown 36 findings on local copies of eight real
-projects, and a few of them overlap. A person still has to check them, and none has been
-reported yet, so no developer has confirmed one.
+**Status: work in progress.** One command now takes a Python or Node web app from its GitHub address
+to a ranked list and draft reports. It has proven 55 findings on local copies of ten real
+projects, and a few of them overlap. An eleventh project gave none. A person still has to
+check them, and none has been reported yet, so no developer has confirmed one.
 
 ## Why it works this way
 
@@ -42,15 +42,15 @@ flowchart LR
 |---|---|
 | Isolated containers and firewall | Working |
 | One command from a GitHub address to draft reports (`setup/scan.py`) | Working; tried on six Python web apps, one of them in two versions |
-| Starting an app with test accounts by itself | Working for Python apps; Node apps are set up by hand |
+| Starting an app with test accounts by itself | Working for Python apps. New for Node apps: a cheap model set up three real ones, for 1 to 8 cents each. None has had a full scan yet |
 | Reading every part of an app with a cheap model, with a second look at what it dismissed | Working |
 | Comparing places that do the same job, such as signing up and logging in | New. It costs a few cents per project and gave some leads, but it missed the three practice bugs it was tried on |
-| Repeating every ordinary request as another user and as a visitor, by plain code on a running copy | New. It found 2 of 3 proven bugs again in one app, 2 of 10 in another and 1 of 4 in a third. The third, a bigger app, first gave dozens of false alarms. After the fixes it gave 5 results: 3 real, and 2 pages that the app shows to everybody on purpose |
+| Repeating every ordinary request as another user and as a visitor, by plain code on a running copy | New, and for Python apps only. It found 2 of 3 proven bugs again in one app, 2 of 10 in another and 1 of 4 in a third. The third, a bigger app, first gave dozens of false alarms. After the fixes it gave 5 results: 3 real, and 2 pages that the app shows to everybody on purpose |
 | Second-model review of every finding | Working. Kimi checks everything rated critical, high or medium, proven or not, and low findings about other people's data. DeepSeek checks the other low ones |
 | Proofs: other people's data read, changed or deleted, access that should have ended, script injection (XSS), another website acting through a signed-in user (CSRF), redirects, files read or written, attacker's code run by the server, server opening an attacker's address, one request that hangs the server, a login token made with the signing key that the project ships, a limit that breaks when requests overlap | Working; eleven of the fourteen kinds have shown something in a real app |
 | Unsafe loading of data (deserialization) | Readers look for it, and the proof for "attacker's code run by the server" covers it. No real case found yet |
 | Race conditions | New: a proof for limits that break when the same request arrives several times at once. Tried on a small test app only |
-| Draft report and script for each proven bug | Working; a person checks and sends them |
+| Draft report and a short script for each proven bug, and one command that shows the bug on a fresh copy (`setup/try_bug.py`) | Working; a person checks and sends them |
 | One spreadsheet over all projects | Working |
 
 ## Safety

@@ -34,7 +34,7 @@ Each request has its own "headers", with the sign-in where it is needed. Do not 
 
 
 def addresses(snapshot, files):
-    """What the app answers to. The setup only works for Python apps, so other files hold no addresses of the running copy."""
+    """What the app answers to, in Python code. For Node apps the map also lists calls that the app's own pages make, and often only the last part of an address."""
     found, code, entries, seen = hunt.entry_points(snapshot)["entry_points"], files.code(), [], set()
     for entry in found:
         key = (entry["method"], entry["path"], entry["file"], entry["line"])
@@ -97,7 +97,7 @@ def run(client, snapshot, folder, about, role="requests"):
              f"## The code\n\n{source(files, entries)}\n\n## All addresses\n\n" + "\n".join(lines) + "\n\n")
     messages = [{"role": "system", "content": PROMPT.read_text(encoding="utf-8")}]
     listing = {"logins": dict(about["logins"]), "steps": [], "endings": [], "no_ending": [], "skipped": {}, "addresses": [{key: e[key] for key in ("method", "path", "file", "line", "code")} for e in entries]}
-    replies, error = 0, None
+    replies, error = 0, None if entries else "No address was found in Python code. This step does not work for Node apps yet"
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     settings = client.config["roles"][role]

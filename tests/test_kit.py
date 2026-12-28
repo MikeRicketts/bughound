@@ -8,6 +8,7 @@ import io
 import json
 import os
 from pathlib import Path
+import random
 import secrets
 import socket
 import subprocess
@@ -69,10 +70,15 @@ ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), App).serve_forever()
 '''
 
 
-def free_port():
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
+def free_port(given=set()):
+    """Never the same one twice, and none that the system hands out itself. Otherwise a test may talk to the wrong program."""
+    while True:
+        port = random.randrange(20000, 32000)
+        with contextlib.suppress(OSError), socket.socket() as probe:
+            probe.bind(("127.0.0.1", port))
+            if port not in given:
+                given.add(port)
+                return port
 
 
 def login(who):
@@ -140,6 +146,18 @@ class KitTests(unittest.TestCase):
         done = self.check()
         self.assertEqual((done.returncode, json.loads(done.stdout)["ok"]), (0, True), done.stderr)
 
+    def test_folders_that_the_app_writes_to_are_filled_before_it_starts(self):
+        kept = self.root / "writable/server/data"
+        kept.mkdir(parents=True)
+        (kept / "first.txt").write_text("shipped")
+        copied = []
+        with mock.patch.object(kit, "FOLDER", self.root), mock.patch.object(kit.shutil, "copytree", lambda source, target, **more: copied.append((source, target))), \
+                mock.patch.object(kit, "launch", side_effect=kit.SetupError("far enough")), self.assertRaisesRegex(kit.SetupError, "far enough"):
+            kit.start_app({"start": ["x"], "ready": "/"})
+        self.assertEqual(copied, [(self.root / "writable", "/tmp/writable")])
+        with mock.patch.object(kit, "FOLDER", self.root), mock.patch.object(kit, "MAX_WRITABLE", -1), self.assertRaisesRegex(kit.SetupError, "Name smaller folders"):
+            kit.start_app({"start": ["x"], "ready": "/"})
+
     def test_a_third_user_with_a_higher_role_stays_away_from_the_hunter(self):
         self.config["steps"] += login("C")
         self.config["other"].append("TOKEN_C")
@@ -194,7 +212,9 @@ class KitTests(unittest.TestCase):
                               (lambda c: c.update(start=[sys.executable, "-c", "raise SystemExit(3)"]), "exit code 3"),
                               (lambda c: c.update(hunter=["TOKEN_X"]), "hunter must list"), (lambda c: c.update(checks=c["checks"][:1]), "checks need the same request twice"),
                               (lambda c: c["checks"][1].update(path="/notes/${NOTE_A}"), "checks need the same request twice"),
-                              (lambda c: c["checks"][1].update(headers={"X-Key": "${TOKEN_B}"}), "checks need the same request twice"),
+                              (lambda c: c["checks"][1].update(headers={"X-Key": "${TOKEN_B}"}), "uses TOKEN_B from other"),
+                              (lambda c: (c["hunter"].remove("NOTE_B"), c["other"].append("NOTE_B")), "uses NOTE_B from other"),
+                              (lambda c: c.update(notes="Sign in first."), "It has notes, which does not belong there"),
                               (lambda c: c["hunter"].append("TOKEN_B"), "cannot be in both"),
                               (lambda c: [step["json"].update(password="{password_a}") for step in c["steps"][2:4]], "steps must sign the other user up"),
                               (lambda c: c["steps"][3]["json"].update(password="{password_a}"), "must not share the hunter's password"),

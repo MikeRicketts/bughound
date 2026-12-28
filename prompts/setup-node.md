@@ -1,0 +1,13 @@
+- Packages are the ones in the project's lockfile. System packages cannot be added.
+
+## `app`: how to install it
+
+- `node`: `"22"`, `"24"` or `"26"`. Always give it. Choose what the project asks for in its Dockerfile, `.nvmrc` or `engines`.
+- `directory`: the folder with the lockfile (`package-lock.json`, `pnpm-lock.yaml` or `yarn.lock`). Leave it out for the top folder. The lockfile decides between npm, pnpm and Yarn. If one lockfile covers several packages, this is their common folder, and the server's own folder goes into `accounts` as `directory`, such as `"/app/apps/server"`.
+- `dev`: `true` if the build or the start needs packages from `devDependencies`, such as TypeScript, a bundler or tsx.
+- `only`: if one lockfile covers several packages, a list with the folders that the server needs, such as `["apps/server"]`. The project's own packages that they use come along with pnpm and Yarn; with npm, list those too. If those packages have a build of their own, it comes first in `build`. Leave out documentation, mobile apps and other parts that the server works without. It makes the install smaller, and very large ones are refused. If the build then misses a package that another part has in its `package.json`, add that part.
+- Install scripts of packages do not run, and neither do the project's own, such as `postinstall` or `prepare`. If the server needs what those do, such as `patch-package` or `svelte-kit sync`, start `build` with it. Two things are done for you instead: packages with C code, such as better-sqlite3 or bcrypt, are compiled before your `build`, and the database programs of Prisma are there. For Prisma, `prisma generate` belongs in `build`, and `prisma migrate deploy` or `prisma db push` in `start`.
+- Build only what the server needs. The tests are ordinary HTTP requests, so a separate front end for the browser can be left out. If the server will not start without its files, let `build` write a small `index.html` in their place. An app that renders its own pages, such as one made with Next.js, Nuxt or SvelteKit, needs its normal build. If the build wants something from the internet, look for a setting that turns it off. For the Google fonts of Next.js this is done already, but from version 16 on only with `next build --webpack`. There is no git history either: if the build asks git for a version, look for a setting, or let `build` start with `git init` and one empty commit.
+- `npm`, `npx`, `pnpm`, `yarn` and the programs of the installed packages work in `build` and in `start`, but nothing can be fetched there.
+---
+Let `build` replace its folder in `node_modules` with a small stand-in that has the names that the app imports.

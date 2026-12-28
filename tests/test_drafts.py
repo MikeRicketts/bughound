@@ -5,6 +5,7 @@ import hmac
 import http.server
 import io
 import json
+import os
 from pathlib import Path
 import secrets
 import subprocess
@@ -257,6 +258,12 @@ class DraftTests(unittest.TestCase):
         self.assertNotIn("Bearer", body)
         self.assertIn("without setting APP_KEY", (self.folder / "reports/export-leak.py").read_text())
 
+    def test_the_script_creates_the_accounts_that_the_proof_signs_in_with(self):
+        for body, wanted in (({"password": "{password_a}"}, True), ({"password": auto_setup.kit.PASSWORD_A}, True), ({"name": "{secret}"}, True), ({"name": "x"}, False)):
+            with self.subTest(body=body):
+                steps = drafts.account_steps({"steps": [{"as": "a", "path": "/login", "form": body}]}, ACCOUNTS)
+                self.assertEqual([*ACCOUNTS["steps"], *ACCOUNTS["plant"]] if wanted else [], steps)
+
     def test_the_script_needs_a_port_and_says_when_a_login_fails(self):
         self.write(finding())
         self.assertNotEqual(0, subprocess.run([sys.executable, self.folder / "reports/export-leak.py"], capture_output=True, timeout=30).returncode)
@@ -275,6 +282,12 @@ class DraftTests(unittest.TestCase):
         self.assertNotIn("secret-login", body)
         self.assertNotIn("Authorization", body)
         self.assertNotIn("TODO", body)
+
+    def test_a_report_starts_with_the_command_that_shows_the_bug(self):
+        for distro, words in (("", "minute: `python3 setup/try_bug.py "), ("some-linux", f"minute: `wsl -d some-linux --cd {ROOT} -- python3 setup/try_bug.py ")):
+            with self.subTest(distro=distro), mock.patch.dict(os.environ, {"WSL_DISTRO_NAME": distro}):
+                top = self.write(finding(), again=True)[0].read_text().partition("---")[0]
+                self.assertIn(f"{words}{self.folder.name}/export-leak`", top)
 
     def test_a_report_names_the_version_that_the_proof_ran_on(self):
         body = self.write(finding(proof={**finding()["proof"], "commit": "b" * 40}))[0].read_text()
