@@ -1,5 +1,7 @@
 """The general starter, against a small app that makes a new random login token each time."""
+import base64
 import contextlib
+import hmac
 import http.client
 import importlib.util
 import io
@@ -79,6 +81,21 @@ def login(who):
 
 
 class KitTests(unittest.TestCase):
+    def test_cookies_leave_home_only_as_a_browser_lets_them(self):
+        names = {"JAR_B": "session=x=1; other=2"}
+        kit.remember(names, "/account/login?next=/", [("Set-Cookie", "session=x=1; HttpOnly; path=/; SAMESITE=lax"), ("set-cookie", "other=2"), ("Set-Cookie", "deep=3; Path=/account; SameSite=None; Secure"), ("Location", "/")])
+        self.assertEqual(names["jar"]["other=2"], {"path": "/account"})  # Without a path it is only for the folder that set it.
+
+        def sent(cookie, path="/account/x", **more):
+            return [(pair, who, why) for pair, who, why in kit.along({"path": path, "headers": {"cookie": cookie}, **more}, names)]
+        self.assertEqual(sent("${JAR_B}"), [("session=x=1", "all", "SameSite=Lax"), ("other=2", "all", "no SameSite setting")])
+        self.assertEqual(sent("${JAR_B}", form={"a": "b"}), [("session=x=1", "", "SameSite=Lax"), ("other=2", "some", "no SameSite setting")])
+        self.assertEqual(sent("${JAR_B}", method="post")[0][1], "")
+        self.assertEqual(sent("other=2", "/accounts"), [("other=2", "", "it is only for /account")])
+        self.assertEqual(sent("deep=3", "/account?x=/other", method="POST"), [("deep=3", "all", "SameSite=None")])
+        self.assertEqual(sent("session=made-up; "), [("session=made-up", "", "the app never set this cookie")])
+        self.assertEqual(kit.along({"path": "/"}, {}), [])
+
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -227,6 +244,29 @@ class KitTests(unittest.TestCase):
         self.assertEqual([item["carries"] for item in found[1:4]], [["SID_B", "TOKEN_B"], ["SID_A", "TOKEN_A"], []])
         self.assertEqual(found[6]["carries"], ["SAME"])
 
+    def test_a_token_is_signed_with_the_shipped_key_and_with_another_one(self):
+        def read(token):
+            head, body, signature = token.split(".")
+            text = lambda part: base64.urlsafe_b64decode(part + "=" * (-len(part) % 4))
+            good = hmac.compare_digest(text(signature), hmac.digest(b"please-change-me", f"{head}.{body}".encode(), "sha384"))
+            return json.loads(text(head)), json.loads(text(body)), good
+        values = {"mark": "bh0123456789abcdef", "number": 482130, "key": {"value": "please-change-me", "algorithm": "HS384", "claims": {"sub": "${NEW}", "of": "${SID_B}", "type": "access"}}}
+        requests = [{"path": "/notes", "headers": {"X-Key": "${TOKEN_B}"}, "json": {"text": "{mark}"}, "save": {"NEW": "json:id"}, "look": True},
+                    {"path": "/echo", "headers": {"X-Sent": "{token}"}, "look": True}, {"path": "/echo", "headers": {"X-Sent": "{wrong_token}"}, "look": True}]
+        for given in (values, {"mark": values["mark"], "number": 1}):
+            (self.root / "requests.json").write_text(json.dumps({"mark": "MARK", "values": given, "requests": requests}))
+            done = subprocess.run([sys.executable, str(KIT / "start.py"), "--ask"], env={**self.environment(), "BUGHUNTER_REQUESTS": str(self.root / "requests.json")}, capture_output=True, text=True, timeout=30)
+            found = [json.loads(line[4:]) for line in done.stdout.splitlines() if line.startswith("MARK")]
+            sent = [dict(json.loads(item["body"])["headers"])["X-Sent"] for item in found[1:]]
+            if given is not values:
+                self.assertEqual(sent, ["{token}", "{wrong_token}"])  # Without a key these are ordinary text.
+                continue
+            (head, claims, good), (_, same, wrong) = map(read, sent)
+            self.assertEqual((head["alg"], claims["sub"], claims["type"], good, wrong), ("HS384", 3, "access", True, False), done.stdout + done.stderr)
+            self.assertEqual({name for name in claims if claims[name] != same[name]} - {"iat", "nbf", "exp"}, set())
+            self.assertTrue(claims["iat"] <= time.time() < claims["exp"])
+            self.assertEqual([item["carries"] for item in found[1:]], [["COOKIE_B", "SID_B", "TOKEN_B"]] * 2 if "COOKIE_B" in found[1]["carries"] else [["SID_B", "TOKEN_B"]] * 2)  # A random value inside a token still counts.
+
     def test_a_proof_sees_what_the_server_did(self):
         values = {"mark": "bh0123456789abcdef", "number": 482130, "number2": 731906, "kept": "5e" * 16, "outside_file": str(self.root / "o/outside"), "made_file": str(self.root / "o/made")}
         run = {"method": "POST", "path": "/run", "look": True}
@@ -320,6 +360,7 @@ class KitTests(unittest.TestCase):
             trees = {name: xml.etree.ElementTree.fromstring(book.read(name)) for name in book.namelist()}
         self.assertEqual([cell.text for cell in trees["xl/worksheets/sheet1.xml"].iter() if cell.tag.endswith("}t")], ["name", "a & b", "<x>", "5"])
         self.assertEqual(zipfile.ZipFile(io.BytesIO(parts[2].get_payload(decode=True))).read("in/a.json"), b"{}")
+        self.assertEqual(kit.fill({"zip": {"in/${LINK}": "{mark}", "{number}": 1}}, {"LINK": "x.pdf", "mark": "m", "number": 7}), {"zip": {"in/x.pdf": "m", "7": 1}})
         self.assertEqual(parts[3].get_payload(decode=True).decode(), "é")
 
     def test_the_hunter_gets_its_own_login_and_never_the_other_one(self):

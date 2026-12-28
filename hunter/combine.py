@@ -22,6 +22,7 @@ SURE = {"high": 0, "medium": 1, "low": 2}
 MAX_PAGES = 10  # Of 100 items each. GitHub allows 60 requests an hour without an account.
 MAX_REPLY = 32 * 1024 * 1024
 REPO = re.compile(r"^(?:https://github\.com/|git@github\.com:)([A-Za-z0-9-]{1,39})/([A-Za-z0-9._-]{1,100}?)(?:\.git)?/?$")
+NOT_ANSWERED = re.compile(r"(?i)stale|inactiv|abandon|duplicate|no[ -]response|need\w*[ -](more[ -])?info")  # Labels of reports that nobody turned down.
 COMMON = {"index", "main", "app", "server", "api", "utils", "views", "models", "init", "admin", "routes", "types", "common", "helpers", "login", "features", "actions", "internals"}
 
 
@@ -38,6 +39,11 @@ def _get(path):
         return json.loads(reply.read(MAX_REPLY))
 
 
+def _turned_down(item):
+    """The project closed this issue as "not planned". Programs that close old issues say the same, and usually add a label."""
+    return "pull_request" not in item and item["state"] == "closed" and item.get("state_reason") == "not_planned" and not any(NOT_ANSWERED.search(label.get("name") or "") for label in item.get("labels") or [])
+
+
 def fetch_known(url, get=_get, pages=MAX_PAGES):
     """The newest public issues, pull requests and advisories of a project."""
     name, items, complete = repo_name(url), [], False
@@ -45,7 +51,8 @@ def fetch_known(url, get=_get, pages=MAX_PAGES):
         for page in range(1, pages + 1):
             found = get(f"/repos/{name}/issues?state=all&sort=created&direction=desc&per_page=100&page={page}")
             items += [{"kind": "pull request" if "pull_request" in i else "issue", "id": f"#{i['number']}", "title": i["title"] or "",
-                       "state": "merged" if (i.get("pull_request") or {}).get("merged_at") else i["state"], "date": i["created_at"][:10], "url": i["html_url"], "body": (i.get("body") or "")[:20000]} for i in found]
+                       "state": "merged" if (i.get("pull_request") or {}).get("merged_at") else i["state"], "date": i["created_at"][:10], "url": i["html_url"], "body": (i.get("body") or "")[:20000],
+                       **({"turned_down": True} if _turned_down(i) else {})} for i in found]
             if len(found) < 100:
                 complete = True
                 break
@@ -117,7 +124,7 @@ def look_up(findings, known, limit=5):
                     score[n] += (3 if word in titles[n] else 1) * (2 if known["items"][n]["state"] == "open" else 1) / len(has[word]) ** 0.5
                     shared.setdefault(n, []).append(word)
         best = sorted((n for n in score if different(shared[n], finding) > 1 or known["items"][n]["kind"] == "advisory" or shared[n][0] in titles[n]), key=lambda n: (-score[n], n))[:limit]
-        found.append([{**{key: known["items"][n][key] for key in ("kind", "id", "title", "state", "date", "url", "fixed_in") if key in known["items"][n]}, "shared": sorted(shared[n])} for n in best])
+        found.append([{**{key: known["items"][n][key] for key in ("kind", "id", "title", "state", "date", "url", "fixed_in", "turned_down") if key in known["items"][n]}, "shared": sorted(shared[n])} for n in best])
     return found
 
 
@@ -147,10 +154,22 @@ def proven(finding):
     return finding["state"] == "REPRODUCED" or bool((finding.get("proof") or {}).get("proven"))
 
 
+def recognised(finding):
+    """The public item that the second opinion says is about this same bug."""
+    same_as = (finding.get("challenge") or {}).get("known_as")
+    return next((item for item in finding.get("known") or [] if item["id"] == same_as), None) if same_as else None
+
+
+def turned_down(finding):
+    """The public report of this bug, if the project closed it without wanting a fix."""
+    item = recognised(finding)
+    return item if item and item.get("turned_down") else None
+
+
 def missed(finding):
     """The closed report or merged fix that this finding was recognised as, although our proof still works. The fix then missed a case."""
-    same_as = (finding.get("challenge") or {}).get("known_as")
-    return next((item for item in finding.get("known") or [] if item["id"] == same_as and item["state"] != "open"), None) if same_as and proven(finding) else None
+    item = recognised(finding)
+    return item if item and item["state"] != "open" and not item.get("turned_down") and proven(finding) else None
 
 
 def doubted(finding):
@@ -226,6 +245,8 @@ def render(data):
         lines += [f"- **Similar, probably the same bug:** {text(title)}" for title in finding["also"]]
         if missed(finding):
             lines.append(f"- **Reported before, but it still works here.** The fix may have missed this case, or our copy is older than the fix")
+        if item := turned_down(finding):
+            lines.append(f"- **Turned down:** the project closed {item['kind']} {text(item['id'])} about this as not planned. Read why before you report it again")
         lines += [f"- **May be known:** {item['kind']} {text(item['id'])} ({text(item['state'])}, {text(item['date'])}): {text(item['title'])}. Shares {', '.join(map(text, item['shared']))}" for item in maybe_known(finding)]
         if finding.get("changed"):
             lines.append(f"- **May be fixed:** the project changed {', '.join(map(text, finding['changed']))} after this copy")

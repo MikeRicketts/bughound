@@ -17,6 +17,8 @@ KINDS = {
     "read": "the attacker sees something private",
     "ended": "a login or a share that should have ended still works",
     "write": "the attacker changes or adds something that others see",
+    "removed": "the attacker deletes something of somebody else",
+    "other_site": "another website changes something through the browser of a signed-in person",
     "markup": "the attacker's markup becomes a live tag on somebody else's page",
     "redirect": "a link of this site sends people to another site",
     "file_read": "the attacker reads a file of the server that the app never offers",
@@ -25,20 +27,28 @@ KINDS = {
     "server_opens": "the server opens an address of its own network that the attacker picked",
     "busy": "one small request keeps the server busy",
     "at_once": "the same request, sent several times at the same moment, gets past a limit",
+    "default_key": "a login token that a stranger signed with the key that the project ships opens somebody else's account",
 }
 SERVER = ("file_read", "file_write", "server_runs", "server_opens")
 SMALL, IDLE, BUSY = 5_000, 1, 5  # The most characters of a small request, and seconds of work for a harmless one and for the attack.
 TRIES = 3  # Copies that get the requests at the same moment. Chance decides who comes first, so two of them must show it.
 # Two random numbers that only the server multiplies. An app that adds up a price sends them apart, so they must stand together.
 SUM = re.compile(r"""\{number\}[\s'"\\)(]*\*[\s'"\\)(]*\{number2\}|widthratio\s+\{number\}\s+1\s+\{number2\}""")
-FIELDS = {"as", "method", "path", "headers", "json", "form", "files", "save", "expect", "decides", "control", "ends", "wait", "times", "note"}
+FIELDS = {"as", "method", "path", "headers", "json", "form", "files", "save", "expect", "decides", "control", "ends", "wait", "times", "other_site", "note"}
 EXPECT = ("shows", "hides", "refused")
 PEOPLE = re.compile(r"visitor|admin|[a-h]")
 USED = re.compile(r"\$\{([^}]*)\}")
 LOGIN = re.compile(r"TOKEN|COOKIE|SESSION|CSRF|JAR|PASS|KEY|SECRET|LOGIN|AUTH|REMEMBER")
 SIGNS_IN = re.compile(r"(?i)cookie|session|passw|api_?key|jwt|bearer|(access|refresh|id|auth)_?token")  # Where a saved value comes from.
+FORM_TOKEN = re.compile(r"(?i)csrf|xsrf|authenticity|nonce|verification_?token")  # Only a page of the app itself can read it.
+FOREIGN = re.compile(r"(?i)//[^/]*(evil|attack|\.example\b)")
+# A setup of ours that switches this protection off would make every app look open to other websites.
+UNGUARDED = re.compile(r"""(?i)(csrf|xsrf|samesite)[^,;&|]{0,40}?[=:\s"'\]]+(false|0|no|off|none|disabled?|\*)(?![\w.-])""")
 OUTSIDE = "evil.example"
 MARKS = ("{mark}", "{number}")
+ALGORITHMS = ("HS256", "HS384", "HS512")
+PARTS = ("method", "path", "json", "form", "files")
+GONE = (404, 410)
 
 
 class ProofError(ValueError):
@@ -86,6 +96,11 @@ def logins(step):
     """The saved logins that a request uses. A made-up one does not count, and neither does a form token."""
     found = set(USED.findall(json.dumps(step.get("headers", {})))) | {name for name in USED.findall(json.dumps([step["path"], step.get("json"), step.get("form")])) if LOGIN.search(name)}
     return {name for name in found if "CSRF" not in name}
+
+
+def still_there(steps, at, expect="shows"):
+    """The last time before the attack that the same person sends the deciding request and gets the data (or not, with "hides"), or None."""
+    return next((n for n in range(at - 1, -1, -1) if steps[n]["as"] == steps[at]["as"] and steps[n].get("expect") == expect and asked(steps[n]) == asked(steps[at])), None)
 
 
 def attacks(kind, step):
@@ -169,6 +184,8 @@ def tidy(proof, accounts):
             ways.setdefault(people.pop(), step["headers"])
     for number, step in enumerate(steps, 1):
         headers = step.get("headers") or {}
+        if step.get("other_site") and {key.lower() for key in ways.get(step["as"], {})} != {"cookie"}:
+            continue  # A browser only adds cookies.
         elsewhere = signed & set(USED.findall(json.dumps([step["path"], step.get("json"), step.get("form")])))  # Such as a new token in the body.
         # Somebody who signs in, or fetches a login or form token, may have none on purpose.
         if step["as"] in ways and not elsewhere and isinstance(headers, dict) and not carried(step) and not passwords(step) and not any(LOGIN.search(name) for name in step.get("save") or {}) \
@@ -176,10 +193,12 @@ def tidy(proof, accounts):
             step["headers"] = {**headers, **ways[step["as"]]}
             changed.append(f"request {number} had no login, so it got the prepared one of {step['as']}")
     # In these kinds one side may not send the mark. In a sign-up it is only there to make an address new.
-    quiet = {"read": lambda who: who == attacker, "ended": lambda who: who == attacker, "write": lambda who: who != attacker, "markup": lambda who: who != attacker}.get(proof.get("kind"))
+    quiet = {"read": lambda who: who == attacker, "ended": lambda who: who == attacker, "default_key": lambda who: who == attacker, "removed": lambda who: who == attacker, "write": lambda who: who != attacker, "markup": lambda who: who != attacker}.get(proof.get("kind"))
+    if proof.get("kind") == "other_site" and any(marked(step) and not passwords(step) for step in steps):
+        quiet = lambda who: True  # The mark has its place already.
     if quiet:
         signing = [step for step in steps if passwords(step)]
-        if proof["kind"] in ("read", "ended") and any(step["as"] != attacker and saves(step) and not passwords(step) for step in steps):
+        if proof["kind"] in ("read", "ended", "default_key", "removed") and any(step["as"] != attacker and saves(step) and not passwords(step) for step in steps):
             quiet = lambda who: True  # The private data has the mark, so nobody's public name needs it.
         found = {text for step in signing if quiet(step["as"]) for text in leaves([step.get("json"), step.get("form")]) if any(mark in text for mark in MARKS)}
         texts = {text: text.replace("{mark}", "fixed-text").replace("{number}", "481632") for text in found}
@@ -195,6 +214,25 @@ def tidy(proof, accounts):
         if texts:
             changed.append(f"the mark in a sign-up became a fixed text: {', '.join(sorted(texts.values()))[:200]}")
     return proof, changed
+
+
+def on_its_own_key(proof, accounts):
+    """The setup of a copy without our own signing key, so that the app falls back to whatever the project ships."""
+    setting = proof["key"].get("setting") if proof["kind"] == "default_key" else None
+    return {**accounts, "env": {name: value for name, value in accounts["env"].items() if name != setting}} if setting else accounts
+
+
+def check_key(key, accounts, known, need):
+    """The signing key must come from the project and not from our own setup. That the project's files contain it is checked where they are, in challenge.py."""
+    need(isinstance(key, dict) and isinstance(key.get("value"), str) and key["value"] and isinstance(key.get("claims"), dict) and key["claims"],
+         'default_key needs "key" with the "value" that the project ships and the "claims" of the token')
+    need(key.get("algorithm", "HS256") in ALGORITHMS, f"algorithm must be one of {', '.join(ALGORITHMS)}")
+    env, setting = accounts.get("env") or {}, key.get("setting")
+    need(setting is None or setting in env, f"the setup of this copy does not set {setting}. It sets {', '.join(sorted(env)) or 'nothing'}. Leave setting out if none of these is the signing key")
+    need(key["value"] not in [value for name, value in env.items() if name != setting] and key["value"] not in json.dumps([accounts.get("start"), accounts.get("workers")]),
+         "our own setup gives the app this key, so that it works would say nothing about the project")
+    unknown = sorted(set(USED.findall(json.dumps(key["claims"]))) - known)
+    need(not unknown, f"the claims use {', '.join(unknown)}, which nothing saves")
 
 
 def check(proof, accounts):
@@ -219,6 +257,9 @@ def check(proof, accounts):
             need(step.get("expect") in (None, *EXPECT), f"{where}expect must be one of {', '.join(EXPECT)}")
             need(type(step.get("wait", 0)) in (int, float) and 0 <= step.get("wait", 0) <= 5, f"{where}wait is a number of seconds up to 5")
             need("times" not in step or kind == "at_once" and type(step["times"]) is int and 2 <= step["times"] <= 6, f"{where}times is for the kind at_once, and a whole number from 2 to 6")
+            need(step.get("other_site", False) in (True, False) and (kind == "other_site" or not step.get("other_site")), f"{where}other_site is true or left out, and only for the kind other_site")
+            need(step["as"] in (attacker, "visitor") or not any(key.lower() in ("origin", "referer") and FOREIGN.search(str(value)) for key, value in (step.get("headers") or {}).items()),
+                 f'{where}it only claims to come from another website. Use the kind other_site with "other_site": true: there plain code sends what a browser would, and holds back the cookies that a browser would')
             need(isinstance(step.get("save", {}), dict), f"{where}save must map a NAME to where its value is")
             for name in USED.findall(json.dumps({key: value for key, value in step.items() if key != "note"})):
                 need(name in known, f"{where}nothing saved {name} before")
@@ -312,7 +353,13 @@ def check(proof, accounts):
         fair = [n for n in controls if n < sent[0] and steps[n]["as"] == attacker and steps[n].get("expect") == "hides" and steps[n].get("method", "GET") == steps[sent[0]].get("method", "GET")]
         need(fair, 'before the attack, one request with "control": true and "expect": "hides" must use the same feature as the attacker, with harmless input')
         need(any(works(steps[n], steps[sent[0]]) for n in fair), made_up)
-    if kind in ("read", "ended"):
+    if kind == "default_key":
+        check_key(proof.get("key"), accounts, known, need)
+        need(attacker == "visitor", 'the attacker must be "visitor": they have no account, only the published key')
+        need(not any("token}" in json.dumps([step.get(part) for part in PARTS]) for step in steps), "{token} and {wrong_token} go into headers, where the app expects a login")
+        need(not any("token}" in json.dumps(step) for step in steps if step["as"] != attacker), "only the attacker may send {token} or {wrong_token}")
+        need("{token}" in json.dumps(last.get("headers")) and "{wrong_token}" not in json.dumps(last), "the deciding request must send {token} in its headers")
+    if kind in ("read", "ended", "default_key"):
         need(last["as"] == attacker and last.get("expect") == "shows", 'the deciding request must be the attacker\'s, with "expect": "shows"')
         sends = next((n for n, step in enumerate(steps, 1) if step["as"] == attacker and marked(step)), None)
         need(sends is None, f"the attacker must not send the mark: somebody else puts it in their private data. Request {sends} sends {{mark}} or {{number}}, and both count. Write a fixed text there: every copy starts fresh, so a name or address cannot be taken already")
@@ -320,8 +367,15 @@ def check(proof, accounts):
         need(planted, "before the deciding request, somebody else must save {mark} or {number} in their private data")
         places = [n + 1 for n in planted if saves(steps[n])]
         need(len(places) < 2, f"requests {', '.join(map(str, places))} all save the mark, and {{mark}} and {{number}} both count. Save it in one place only, the private data: otherwise the attacker may just see it where everybody may")
-        need(kind == "ended" or any(n > planted[0] and steps[n]["as"] == attacker and steps[n].get("expect") in ("hides", "refused") for n in controls),
+        need(kind != "read" or any(n > planted[0] and steps[n]["as"] == attacker and steps[n].get("expect") in ("hides", "refused") for n in controls),
              'after the mark is saved, one request with "control": true must show the attacker being refused where the app does protect this, with "expect": "hides" or "refused"')
+    if kind == "default_key":
+        after = [steps[n] for n in controls if n > planted[0] and steps[n].get("expect") in ("hides", "refused")]
+        need(any(step["as"] == attacker and "{wrong_token}" in json.dumps(step.get("headers")) and json.dumps(step["headers"]).replace("{wrong_token}", "{token}") == json.dumps(last["headers"])
+                 and all(step.get(part) == last.get(part) for part in PARTS) for step in after),
+             'after the mark is saved, the attacker must send exactly the deciding request with {wrong_token} instead of {token}, with "control": true and "expect": "hides" or "refused". That shows that the key makes the difference')
+        need(any(step["as"] not in (attacker, "admin", *(steps[n]["as"] for n in planted)) and asked(step) == asked(last) and any(prepared.get(name) == step["as"] for name in logins(step)) for step in after),
+             'after the mark is saved, a or b, whoever did not save it, must ask for the same thing with their prepared login, with "control": true and "expect": "hides" or "refused". That shows that the data is private')
     if kind == "read":
         fair = [n for n in controls if n > planted[0] and steps[n]["as"] == attacker and steps[n].get("expect") in ("hides", "refused")]
         need(any(works(steps[n], last) for n in fair), made_up)
@@ -351,6 +405,63 @@ def check(proof, accounts):
         need(any(steps[n]["as"] == attacker and steps[n].get("expect") == "refused" and works(steps[n], *(steps[n] for n in sent))
                  and (asked(steps[n]) == asked(last) or records(steps[n]) & about or any(within(steps[n], step) for step in [last, *(steps[m] for m in sent)])) for n in controls),
              "the control must be about the same thing: the page of the deciding request, the address of the attack, or the same record")
+    if kind == "removed":
+        need(not any(step["as"] == attacker and marked(step) for step in steps), "the attacker must not send {mark} or {number}: they could delete something of their own. To name the data, let its owner save the name or the link, and say in needs how the attacker gets it")
+        need(last["as"] != attacker and last.get("expect") == "hides", 'the deciding request must be somebody else\'s, with "expect": "hides"')
+        planted, there = next((n for n, step in enumerate(steps[:at]) if step["as"] != attacker and saves(step)), None), still_there(steps, at)
+        need(planted is not None, "before the attack, somebody else must save {mark} or {number} in their data")
+        need(there is not None and there > planted, 'the same request as the deciding one must come before the attack too, with "expect": "shows"')
+        need(at - there > 1 and all(step["as"] == attacker for step in steps[there + 1:at]), "between that request and the deciding one, the attacker must delete it, and nobody else may send anything")
+        sent = steps[there + 1:at]
+        about = {name for name in records(last).union(*map(records, sent)) if holders.get(name) != attacker}
+        savers = {step["as"] for step in steps[:there] if step["as"] != attacker and saves(step)}
+        whose = savers if len(savers) == 1 else {last["as"]}  # With two savers, only the record of the deciding person is this one.
+        # Its number may only be in the answer that created it, or next to its name on a page.
+        about |= {name for step in steps[:there + 1] for name in step.get("save", {}) if not LOGIN.search(name)
+                  and (about & set(step["save"]) or step["as"] in whose and (saves(step) or asked(step) == asked(last)))}
+        tries = [n for n in controls if planted < n < there and steps[n]["as"] == attacker and steps[n].get("expect") == "refused"
+                 and (steps[n].get("method", "GET").upper() != "GET" or re.search(r"(?i)delet|remov|destroy", steps[n]["path"]))]
+        need(tries, 'between saving the mark and that request, one request with "control": true must show the attacker being refused when they try to delete it the normal way, with "expect": "refused"')
+        need(any(works(steps[n], *sent) for n in tries), made_up)
+
+        def survives(n):
+            """An app may answer a refusal and a deletion alike. So the owner must see it again after the refusal."""
+            if records(steps[n]) & about:
+                return True  # The request before the attack shows it.
+            owners = {holders.get(name) for name in records(steps[n])} - {attacker, None}
+            return any(within(steps[n], step) for step in sent) and any(step["as"] in owners and step.get("expect") == "shows" for step in steps[n + 1:there + 1])
+        need(any(works(steps[n], *sent) and survives(n) for n in tries),
+             "the control must be about the same record: a name that the attack or the deciding request uses, or that its owner saved when creating or opening it. Or it uses the address of the attack for a record of somebody else, who saves the mark in it, saves its name, and sees it again after the refusal")
+    if kind == "other_site":
+        sent = [n for n, step in enumerate(steps) if step.get("other_site")]
+        whose = {steps[n]["as"] for n in sent}
+        need(len(whose) == 1 and not whose & {attacker, "visitor"}, 'the requests that the other website starts need "other_site": true, and all are sent as the same signed-in person, whose browser it is. That is not the attacker')
+        victim = whose.pop()
+        weak = UNGUARDED.search(json.dumps([[f"{name}={value}" for name, value in (accounts.get("env") or {}).items()], accounts.get("start"), accounts.get("workers")]))
+        need(not weak, f"our own setup switches this protection off ({weak and weak[0]}), so it would say nothing about the project")
+        tokens = {name for part in (steps, accounts.get("steps", []), accounts.get("plant", [])) for step in part for name, place in step.get("save", {}).items() if FORM_TOKEN.search(f"{name} {place}")}
+        for n in sent:
+            step, where = steps[n], f"request {n + 1}: "
+            method = step.get("method", "POST" if "form" in step else "GET").upper()
+            need(method in ("GET", "POST") and not {"json", "files"} & set(step), f"{where}another website can only make a browser open a link (GET) or send a form (POST with form). For JSON, files and other methods the browser first asks the app for permission")
+            need(method == "POST" or "form" not in step, f"{where}a GET has no form. Put the values in the path")
+            need({key.lower() for key in step.get("headers") or {}} == {"cookie"}, f"{where}headers needs the Cookie of {victim} and nothing else. Another website cannot add a header such as Authorization, and the browser adds the rest itself")
+            need(any(holders.get(name) == victim for name in USED.findall(json.dumps(step["headers"]))), f"{where}the Cookie must be a saved login of {victim}")
+            theirs = {name for name in USED.findall(json.dumps([step["path"], step.get("form")])) if holders.get(name) not in (attacker, "visitor")}
+            hidden = sorted(name for name in theirs if LOGIN.search(name) or name in tokens or name in signs_in)
+            need(not hidden, f"{where}another website cannot read {', '.join(hidden)}. Leave form tokens and logins out: if the app then refuses, it is protected")
+        need(last.get("expect") in ("shows", "hides"), 'the deciding request needs "expect": "shows" or "hides"')
+        before = "hides" if last["expect"] == "shows" else "shows"
+        there = still_there(steps, at, before)
+        need(there is not None, f'the same request as the deciding one, by the same person, must come before the attack too, with "expect": "{before}"')
+        need(sent == list(range(there + 1, at)), "between that request and the deciding one there must be the requests that the other website starts, and no others")
+        need(not marked(last), "the deciding request must not send the mark itself: the app may only repeat what it was just sent")
+        if any(marked(steps[n]) for n in sent):
+            need(last["expect"] == "shows", 'the other website sends the mark, so the deciding request needs "expect": "shows"')
+            need(not any(marked(step) for n, step in enumerate(steps) if n not in sent), "only the other website may send the mark: otherwise somebody else may have saved it")
+        else:
+            need(not any(step["as"] in (attacker, "visitor") and marked(step) for step in steps), "the attacker must not send the mark themselves")
+            need(any(saves(step) for step in steps[:there]), "either the other website sends {mark}, or somebody else saves it in their data before the attack")
     if kind == "markup":
         need(last["as"] != attacker, "the deciding request must open the page as somebody else")
         need(any(step["as"] == attacker and re.search(r"<img src=x onerror=[^>]*\{mark\}", json.dumps(step)) for step in steps[:at]), "the attacker must send <img src=x onerror=alert('{mark}')> before the deciding request")
@@ -361,7 +472,7 @@ def to_send(proof, together=False):
     """The same requests in the form that the starter in the copy understands."""
     sent = []
     for step in proof["steps"]:
-        step = {key: value for key, value in step.items() if key in ("method", "path", "headers", "json", "form", "files", "save", "wait", "times")}
+        step = {key: value for key, value in step.items() if key in ("method", "path", "headers", "json", "form", "files", "save", "wait", "times", "other_site")}
         sent.append({**step, "look": True, **({"together": True} if together and "times" in step else {})})
     for step, given in zip(sent, proof["steps"]):
         if proof["kind"] == "busy" and (given.get("control") or given.get("decides")):
@@ -395,7 +506,7 @@ def judge(proof, at, answers, accounts):
         if "error" in answer:
             return f"{where}: {answer['error']}", needs, notes
         # Code may well run, and a change may well be saved, before the app gives up. Then the deciding request shows it.
-        attack = kind in SERVER or kind in ("write", "markup") and step["as"] == attacker and marked(step) and not step.get("decides")
+        attack = kind in SERVER or kind in ("write", "markup") and step["as"] == attacker and marked(step) and not step.get("decides") or kind == "removed" and step["as"] == attacker or bool(step.get("other_site"))
         if answer["status"] >= 500 and attack and not step.get("control") and kind not in SERVER:
             notes.append(f"the app answered {answer['status']} to the attack, but the change was made")
         # Without a network an ordinary address cannot be opened, so there the harmless request may fail.
@@ -404,14 +515,21 @@ def judge(proof, at, answers, accounts):
             return f"{where}: the app answered {answer['status']}, and a crash proves nothing here", needs, notes
         if answer.get("not_saved"):
             return f"{where}: {answer['not_saved']} was not in the answer (status {answer['status']})", needs, notes
-        if step["as"] == attacker or step["as"] == "visitor":
+        if step["as"] == attacker or step["as"] == "visitor" or step.get("other_site"):
             for name in answer.get("carries", []):
-                if owners.get(name) in (step["as"], attacker):
+                if owners.get(name) in ("visitor" if step.get("other_site") else step["as"], attacker):
                     continue
                 if name not in proof["needs"]:
                     return f"{where} contains {name}, which belongs to {owners.get(name) or 'nobody in particular'} and cannot be guessed. If the attacker can really get it, and it is not a login, explain how in needs", needs, notes
                 needs[name] = proof["needs"][name]
         owners.update({name: step["as"] for name in step.get("save", {})})
+        cookies = answer.get("cookies") or []
+        if cookies and not any(cookie["sent"] for cookie in cookies):
+            return f"{where}: a browser does not send the login along from another website ({'; '.join(cookie['name'] + ': ' + cookie['why'] for cookie in cookies)})", needs, notes
+        for cookie in cookies:
+            notes.append(f"from another website a browser {'sends' if cookie['sent'] else 'holds back'} the cookie {cookie['name']} ({cookie['why']})")
+            if cookie["sent"] == "some":
+                notes.append("Firefox and Safari send it along with such a form. Chrome and Edge only do so for two minutes after the app set it")
         status, shown = answer["status"], seen(kind, answer)
         if kind == "busy" and (step.get("control") or step.get("decides")):
             busy = answer.get("busy") or {"seconds": 0, "work": 0}
@@ -447,8 +565,15 @@ def judge(proof, at, answers, accounts):
             return f"{where}: " + {"file_read": "the file is not in the answer", "file_write": "the server did not write the mark to {made_file}", "server_runs": "the result is neither in the answer nor in {made_file}", "server_opens": "the server did not open the address"}.get(kind, "the mark is not in the answer") + f" (status {status})", needs, notes
         elif step.get("expect") in ("hides", "refused") and shown:
             return f"{where}: the {'evidence' if kind in SERVER else 'mark'} is in the answer, but it should not be", needs, notes
-        elif step.get("expect") == "refused" and status not in (401, 403, 404) and not 300 <= status < 400:
+        elif step.get("expect") == "refused" and status not in (401, 403, 404, *((400, 422) if kind == "default_key" else ())) and not 300 <= status < 400:  # Some libraries answer a bad signature that way.
             return f"{where}: expected a refusal, and the app answered {status}", needs, notes
+        if step.get("decides") and (kind == "removed" or kind == "other_site" and step["expect"] == "hides" and not proof.get("calm")):
+            if not 200 <= status < 300 and status not in GONE:
+                return f"{where}: the app answered {status}. That may only mean that {step['as']} is signed out or may not see it now. Decide on a list that still opens, or on an address that says 404", needs, notes
+            notes.append(f"its own address answers {status} afterwards" if status in GONE else "the page still opens afterwards, without it")
+    if kind == "default_key":
+        setting = proof["key"].get("setting")
+        notes.append(f"the app ran on its own default for {setting}, which our setup normally replaces" if setting else "our setup does not set the signing key, so the app used its own")
     if kind == "server_opens":
         read = any(answer.get("inside") for step, answer in zip(proof["steps"], answers) if step["as"] == attacker)
         notes.append("the attacker also reads what that address answers" if read else "the attacker does not see what that address answers")
@@ -461,6 +586,50 @@ def as_visitor(proof, at):
     if proof["kind"] not in ("read", "file_read") or proof["attacker"] == "visitor" or step.get("method", "GET") != "GET" or any(LOGIN.search(name) for name in USED.findall(step["path"])):
         return None
     return {"path": step["path"], "look": True}
+
+
+def without_the_attack(proof, at, page="/"):
+    """The same story, but instead of the attack a visitor opens an ordinary page. What is gone then too, such as a message that is only shown once, was not deleted by the attacker."""
+    calm = copy.deepcopy(proof)
+    for step in calm["steps"][still_there(proof["steps"], at) + 1:at]:
+        wait = step.get("wait", 0)
+        step.clear()
+        step.update({"as": "visitor", "path": page, "wait": wait})
+    calm["steps"][at]["expect"] = "shows"
+    return calm
+
+
+def without_the_login(proof, at):
+    """The same story, but the browser that the other website uses is not signed in. Then nothing may change."""
+    calm = {**copy.deepcopy(proof), "calm": True}
+    for step in calm["steps"]:
+        if step.get("other_site"):
+            step["headers"] = {}
+    calm["steps"][at]["expect"] = "hides" if proof["steps"][at]["expect"] == "shows" else "shows"
+    return calm
+
+
+def signed_out(step):
+    """The same request without any login."""
+    text = json.dumps({part: step[part] for part in PARTS if part in step})
+    return {**json.loads(USED.sub(lambda found: "nobody" if LOGIN.search(found[1]) else found[0], text)), "look": True}
+
+
+def stays(proof, at, accounts, ask, new_mark, after):
+    """A third copy, for `removed` and `other_site`: without the attack, or without the login, nothing may change. after has the last status on the other copies. Returns the reason why it does not count, or None."""
+    outside = proof["kind"] == "other_site"
+    calm = without_the_login(proof, at) if outside else without_the_attack(proof, at, accounts.get("ready", "/"))
+    how, so = ("from a browser that is not signed in", "it needs no login, and is another kind of bug") if outside else ("without the attack", "it may be gone for another reason")
+    reply = ask([*to_send(calm), signed_out(proof["steps"][at])], new_mark())
+    if not reply["ok"]:
+        return f"Copy 3, {how}: {reply['text'][:1500]}"
+    *answers, visitor = [json.loads(line) for line in reply["text"].splitlines()]
+    reason = judge(calm, at, answers, accounts)[0]
+    if reason:
+        return f"Copy 3, {how}, {reason}. So {so}"
+    if proof["steps"][at]["expect"] == "hides" and not visitor.get("mark") and any((status in GONE) == (visitor.get("status") in GONE) and (status in GONE or 200 <= visitor.get("status", 0) < 300) for status in after):
+        return f"After the attack, {proof['steps'][at]['as']} got what a visitor without a login gets too ({visitor['status']}). So they may only be signed out. Decide on a page that answers a visitor in another way, such as a list that needs a sign-in"
+    return None
 
 
 def in_a_row(proof, at):
@@ -512,15 +681,16 @@ def compare(proof, at, accounts, ask, new_mark):
 
 def run(proof, accounts, ask, new_mark):
     """Returns the result. ask(requests, values) starts a fresh copy; new_mark() makes the random values of one copy."""
-    proof = copy.deepcopy(proof)
+    proof = {key: value for key, value in copy.deepcopy(proof).items() if key != "calm"}  # Only our own third copy may be called that.
     proof.setdefault("needs", {})
     at = check(proof, accounts)
     if proof["kind"] == "at_once":
         return compare(proof, at, accounts, ask, new_mark)
-    requests, extra, result = to_send(proof), as_visitor(proof, at), {"proven": False, "kind": proof["kind"], "copies": 0, "needs": {}, "notes": []}
+    own = {"key": proof["key"]} if proof["kind"] == "default_key" else {}
+    after, requests, extra, result = [], to_send(proof), as_visitor(proof, at), {"proven": False, "kind": proof["kind"], "copies": 0, "needs": {}, "notes": []}
     for number in (1, 2):
         sent = requests + ([extra] if extra and number == 2 else [])  # Last, so that it cannot change anything that counts.
-        reply = ask(sent, new_mark())
+        reply = ask(sent, {**new_mark(), **own})
         if not reply["ok"]:
             return {**result, "reason": reply["text"] if len(reply["text"]) < 1500 else f"{reply['text'][:500]}\n...\n{reply['text'][-1000:]}", "answers": ""}
         answers = [json.loads(line) for line in reply["text"].splitlines()]
@@ -529,6 +699,12 @@ def run(proof, accounts, ask, new_mark):
         if reason:
             return {**result, "reason": f"Copy {number}, {reason}"}
         result["copies"] = number
+        after.append(answers[at]["status"])
         if extra and number == 2:
             result["notes"].append("a visitor without an account sees it too" if seen(proof["kind"], answers[-1]) else "a visitor without an account does not see it")
+    if proof["kind"] in ("removed", "other_site"):
+        reason = stays(proof, at, accounts, ask, new_mark, after)
+        if reason:
+            return {**result, "reason": reason}
+        result["notes"].append("on a third copy without the attack, it stayed" if proof["kind"] == "removed" else "on a third copy, the same requests from a browser that is not signed in changed nothing")
     return {**result, "proven": True, "reason": "Both copies answered as described."}

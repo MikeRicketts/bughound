@@ -79,6 +79,22 @@ class ChallengeTests(unittest.TestCase):
         review.prove(1, "read", "a", []), review.prove(1, "read", "a", [])
         self.refused("judge it now", review.prove, 1, "read", "a", [])
 
+    def test_a_shipped_key_must_stand_in_the_project(self):
+        review, sent = self.review(1), []
+        review.live = lambda message: sent.append(message) or {"proven": True, "reason": "", "answers": "", "number": 0}
+        key = {"value": "check", "file": "app.py", "line": 40, "claims": {"sub": "b"}}
+        self.assertIn("PROVEN", review.prove(1, "default_key", "visitor", [{"path": "/", "headers": {"X-Key": "{token}"}}], key=key))
+        self.assertEqual(sent[0]["prove"]["key"], {**key, "line": 2})  # The number is put right.
+        self.assertEqual(challenge.examples(review.worked), "")
+        self.refused("does not contain that key", review.prove, 1, "default_key", "visitor", [], key={**key, "value": "chec"})  # Only part of a word.
+        self.refused("needs \"key\"", review.prove, 1, "default_key", "visitor", [])
+        self.refused("needs \"key\"", review.prove, 1, "default_key", "visitor", [], key={"value": "check"})
+        (self.files.root / ".env.example").write_text("APP_KEY=check\n")
+        self.refused("is a test or an example", review.prove, 1, "default_key", "visitor", [], key={**key, "file": ".env.example"})
+        self.files.excluded = [*self.files.excluded, "app.py"]
+        self.refused("is a test or an example", review.prove, 1, "default_key", "visitor", [], key=key)
+        self.assertEqual(len(sent), 1)
+
     def test_a_proof_stays_when_the_reviewer_runs_out_of_turns(self):
         review = self.review(3)
         review.judge(1, "holds", "read it", "low")
@@ -173,6 +189,7 @@ class ChallengeTests(unittest.TestCase):
         known = [{"kind": "issue", "id": f"#{n}", "title": f"Issue {n}", "state": "open", "date": "2026-01-01", "url": "u", "shared": ["x"]} for n in (1, 2)]
         review = challenge.Review(self.files, [finding(1, known=known)])
         self.assertIn('"id": "#2"', challenge.opening(review.findings)[1]["content"])
+        self.assertEqual(challenge.shown(finding(1, known=[{**known[0], "turned_down": True}])), challenge.shown(finding(1, known=known[:1])))  # The reviewer judges for itself.
         self.refused("must be one of", review.judge, 1, "holds", "r", "low", known_as="#9")
         for answer, left in (("#2", ["#2"]), ("", [])):
             review.judge(1, "holds", "r", "low", known_as=answer)

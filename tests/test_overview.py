@@ -99,7 +99,7 @@ class OverviewTests(unittest.TestCase):
         self.assertIn("| Still to check | - | - | - | 1 |", page)
         self.assertIn("$0.75", page)
         self.assertLess(page.index("### High: Bug 4"), page.index("### Medium: Bug 1"))
-        self.assertLess(page.index("## Not bugs, or already public"), page.index("Bug 2"))
+        self.assertLess(page.index("## Not bugs, already public, or turned down"), page.index("Bug 2"))
 
     def test_own_notes_and_checks_count_for_more_than_a_model(self):
         (self.root / "one-all/notes.md").write_text("Next: Send it\n\nMy note\n")
@@ -115,6 +115,15 @@ class OverviewTests(unittest.TestCase):
         (self.root / "one-all/notes.md").write_text("Only a note\n")
         app = next(app for app in overview.load(self.root) if app["name"] == "one")
         self.assertEqual((app["next"], app["notes"]), ("Pick a bug to report", "Only a note"))
+
+    def test_a_bug_that_the_project_turned_down_is_set_aside_but_stays_visible(self):
+        known = [{"kind": "issue", "id": "#7", "title": "t", "state": "closed", "turned_down": True}]
+        bug = {"id": "f9", "title": "t", "severity": "high", "state": "LEAD", "proof": {"proven": True}, "known": known, "challenge": {"verdict": "holds", "known_as": "#7", "reason": "It works."}}
+        self.assertEqual((overview.state(bug), overview.group(bug)), ("Turned down", overview.GROUPS[2]))
+        self.assertEqual(overview.why(bug), "The project closed issue #7 about this as not planned. Plain code did show it on fresh copies of the app. It works.")
+        self.assertEqual(overview.state({**bug, "proof": None}), "Turned down")
+        self.assertEqual(overview.state({**bug, "hand": {"verdict": "real"}}), "Proven")
+        self.assertEqual(overview.state({**bug, "known": [{**known[0], "turned_down": False}]}), "Proven")
 
     def test_text_from_a_finding_stays_text(self):
         _, findings = self.cells(overview.load(self.root))

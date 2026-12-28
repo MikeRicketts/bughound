@@ -47,6 +47,8 @@ Write `{mark}` where a random text belongs, or `{number}` for a random number of
 - `read`: somebody else saves the mark in private data, and nowhere else. Control: the attacker asks for it where the app protects it, and does not get it. Somebody who may see it sends that very same request and gets it (`"expect": "shows"`), so that the comparison is about the same data. Deciding: the attacker gets it elsewhere.
 - `ended`: the owner and the attacker are two letters, even on the same account. For a login that should end: 1. `d` signs up. 2. `e`, the attacker, signs in to that account with the old password and saves `OLD`. 3. `d` signs in and saves another login. 4. `d` changes the password or signs out (`"ends": true`). 5. `d` signs in again and saves the mark in private data. 6. Control: `a` or `b`, who has no part in this, asks for that data with their prepared login and does not get it (`"expect": "hides"`). 7. Deciding: `e` sends the same request with `OLD`. The attacker never uses a login that somebody else saved, so `needs` stays empty. For a share or a role that should end, the attacker has it first in the same way.
 - `write`: somebody else opens a page (`"expect": "hides"`). The attacker sends the mark. Deciding: the same page now shows it to the same person. Nobody else sends the mark. Control: the app refuses this attacker for the same thing: that page, the address of the attack, or the same record. If the app lets everybody add this on purpose, it is no bug.
+- `removed`: the attacker deletes something of somebody else. Its owner saves the mark in it; the attacker never sends the mark. Control, before the attack: the attacker tries to delete that same record the normal way and is refused. Then its owner opens it, or a list with it, and it is still there (`"expect": "shows"`). From then on only the attacker sends requests. Deciding: the owner sends that same request again and it is gone (`"expect": "hides"`): a 404, or a list without it. If the attack needs a name or link that contains the mark, let the owner save it, and say in `needs` how the attacker gets it. Plain code also sends the story without the attack to a third copy, where the data must stay. If the attacker is allowed to delete it, or deletes something of their own that it belongs to, it is no bug.
+- `other_site`: another website makes the browser of a signed-in person change something (CSRF). The attacker is `visitor`, or a user if they need an account. Give each request that the other website starts `"other_site": true` and send it as that person: a GET, or a POST with `form`, and nothing in `headers` but their `Cookie`. Plain code then sends what a browser would: it looks at how the app set each cookie, holds back the ones that SameSite keeps at home, and adds the Origin and Referer of the other website. So a login that travels in another header is safe. Somebody sends the same request right before and right after, and the answer changes: that person's data is gone (`"shows"`, then `"hides"`), a visitor now sees what was private (`"hides"`, then `"shows"`), or the mark that the other website sent is saved (`"hides"`, then `"shows"`). Send no form token: another website cannot read it. No control is needed: plain code repeats it on a third copy without the login, where nothing may change. That somebody is only signed out does not count. `"other_site": true` works in `try_requests` too.
 - `markup`: the attacker saves `<img src=x onerror=alert('{mark}')>`. Deciding: somebody else opens the page.
 - `redirect`: the deciding link tries to lead to evil.example. Control: the plain address https://evil.example in the same place, which the app keeps on its own site.
 
@@ -65,6 +67,10 @@ One kind shows that a limit breaks when requests overlap, such as a one-time cod
 
 - `at_once`: write the story once, with `"times": 5` on the attacker's request that the app should only accept once, or a few times. Plain code sends it five times one after the other on one copy, and five times at the same moment on others. Put `{mark}` where the deciding page shows it once for every request that got through, such as in a name or a note. Deciding: that page or list, with `"expect": "shows"`. It counts when the mark is there more often after the requests at the same moment. `try_requests` sends one after the other, so use it only to see that the app keeps the limit then. No control is needed.
 
+One kind shows that a signing key which the project ships opens every account, when the app's login tokens are JWTs signed with it (HS256, HS384 or HS512):
+
+- `default_key`: the attacker is `visitor`. Somebody else saves the mark in private data. Give the key in `key`: `{"value": "the-shipped-key", "file": "config.py", "line": 6, "setting": "SECRET_KEY", "claims": {"sub": "${USER_B_ID}", "type": "access"}}`. `claims` is what the app itself puts into a token, here one of the owner of that data; `iat`, `nbf` and `exp` are added for you. `setting` is the name under which this copy's setup gives the app its own key. That one is left out for this proof, so the app falls back to its default. Plain code signs `{token}` with the shipped key and `{wrong_token}` with a random one, and you write them in `headers`. Control 1: `a` or `b`, who did not save the mark, asks for that data with their prepared login and does not get it. Control 2: the visitor sends the deciding request with `{wrong_token}`. Deciding: the same request with `{token}`.
+
 `{b64:TEXT:b64}` becomes TEXT in base64, after the values are put in. Paths in `/tmp` start with a slash already: write `../../../..{outside_file}`.
 
 If the attacker must know something that cannot be guessed, such as a file name, name it in `needs` with how they get it. It cannot be a login. Some claims cannot be proven here, for example without an outside service. Then judge them without a proof and say why."""
@@ -77,6 +83,7 @@ STEP = {"type": "object", "required": ["as", "path"], "properties": {
     "expect": {"type": "string", "enum": list(confirm.EXPECT)},
     "decides": {"type": "boolean"}, "control": {"type": "boolean"}, "ends": {"type": "boolean"},
     "wait": {"type": "number", "description": "Seconds to wait first"},
+    "other_site": {"type": "boolean", "description": "Only for other_site: a page of another website makes this person's browser send it"},
     "times": {"type": "integer", "description": "Only for at_once: how often this request is sent, 2 to 6"}}}
 WORKED = """## Requests that work on this copy
 
@@ -111,11 +118,24 @@ class Review:
             self.tests.setdefault(claim, []).append({"requests": requests, "answers": answer["text"]})
         return answer["text"]
 
-    def prove(self, claim, kind, attacker, steps, needs=None):
+    def published(self, key):
+        """A signing key must stand in the project's own files. Otherwise it may be a guess, or a value of our setup."""
+        if not isinstance(key, dict) or not all(isinstance(key.get(part), str) and key[part] for part in ("value", "file")):
+            raise ToolError('default_key needs "key" with "value", "file", "line" and "claims"')
+        path = self.files.resolve(key["file"])
+        if self.files.name(path) in self.files.excluded or re.search(r"(?i)example|sample|template|\.dist$", path.name):
+            raise ToolError(f"{key['file']} is a test or an example, which a real installation does not read. Name the file that sets the key when nobody configures one")
+        lines = [number for number, line in enumerate((self.files.text(path) or "").splitlines(), 1) if re.search(rf"(?<![\w-]){re.escape(key['value'])}(?![\w-])", line)]
+        if not lines:
+            raise ToolError(f"{key['file']} does not contain that key. Copy it exactly, and name the file that sets it")
+        wanted = key.get("line") if type(key.get("line")) is int else 1
+        return {**key, "line": min(lines, key=lambda number: abs(number - wanted))}
+
+    def prove(self, claim, kind, attacker, steps, needs=None, key=None):
         self._number(claim)
         if self.tried.get(claim, 0) >= PROOFS_PER_FINDING:
             raise ToolError(f"claim {claim} has had its {PROOFS_PER_FINDING} proofs; judge it now")
-        proof = {"kind": kind, "attacker": attacker, "steps": steps, "needs": needs or {}}
+        proof = {"kind": kind, "attacker": attacker, "steps": steps, "needs": needs or {}, **({"key": self.published(key)} if kind == "default_key" else {})}
         if len(json.dumps(proof)) > MAX_BYTES:
             raise ToolError("the proof is too long")
         answer = self.live({"prove": proof})
@@ -176,7 +196,8 @@ class Review:
             found.append(Tool("prove", "Prove a claim on two fresh copies. Plain code decides.", self.prove,
                               {"claim": claim, "kind": {"type": "string", "enum": list(confirm.KINDS)}, "attacker": {"type": "string", "description": "a, b, visitor, or the letter of somebody who signs up"},
                                "steps": {"type": "array", "items": STEP, "description": "All requests in order"},
-                               "needs": {"type": "object", "description": "NAME of a value the attacker must know, and how they get it"}}, ("claim", "kind", "attacker", "steps")))
+                               "needs": {"type": "object", "description": "NAME of a value the attacker must know, and how they get it"},
+                               "key": {"type": "object", "description": "Only for default_key: value, file, line, setting, algorithm (HS256 if left out) and claims"}}, ("claim", "kind", "attacker", "steps")))
         return found
 
 
@@ -202,7 +223,7 @@ def listed(texts):
 
 def examples(worked):
     """The shortest proofs that worked so far, as a pattern for the next requests."""
-    texts = sorted({json.dumps(proof["steps"]) for proof in worked}, key=len)
+    texts = sorted({json.dumps(proof["steps"]) for proof in worked if "key" not in proof}, key=len)  # A made-up token is no pattern for a login.
     return "\n\n".join(text for text in texts[:STORIES] if len(text) <= MAX_STORY)
 
 

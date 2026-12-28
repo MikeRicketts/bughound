@@ -28,7 +28,7 @@ import combine
 import report
 
 LEVELS = ("Critical", "High", "Medium", "Low", "Not rated")
-STATES = ("Proven", "Checked by hand", "Second model agrees", "Maybe intended", "Unsure", "Not checked", "Already public", "Not a bug")
+STATES = ("Proven", "Checked by hand", "Second model agrees", "Maybe intended", "Unsure", "Not checked", "Already public", "Turned down", "Not a bug")
 SHOWN, REAL, OPEN = STATES[:2], STATES[:3], STATES[3:6]  # Seen working, real or likely real, and still to check.
 GROUPS = ("Likely real", "To check", "Set aside")
 FINDINGS = (("Hunt", 16), ("Severity", 11), ("Counts as", 13), ("Status", 21), ("Type", 24), ("Finding", 90), ("Where", 50))
@@ -36,11 +36,13 @@ START = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
 OFFICE, MAIN = "http://schemas.openxmlformats.org/", "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 PLAIN, HEAD, NUMBER, MONEY, TITLE, NOTE, TOTAL, TOTAL_MONEY, WRAP, DATE, LINE, LINK, NEXT = range(13)
 TYPES = {"idor": "sees others' data", "data_change": "changes others' data", "xss": "script in a page", "ssrf": "server fetches an address", "path_traversal": "file outside its folder", "open_redirect": "sends people to another site"}
-COLOURS = {"Critical": "FFE6B8B7", "High": "FFF8CBAD", "Medium": "FFFFE699", "Low": "FFE2EFDA", "Proven": "FFA9D08E", "Checked by hand": "FFC6E0B4", "Not a bug": "FFD9D9D9", "Already public": "FFD9D9D9"}
+COLOURS = {"Critical": "FFE6B8B7", "High": "FFF8CBAD", "Medium": "FFFFE699", "Low": "FFE2EFDA", "Proven": "FFA9D08E", "Checked by hand": "FFC6E0B4", "Not a bug": "FFD9D9D9", "Already public": "FFD9D9D9", "Turned down": "FFD9D9D9"}
 
 
 def state(finding):
     """How sure we are. What a person found out by hand counts for more than a model's opinion."""
+    if combine.turned_down(finding) and not (finding.get("hand") or {}).get("verdict"):
+        return "Turned down"  # Also when our code showed it: the project knows, and does not want to change it.
     if combine.proven(finding):
         # Our code showed it, and the reviewer then found a place where the project describes it.
         return "Proven" if (finding.get("hand") or {}).get("verdict") or (finding.get("challenge") or {}).get("verdict") != "unsure" else "Maybe intended"
@@ -134,6 +136,8 @@ def why(finding):
     """What the status rests on."""
     if note := (finding.get("hand") or {}).get("note"):
         return note
+    if item := combine.turned_down(finding):
+        return " ".join(filter(None, (f"The project closed {item['kind']} {item['id']} about this as not planned.", "Plain code did show it on fresh copies of the app." if combine.proven(finding) else "", (finding.get("challenge") or {}).get("reason"))))
     if combine.proven(finding) and finding.get("proof"):
         before = combine.missed(finding)
         return "Plain code showed it on fresh copies of the app." + (f" It was reported before as {before['kind']} {before['id']}, so the fix may have missed this case." if before else "")
@@ -162,7 +166,7 @@ def page(app):
         lines += ["## Notes", "", app["notes"], ""]
     if app["unread"]:
         lines += ["## Not covered", "", "The tool could not read these files, so bugs in them may be missing here.", "", *(f"- {report.text(item['file'])} ({report.text(item['why'])})" for item in app["unread"]), ""]
-    for heading, findings, last, words in (("Small bugs", small, "Status", state), ("Still to check", found[GROUPS[1]], "Status", state), ("Not bugs, or already public", found[GROUPS[2]], "Why", lambda f: f"{state(f)}. {why(f)}")):
+    for heading, findings, last, words in (("Small bugs", small, "Status", state), ("Still to check", found[GROUPS[1]], "Status", state), ("Not bugs, already public, or turned down", found[GROUPS[2]], "Why", lambda f: f"{state(f)}. {why(f)}")):
         if findings:
             lines += [f"## {heading}", "", *table(findings, last, words), ""]
     return "\n".join(lines) + "\nThis page is written again after every hunt, so do not edit it here.\n"
@@ -208,7 +212,7 @@ def findings_sheet(apps):
     last = len(rows)
     extra = f'<autoFilter ref="A1:{column(len(FINDINGS))}{last}"/>'
     if last > 1:
-        extra += colour(f"B2:B{last}", ("Critical", "High", "Medium", "Low")) + colour(f"D2:D{last}", ("Proven", "Checked by hand", "Not a bug", "Already public"))
+        extra += colour(f"B2:B{last}", ("Critical", "High", "Medium", "Low")) + colour(f"D2:D{last}", ("Proven", "Checked by hand", "Not a bug", "Already public", "Turned down"))
     return sheet(rows, [width for _, width in FINDINGS], 1, extra), last
 
 

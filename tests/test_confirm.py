@@ -59,6 +59,35 @@ HANGS = {"kind": "busy", "attacker": "a", "needs": {}, "steps": [
 AT_ONCE = {"kind": "at_once", "attacker": "a", "needs": {}, "steps": [
     {"as": "a", "method": "POST", "path": "/redeem", "headers": key("A"), "json": {"code": "ONE", "note": "{mark}"}, "times": 5}, {"as": "a", "path": "/redeemed", "headers": key("A"), "decides": True, "expect": "shows"}]}
 
+SHIPPED = {"kind": "default_key", "attacker": "visitor", "needs": {}, "key": {"value": "please-change-me", "file": "config.py", "line": 6, "setting": "APP_KEY", "claims": {"sub": "${NOTE_B}", "type": "access"}}, "steps": [
+    {"as": "b", "method": "POST", "path": "/notes", "headers": key("B"), "json": {"text": "{mark}"}},
+    {"as": "a", "path": "/notes", "headers": key("A"), "control": True, "expect": "hides"},
+    {"as": "visitor", "path": "/notes", "headers": {"X-Key": "{wrong_token}"}, "control": True, "expect": "refused"},
+    {"as": "visitor", "path": "/notes", "headers": {"X-Key": "{token}"}, "decides": True, "expect": "shows"}]}
+REMOVED = {"kind": "removed", "attacker": "a", "needs": {}, "steps": [
+    {"as": "b", "method": "PUT", "path": "/notes/${NOTE_B}", "headers": key("B"), "json": {"text": "{mark}"}},
+    {"as": "a", "method": "DELETE", "path": "/notes/${NOTE_B}", "headers": key("A"), "control": True, "expect": "refused"},
+    {"as": "b", "path": "/notes/${NOTE_B}", "headers": key("B"), "expect": "shows"},
+    {"as": "a", "method": "POST", "path": "/restore", "headers": key("A"), "json": {"replace": True}, "wait": 1},
+    {"as": "b", "path": "/notes/${NOTE_B}", "headers": key("B"), "decides": True, "expect": "hides"}]}
+JAR = {"Cookie": "session=${JAR_B}"}
+COOKIES = {"other": ["TOKEN_B", "JAR_B"], "steps": [*ACCOUNTS["steps"], {"path": "/login", "save": {"JAR_B": "cookie:session", "JAR_A": "cookie:session", "CSRF_B": "match:x"}}], "plant": []}
+CLICK = {"kind": "other_site", "attacker": "visitor", "needs": {}, "steps": [
+    {"as": "b", "method": "PUT", "path": "/notes/${NOTE_B}", "headers": key("B"), "json": {"text": "{mark}"}},
+    {"as": "b", "path": "/notes", "headers": key("B"), "expect": "shows"},
+    {"as": "b", "path": "/notes/1/delete", "headers": JAR, "other_site": True},
+    {"as": "b", "path": "/notes", "headers": key("B"), "decides": True, "expect": "hides"}]}
+FORM = {"kind": "other_site", "attacker": "visitor", "needs": {}, "steps": [
+    {"as": "b", "path": "/notes", "headers": key("B"), "expect": "hides"},
+    {"as": "b", "method": "POST", "path": "/notes", "headers": JAR, "form": {"text": "{mark}"}, "other_site": True},
+    {"as": "b", "path": "/notes", "headers": key("B"), "decides": True, "expect": "shows"}]}
+OPENED = {"kind": "other_site", "attacker": "visitor", "needs": {}, "steps": [
+    {"as": "b", "method": "PUT", "path": "/notes/1", "headers": key("B"), "json": {"text": "{mark}"}},
+    {"as": "visitor", "path": "/notes/1", "expect": "hides"},
+    {"as": "b", "path": "/notes/1/publish", "headers": JAR, "other_site": True},
+    {"as": "visitor", "path": "/notes/1", "decides": True, "expect": "shows"}]}
+WITH_KEY = {**ACCOUNTS, "env": {"APP_KEY": "ours-for-practice", "MODE": "test"}, "start": ["python3", "app.py"]}
+
 
 def ok(status=200, **more):
     return {"status": status, "headers": [], "mark": False, "tag": False, "carries": [], **more}
@@ -138,6 +167,217 @@ class ConfirmTests(unittest.TestCase):
                 second = self.changed(proof["kind"], last, mark=False, tag=False, headers=[], kept=False, made_mark=False, made_result=False)
                 result = self.go(proof, GOOD[proof["kind"]], second)
                 self.assertEqual((result["proven"], result["reason"][:6]), (False, "Copy 2"))
+
+    def removed(self, *runs, proof=REMOVED, accounts=ACCOUNTS):
+        """Two copies with the attack, and a third one without it. Its last answer is what a visitor gets."""
+        self.asked = []
+
+        def ask(requests, values):
+            self.asked.append(requests)
+            return {"ok": True, "text": "\n".join(map(json.dumps, runs[len(self.asked) - 1]))}
+        return confirm.run(proof, accounts, ask, second_opinion.new_mark)
+
+    def test_a_deletion_needs_the_attack_and_nothing_else(self):
+        gone, calm = [ok(), ok(403), ok(mark=True), ok(), ok(404)], [ok(), ok(403), ok(mark=True), ok(), ok(mark=True), ok(401)]
+        result = self.removed(gone, gone, calm, accounts={**ACCOUNTS, "ready": "/health"})
+        self.assertEqual((result["proven"], result["copies"]), (True, 2), result)
+        self.assertIn("on a third copy without the attack, it stayed", result["notes"])
+        self.assertIn("its own address answers 404 afterwards", result["notes"])
+        self.assertEqual([step["path"] for step in self.asked[1]], [step["path"] for step in REMOVED["steps"]])
+        self.assertEqual((self.asked[2][3]["path"], self.asked[2][3]["wait"], self.asked[2][-1]), ("/health", 1, {"path": "/notes/${NOTE_B}", "look": True}))  # No attack, but as much time.
+        self.assertTrue(self.removed([*gone[:3], ok(500), ok(404)], gone, calm)["proven"])  # It may delete first and crash then.
+
+        def last(answers, answer):
+            return [*answers[:-1], answer]
+        page, open_to_all = last(gone, ok()), last(calm, ok(mark=True))
+        self.assertTrue(self.removed(page, page, calm)["proven"])
+        self.assertTrue(self.removed(gone, gone, open_to_all)["proven"])
+        for words, *runs in (("mark is in the answer", last(gone, ok(mark=True)), gone, calm), ("Copy 2, request 5", gone, last(gone, ok(mark=True)), calm),
+                             ("may only mean that b is signed out", last(gone, ok(302)), gone, calm), ("may only mean that b is signed out", last(gone, ok(401)), gone, calm), ("a crash proves nothing", last(gone, ok(500)), gone, calm),
+                             ("request 3 as b: the mark is not in the answer", [ok(), ok(403), ok(404), ok(), ok(404)], gone, calm),  # The app only looked as if it refused.
+                             ("without the attack, request 5 as b: the mark is not in the answer", gone, gone, [*calm[:4], ok(404), ok(401)]),  # A message that is shown once, or something that expires.
+                             ("what a visitor without a login gets too (200)", page, page, last(calm, ok())), ("what a visitor without a login gets too (404)", gone, gone, last(calm, ok(404)))):
+            with self.subTest(words):
+                result = self.removed(*runs)
+                self.assertFalse(result["proven"])
+                self.assertIn(words, result["reason"])
+
+    def test_another_website_needs_the_login_of_the_browser(self):
+        def by(sent="all", why="no SameSite setting", status=302, **more):
+            return ok(status, cookies=[{"name": "session", "sent": sent, "why": why}], **more)
+        there, gone, nobody = ok(mark=True), ok(), ok(cookies=[])
+        good = {"gone": (CLICK, [ok(), there, by(), gone], [ok(), there, nobody, there, ok(401)]),
+                "added": (FORM, [gone, by("some"), there], [gone, nobody, gone, ok(401)]),
+                "public": (OPENED, [ok(), ok(403), by(), there], [ok(), ok(403), nobody, ok(403), ok(403)])}
+        for name, (proof, run, calm) in good.items():
+            with self.subTest(name):
+                result = self.removed(run, run, calm, proof=proof, accounts=COOKIES)
+                self.assertEqual((result["proven"], result["copies"]), (True, 2), result)
+                self.assertIn("on a third copy, the same requests from a browser that is not signed in changed nothing", result["notes"])
+                self.assertIn("from another website a browser sends the cookie session (no SameSite setting)", result["notes"])
+                self.assertEqual("Chrome and Edge only do so" in str(result["notes"]), name == "added")
+                self.assertEqual([[bool(step.get("headers")) for step in asked if step.get("other_site")] for asked in self.asked], [[True], [True], [False]])
+        proof, run, calm = good["gone"]
+        self.assertTrue(self.removed([*run[:2], by(status=500), gone], run, calm, proof=proof, accounts=COOKIES)["proven"])  # It may change first and crash then.
+        self.assertFalse(self.removed([ok(), there, by(), ok(302)], run, calm, proof={**proof, "calm": True}, accounts=COOKIES)["proven"])  # Our own mark, which nobody else may set.
+        for words, name, *runs in (("a browser does not send the login along from another website (session: SameSite=Strict)", "gone", [ok(), there, by("", "SameSite=Strict"), gone], run, calm),
+                                   ("Copy 2, request 4 as b: the mark is in the answer", "gone", run, [ok(), there, by(), there], calm),
+                                   ("may only mean that b is signed out", "gone", [ok(), there, by(), ok(302)], run, calm),
+                                   ("what a visitor without a login gets too (200)", "gone", run, run, [ok(), there, nobody, there, ok()]),
+                                   ("So it needs no login", "gone", run, run, [ok(), there, nobody, gone, ok(401)]),
+                                   ("So it needs no login", "added", good["added"][1], good["added"][1], [gone, nobody, there, ok(401)]),
+                                   ("contains NOTE_B, which belongs to b", "gone", [ok(), there, by(carries=["NOTE_B"]), gone], run, calm)):
+            with self.subTest(words):
+                result = self.removed(*runs, proof=good[name][0], accounts=COOKIES)
+                self.assertFalse(result["proven"])
+                self.assertIn(words, result["reason"])
+
+    def test_another_website_can_only_do_what_a_browser_lets_it(self):
+        def refused(words, proof, position=None, accounts=COOKIES, drop=(), **changes):
+            proof = copy.deepcopy(proof)
+            if position is not None:
+                proof["steps"][position].update(changes)
+                for name in drop:
+                    del proof["steps"][position][name]
+            with self.subTest(words), self.assertRaisesRegex(confirm.ProofError, words):
+                confirm.check(proof, accounts)
+        for proof in (CLICK, FORM, OPENED):
+            confirm.check(proof, COOKIES)
+        refused("the browser first asks the app", CLICK, 2, method="DELETE")
+        refused("the browser first asks the app", CLICK, 2, method="POST", json={"id": 1})
+        refused("a GET has no form", CLICK, 2, method="GET", form={"id": 1})
+        refused("Cookie of b and nothing else", CLICK, 2, headers=key("B"))
+        refused("Cookie of b and nothing else", CLICK, 2, headers={**JAR, "X-Requested-With": "x"})
+        refused("Cookie of b and nothing else", CLICK, 2, drop=["headers"])
+        refused("must be a saved login of b", CLICK, 2, headers={"Cookie": "session=made-up"})
+        refused("is a login of the attacker", {**CLICK, "attacker": "a"}, 2, headers={"Cookie": "session=${JAR_A}"})
+        refused("whose browser it is", {**CLICK, "attacker": "b"})
+        refused("whose browser it is", CLICK, 2, other_site=False)
+        refused("cannot read CSRF_B", FORM, 1, form={"text": "{mark}", "token": "${CSRF_B}"})
+        # Another name for the token changes nothing.
+        renamed = copy.deepcopy(FORM)
+        renamed["steps"].insert(0, {"as": "b", "path": "/notes/new", "headers": key("B"), "save": {"HIDDEN_FIELD": 'match:name="csrf_token" value="([^"]+)"'}})
+        refused("cannot read HIDDEN_FIELD", {**renamed, "needs": {"HIDDEN_FIELD": "it is in the page"}}, 2, form={"text": "{mark}", "t": "${HIDDEN_FIELD}"})
+        refused("must come before the attack too", FORM, 0, path="/other")
+        refused("and no others", {**CLICK, "steps": [*CLICK["steps"][:3], {"as": "b", "path": "/", "headers": key("B")}, CLICK["steps"][3]]})
+        refused("only the other website may send the mark", {**FORM, "steps": [CLICK["steps"][0], *FORM["steps"]]})
+        refused("either the other website sends", CLICK, 0, json={"text": "x"})
+        for setup in ({"env": {"WTF_CSRF_ENABLED": "False"}}, {"env": {"SESSION_COOKIE_SAMESITE": "None"}}, {"env": {"CSRF_TRUSTED_ORIGINS": "*"}}, {"start": ["python3", "-c", "app.config['WTF_CSRF_ENABLED'] = False; app.run()"]}):
+            refused("our own setup switches this protection off", CLICK, accounts={**COOKIES, **setup})
+        for setup in ({"env": {"COOKIE_SAMESITE": "strict", "DEBUG": "False"}}, {"env": {"CSRF_TRUSTED_ORIGINS": "http://localhost:8080", "WTF_CSRF_ENABLED": "true"}}):
+            confirm.check(CLICK, {**COOKIES, **setup})
+        # In the other kinds nobody may only pretend that a request comes from another website.
+        refused("only claims to come from another website", READ, 3, headers={**key("B"), "Origin": "https://evil.example"})
+        refused("only for the kind other_site", READ, 3, other_site=True)
+        fine = copy.deepcopy(READ)
+        fine["steps"][3]["headers"]["Origin"] = "http://localhost:8080"
+        confirm.check(fine, ACCOUNTS)
+
+    def test_a_deletion_is_only_fair_if_the_app_refuses_the_normal_way(self):
+        def story(*positions, **more):
+            return {**REMOVED, "steps": [REMOVED["steps"][n] for n in positions], **more}
+        self.assertEqual(confirm.check(REMOVED, ACCOUNTS), 4)
+        self.bad("must not send {mark}", REMOVED, 3, json={"name": "{mark}"})
+        self.bad("somebody else must save", REMOVED, 0, json={"text": "fixed"})
+        self.bad("must be somebody else's, with \"expect\": \"hides\"", REMOVED, 4, expect="shows")
+        self.bad("must come before the attack too", REMOVED, 2, path="/notes")
+        self.bad("must come before the attack too", REMOVED, 2, drop=["expect"])
+        self.bad("nobody else may send anything", REMOVED, 3, **{"as": "admin", "headers": {}})
+        self.bad("nobody else may send anything", story(0, 1, 2, 4))
+        self.bad("try to delete it the normal way", REMOVED, 1, drop=["control"])
+        self.bad("try to delete it the normal way", REMOVED, 1, method="GET")  # That only shows that they may not read it.
+        self.bad("try to delete it the normal way", story(0, 2, 1, 3, 4))  # Nobody looks after it.
+        self.bad("not a made-up one", REMOVED, 1, headers={"X-Key": "invalid"})
+        self.bad("must be about the same record", REMOVED, 1, path="/users/1")
+        own = story(0, 1, 2, 3, 4)
+        own["steps"] = [{"as": "a", "method": "POST", "path": "/notes", "headers": key("A"), "save": {"NOTE_MINE": "json:id"}}, *own["steps"]]
+        own["steps"][4] = {**own["steps"][4], "path": "/restore/${NOTE_MINE}"}
+        self.bad("must be about the same record", own, 2, path="/notes/${NOTE_MINE}")
+        confirm.check({**REMOVED, "steps": [REMOVED["steps"][0], {**REMOVED["steps"][1], "method": "GET", "path": "/notes/${NOTE_B}/delete"}, *REMOVED["steps"][2:]]}, ACCOUNTS)
+
+    def test_the_refusal_may_be_about_the_page_of_the_file_or_about_another_record(self):
+        file = {"kind": "removed", "attacker": "a", "needs": {"LINK": "sent to them"}, "steps": [
+            {"as": "b", "method": "POST", "path": "/bills", "headers": key("B"), "files": {"f": {"filename": "a.txt", "text": "{mark}"}}},
+            {"as": "b", "path": "/bills", "headers": key("B"), "save": {"LINK": "match:/files/([^\"]+)", "BILL": "match:/bills/([0-9]+)"}},
+            {"as": "a", "method": "POST", "path": "/bills/${BILL}/delete", "headers": key("A"), "control": True, "expect": "refused"},
+            {"as": "b", "path": "/files/${LINK}", "headers": key("B"), "expect": "shows"},
+            {"as": "a", "method": "POST", "path": "/restore", "headers": key("A"), "files": {"f": {"filename": "a.zip", "zip": {"uploads/${LINK}": "x"}}}},
+            {"as": "b", "path": "/files/${LINK}", "headers": key("B"), "decides": True, "expect": "hides"}]}
+        confirm.check(file, ACCOUNTS)
+        self.bad("must be about the same record", file, 2, path="/bills/7/delete")
+        listed = {**REMOVED, "steps": [{"as": "b", "method": "POST", "path": "/notes", "headers": key("B"), "json": {"text": "{mark}"}, "save": {"MADE": "json:id"}}, {**REMOVED["steps"][1], "path": "/notes/${MADE}"},
+                                       *({**step, "path": "/notes"} if step["as"] == "b" else step for step in REMOVED["steps"][2:])]}
+        confirm.check(listed, ACCOUNTS)  # The list and the attack name no record.
+        self.bad("must be about the same record", listed, 1, path="/notes/${NOTE_B}")
+        plan = {"as": "b", "method": "POST", "path": "/plans", "headers": key("B")}
+        remove = {"as": "a", "method": "POST", "path": "/plans/delete", "headers": key("A")}
+        look = {"path": "/plans", "expect": "shows"}
+        other = {"kind": "removed", "attacker": "a", "needs": {"PLAN_D": "can be guessed"}, "steps": [
+            {"as": "d", "method": "POST", "path": "/signup", "json": {"name": "dora", "password": "Dora-pass-1"}, "save": {"D_LOGIN": "cookies"}},
+            {**plan, "json": {"name": "{number}"}, "save": {"PLAN_TWO": "json:name"}}, {**plan, "as": "d", "headers": {"Cookie": "${D_LOGIN}"}, "json": {"name": "{mark}"}, "save": {"PLAN_D": "json:name"}},
+            {**remove, "json": {"name": "${PLAN_TWO}"}, "control": True, "expect": "refused"}, {**look, "as": "b", "headers": key("B")}, {**look, "as": "d", "headers": {"Cookie": "${D_LOGIN}"}},
+            {**remove, "json": {"name": "${PLAN_D}"}}, {**look, "as": "d", "headers": {"Cookie": "${D_LOGIN}"}, "expect": "hides", "decides": True}]}
+        confirm.check(other, ACCOUNTS)
+        self.bad("sees it again after the refusal", other, 4, drop=["expect"])  # The app may have deleted it and answered the same.
+        self.bad("sees it again after the refusal", other, 3, path="/plans/remove")
+
+    def test_the_mark_in_a_sign_up_is_repaired_for_a_deletion(self):
+        proof = copy.deepcopy(REMOVED)
+        proof["steps"].insert(0, {"as": "a", "method": "POST", "path": "/profile", "headers": key("A"), "json": {"name": "a-{mark}", "password": "{password_a}"}})
+        fixed, changed = confirm.tidy(proof, ACCOUNTS)
+        self.assertEqual((fixed["steps"][0]["json"]["name"], confirm.check(fixed, ACCOUNTS), len(changed)), ("a-fixed-text", 5, 1))
+
+    def shipped(self, answers, second=None, accounts=WITH_KEY, proof=SHIPPED):
+        runs, self.asked = [answers, second or answers], []
+
+        def ask(started, requests, values):
+            self.asked.append((started, values))
+            return {"ok": True, "text": "\n".join(map(json.dumps, runs[len(self.asked) - 1]))}
+        return second_opinion.Proofs(accounts, ask).run(proof)
+
+    def test_a_shipped_key_is_proven_without_our_own_key(self):
+        good = [ok(carries=["TOKEN_B"]), ok(carries=["TOKEN_A"]), ok(422), ok(mark=True)]  # 422 is how one library refuses a signature.
+        result = self.shipped(good)
+        self.assertTrue(result["proven"], result)
+        self.assertIn("its own default for APP_KEY", " ".join(result["notes"]))
+        self.assertEqual([started["env"] for started, _ in self.asked], [{"MODE": "test"}] * 2)  # The app must fall back to its default.
+        self.assertEqual(WITH_KEY["env"]["APP_KEY"], "ours-for-practice")
+        self.assertEqual(self.asked[0][1]["key"], SHIPPED["key"])
+        for position, answer, words in ((1, ok(mark=True), "should not be"), (2, ok(200, mark=True), "should not be"), (2, ok(200), "expected a refusal"), (2, ok(500), "a crash proves nothing"),
+                                        (3, ok(422), "not in the answer"), (3, ok(mark=True, carries=["FILE_B"]), "cannot be guessed")):
+            with self.subTest(position=position, answer=answer):
+                answers = [*good[:position], answer, *good[position + 1:]]
+                self.assertIn(words, self.shipped(answers)["reason"])
+                self.assertFalse(self.shipped(good, answers)["proven"])
+
+    def test_a_shipped_key_needs_two_fair_comparisons_and_a_key_that_is_not_ours(self):
+        def bad(words, accounts=WITH_KEY, position=None, **changes):
+            proof = copy.deepcopy(SHIPPED)
+            (proof if position is None else proof["steps"][position]).update(changes)
+            with self.subTest(words), self.assertRaisesRegex(confirm.ProofError, words):
+                confirm.check(proof, accounts)
+        made = SHIPPED["key"]
+        self.assertEqual(confirm.check(SHIPPED, WITH_KEY), 3)
+        confirm.check({**SHIPPED, "key": {name: value for name, value in made.items() if name != "setting"}}, ACCOUNTS)  # Our setup sets nothing.
+        bad("does not set SECRET. It sets APP_KEY, MODE", key={**made, "setting": "SECRET"})
+        bad("our own setup gives the app this key", {**WITH_KEY, "env": {"APP_KEY": "x", "OTHER": "please-change-me"}})
+        bad("our own setup gives the app this key", {**WITH_KEY, "start": ["sh", "-c", "APP_KEY=please-change-me python3 app.py"]})
+        bad("our own setup gives the app this key", key={**made, "value": "ours-for-practice", "setting": None})
+        bad("algorithm must be one of", key={**made, "algorithm": "none"})
+        bad("claims use USER_B", key={**made, "claims": {"sub": "${USER_B}"}})
+        bad("needs \"key\"", key=None)
+        bad("needs \"key\"", key={**made, "claims": {}})
+        bad("must be \"visitor\"", attacker="a")
+        bad("go into headers", position=3, path="/notes?key={token}")
+        bad("only the attacker may send", position=1, headers={"X-Key": "{token}"})
+        bad("must send {token} in its headers", position=3, headers={"X-Key": "{wrong_token}"})
+        bad("exactly the deciding request with {wrong_token}", position=2, path="/other")
+        bad("exactly the deciding request with {wrong_token}", position=2, headers={"X-Key": "{wrong_token}", "X-More": "1"})
+        bad("exactly the deciding request with {wrong_token}", position=2, control=False)
+        bad("with their prepared login", position=1, path="/other")
+        bad("with their prepared login", position=1, headers={})
+        bad("must not send the mark", position=2, json={"text": "{mark}"})
+        bad("somebody else's login: TOKEN_B", needs={"TOKEN_B": "found it"})
 
     def test_the_attacker_never_uses_what_belongs_to_somebody_else(self):
         result = self.go(READ, self.changed("read", 2, carries=["TOKEN_B"]))

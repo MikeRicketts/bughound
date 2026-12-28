@@ -260,13 +260,15 @@ Code plants a random secret or watches for a side effect. The proof script does 
 | Unsafe deserialization | Same as command injection | Same as command injection |
 | Changing someone else's data | A fixed program that hashes everything user A owns; the script gets only user B's login, or none | The hash differs afterwards |
 
-The table above is for hunts with proofs. A scan uses `hunter/confirm.py`, which knows eleven kinds. Each needs a fair comparison: a login that works, and a request that the app does refuse or answer normally.
+The table above is for hunts with proofs. A scan uses `hunter/confirm.py`, which knows fourteen kinds. Each needs a fair comparison: a login that works, and a request that the app does refuse or answer normally.
 
 | Kind | Proven when, on two fresh copies |
 |---|---|
 | `read` | the attacker sees a random mark in somebody else's private data |
 | `ended` | a login or a share that should have ended still works |
 | `write` | the attacker changes or adds something that others see |
+| `removed` | the attacker deletes something of somebody else, after the app refused them the normal way. On a third copy, without the attack, it stays |
+| `other_site` | another website changes something through the browser of a signed-in person, with only the cookies that a browser would send along. On a third copy, without the login, nothing changes |
 | `markup` | the attacker's markup becomes a live tag on somebody else's page (no browser runs it) |
 | `redirect` | a link of this site sends people to another site |
 | `file_read`, `file_write` | the server gives out a secret file, or writes one where the attacker chose |
@@ -274,6 +276,7 @@ The table above is for hunts with proofs. A scan uses `hunter/confirm.py`, which
 | `server_opens` | the server opens an address that only it can reach |
 | `busy` | one small request keeps the server busy for 5 seconds or more |
 | `at_once` | requests sent at the same moment get past a limit that holds one by one |
+| `default_key` | a stranger signs a login token (JWT) with the key that the project ships, and it opens somebody else's private data. The copy runs without our own key, and the same token signed with a random key is refused |
 
 **Final check.** The agent may see secrets while it experiments, so those attempts never count. The verifier generates new secrets, starts a fresh app, and runs the frozen script. It then resets and does it again. Both runs must pass.
 

@@ -19,6 +19,7 @@ Standard library only. accounts.json is data: nothing in it is run except the st
 """
 import base64
 import hashlib
+import hmac
 import html.parser
 import http.client
 import io
@@ -149,7 +150,7 @@ def same_request(shown, hidden, other, hunter):
 def fill(value, names):
     """Put saved values in place of ${NAME}, and the secret in place of {secret}."""
     if isinstance(value, dict):
-        return {key: fill(item, names) for key, item in value.items()}
+        return {str(fill(key, names)): fill(item, names) for key, item in value.items()}  # A key may be the name of a file in a zip.
     if isinstance(value, list):
         return [fill(item, names) for item in value]
     if not isinstance(value, str):
@@ -164,10 +165,25 @@ def fill(value, names):
     exact = USED.fullmatch(value)
     if exact and exact[1] in names:
         return names[exact[1]]  # Keeps a number a number.
-    for name in ("secret", "password_a", "password_b", "password_c", "password_admin", "mark", "number", "number2", "outside_file", "made_file", "inside_port"):
+    for name in ("secret", "password_a", "password_b", "password_c", "password_admin", "mark", "number", "number2", "outside_file", "made_file", "inside_port", "token", "wrong_token"):
         value = value.replace("{%s}" % name, str(names.get(name, "{%s}" % name)))
     value = USED.sub(swap, value)
     return re.sub(r"(?s)\{b64:(.*?):b64\}", lambda found: base64.b64encode(found[1].encode()).decode(), value)
+
+
+def signed(claims, key, algorithm="HS256"):
+    """A login token (JWT) with these claims. It is valid from now on, for an hour."""
+    def part(value):
+        return base64.urlsafe_b64encode(value).rstrip(b"=")
+    now = int(time.time())
+    text = part(json.dumps({"alg": algorithm, "typ": "JWT"}).encode()) + b"." + part(json.dumps({"iat": now, "nbf": now, "exp": now + 3600, **claims}).encode())
+    return (text + b"." + part(hmac.digest(key.encode(), text, algorithm.replace("HS", "sha")))).decode()
+
+
+def tokens(key, names):
+    """The same token twice: signed with the key that the project publishes, and with a random one that no app can know."""
+    claims, algorithm = fill(key["claims"], names), key.get("algorithm", "HS256")
+    return {"token": signed(claims, key["value"], algorithm), "wrong_token": signed(claims, secrets.token_hex(32), algorithm)}
 
 
 def pick(source, status, headers, body):
@@ -225,9 +241,52 @@ def multipart(form, files):
     return body + f"--{line}--\r\n".encode(), f"multipart/form-data; boundary={line}"
 
 
+def remember(names, path, headers):
+    """Keep every cookie that the app sets, with its settings."""
+    for name, value in headers:
+        if name.lower() == "set-cookie":
+            pair, *rest = [part.strip() for part in value.split(";")]
+            settings = {key.strip().lower(): word.strip() for key, _, word in (part.partition("=") for part in rest)}
+            if not settings.get("path", "").startswith("/"):
+                settings["path"] = path.partition("?")[0].rpartition("/")[0] or "/"
+            names.setdefault("jar", {})[pair] = settings
+
+
+def along(step, names):
+    """For a request that a page of another website starts, by opening a link (GET) or sending a form (POST) in the whole window.
+
+    Returns (name=value, who sends it, why) for each cookie of the step: "all" browsers, "some" of them, or "" for none."""
+    asked, found = fill({key: step[key] for key in ("path", "headers") if key in step}, names), []
+    post, path = step.get("method", "POST" if "form" in step else "GET").upper() == "POST", asked["path"].partition("?")[0]
+    cookies = next((str(value) for name, value in asked.get("headers", {}).items() if name.lower() == "cookie"), "")
+    for pair in filter(None, (part.strip() for part in cookies.split(";"))):
+        settings = names.get("jar", {}).get(pair)
+        if settings is None:
+            found.append((pair, "", "the app never set this cookie"))
+            continue
+        same, place = settings.get("samesite", "").lower(), settings["path"]
+        if path != place and not path.startswith(place.rstrip("/") + "/"):
+            found.append((pair, "", f"it is only for {place}"))
+        elif same == "strict" or same == "lax" and post:
+            found.append((pair, "", f"SameSite={same.capitalize()}"))
+        elif same == "none" and "secure" not in settings:
+            found.append((pair, "", "SameSite=None without Secure, which browsers refuse"))
+        elif same in ("lax", "none"):
+            found.append((pair, "all", f"SameSite={same.capitalize()}"))
+        else:  # Chrome and Edge treat it as Lax, but let forms through for two minutes. Firefox and Safari send it.
+            found.append((pair, "some" if post else "all", "no SameSite setting"))
+    return found
+
+
 def send(port, step, names):
-    step = {key: fill(value, names) for key, value in step.items() if key not in ("save", "note", "built_in", "look", "wait", "busy", "times", "together")}
+    cookies = "; ".join(pair for pair, sent, _ in along(step, names) if sent) if step.get("other_site") else None
+    step = {key: fill(value, names) for key, value in step.items() if key not in ("save", "note", "built_in", "look", "wait", "busy", "times", "together", "other_site")}
     headers, body = {"Accept": "*/*", **{key: str(value) for key, value in step.get("headers", {}).items()}}, None
+    if cookies is not None:  # What a browser sends, and nothing else.
+        headers = {"Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8", "Referer": "https://evil.example/", "Upgrade-Insecure-Requests": "1", "Sec-Fetch-Site": "cross-site",
+                   "Sec-Fetch-Mode": "navigate", "Sec-Fetch-User": "?1", "Sec-Fetch-Dest": "document", **({"Cookie": cookies} if cookies else {})}
+        if step.get("method", "POST" if "form" in step else "GET").upper() == "POST":
+            headers["Origin"] = "https://evil.example"
     path = step["path"]
     if "json" in step:
         body, headers["Content-Type"] = json.dumps(step["json"]).encode(), "application/json"
@@ -240,6 +299,7 @@ def send(port, step, names):
     try:
         connection.request(step.get("method", "POST" if body is not None else "GET"), path, body, headers)
         reply = connection.getresponse()
+        remember(names, path, reply.getheaders())
         return reply.status, reply.getheaders(), reply.read(MAX_REPLY).decode("utf-8", "replace")
     finally:
         connection.close()
@@ -322,10 +382,14 @@ def look(step, headers, body, names):
     tags = Tags(names["mark"])
     if page:
         tags.feed(body)
+    if step.get("other_site"):  # The browser adds the cookies. The other website never sees them.
+        step = {key: value for key, value in step.items() if key != "headers"}
     text = json.dumps(fill({key: step[key] for key in ("path", "headers", "json", "form", "files") if key in step}, names), ensure_ascii=False)
+    claims = names["key"]["claims"] if "key" in names and "token}" in json.dumps(step) else {}  # Nobody can read them in the finished token.
+    text += json.dumps(fill(claims, names), ensure_ascii=False)
     # A short number can be counted up to, so knowing it is no secret.
     hard = {name: str(value) for name, value in names.items() if NAME.fullmatch(name) and not re.fullmatch(r"\d{1,9}", str(value))}
-    named = used({key: value for key, value in step.items() if key != "save"})
+    named = used({key: value for key, value in step.items() if key != "save"}) | used(claims)
     made = Path(names["made_file"]) if "made_file" in names else None
     try:
         written = made.read_text(encoding="utf-8", errors="replace")[:10_000] if made and made.is_file() else ""
@@ -427,7 +491,9 @@ def ask(port, asked, names, ready="/", workers=()):
     for number, step in enumerate(asked["requests"], 1):
         try:
             time.sleep(min(5, step.get("wait", 0)))
-            busy, statuses = None, None
+            busy, statuses, cookies = None, None, along(step, names) if step.get("other_site") else None
+            if "key" in names and "token}" in json.dumps(step):
+                names.update(tokens(names["key"], names))
             if step.get("times"):
                 (status, headers, body), statuses = volley(port, step, names)
             elif step.get("busy"):
@@ -443,6 +509,8 @@ def ask(port, asked, names, ready="/", workers=()):
                 answer["busy"] = busy
             if statuses:
                 answer["statuses"] = statuses
+            if cookies is not None:
+                answer["cookies"] = [{"name": pair.partition("=")[0], "sent": sent, "why": why} for pair, sent, why in cookies]
             if step.get("look"):
                 answer.update(look(step, headers, body, names))
             if asked.get("compare"):  # Thousands of answers, so only a little of each.

@@ -607,6 +607,12 @@ server), before you report it. The second merges findings that
 describe the same bug, ranks them, and marks what may be known already. It can miss a
 duplicate, so search by hand before reporting anything.
 
+An issue that the project closed as "not planned" counts as turned down, unless a label says that it was only stale, a
+duplicate or short of information. A bug that the second opinion recognises as such an issue is labelled "Turned down" and
+gets no draft report, even with a proof. It stays on the list, because a project can be wrong. The reviewing model is not
+told about it, so it judges the bug like any other. A bot that closes old issues without a label looks the same as a
+refusal, so read the issue.
+
 ### A second opinion
 
 ```bash
@@ -636,12 +642,38 @@ a model, outside the reviewer's container:
   somebody who may see the data sends the very same request and gets it.
 - It works on two fresh copies, each with its own random mark.
 
-It knows eleven kinds: `read`, `ended` (old access still works), `write`, `markup` (a live tag on another
+It knows fourteen kinds: `read`, `ended` (old access still works), `write`, `removed` and `other_site` (see below), `markup` (a live tag on another
 user's page; no browser runs it), `redirect`, four about the server itself: `file_read` (a secret file outside
 the app), `file_write` (a file at a place the attacker chose), `server_runs` (the server works out a product of two
 random numbers, for commands, unsafe loading and templates) and `server_opens` (the server opens an address that only it can
-reach), `busy` (one small request makes the server or its background worker work for 5 seconds or more) and `at_once` (a limit that holds when
-requests come one after the other breaks when they come at the same moment; this takes three to four copies).
+reach), `busy` (one small request makes the server or its background worker work for 5 seconds or more), `at_once` (a limit that holds when
+requests come one after the other breaks when they come at the same moment; this takes three to four copies) and `default_key`
+(a login token signed with the key that the project ships opens somebody else's account). For the last one, the copy starts
+without the signing key that our setup normally gives it, so the app uses its own default. The key must stand in a file of the
+project that is no test or example, and the same token signed with a random key must be refused. It covers tokens of the common
+JWT kind that are sent in a header (HS256, HS384, HS512), not the signed session cookies of Flask or Django.
+
+`removed` shows that the attacker deletes something of somebody else. First the attacker tries the normal way and is refused, and the
+owner still sees the data, because some apps answer a refusal and a deletion alike. After that only the attacker sends requests, and
+then the owner's same request must come back without the data. Two things do not count: data that is also gone on a third copy where
+the attack is left out, and an answer that a visitor without a login gets too, because then the owner may only be signed out.
+
+`other_site` shows that another website can change something through the browser of somebody who is signed in (CSRF). The proof only says
+which link is opened or which form is sent. The copy remembers how the app set each cookie, and then sends what a browser would:
+
+| The app set the cookie with | A link (GET) | A form (POST) |
+|---|---|---|
+| `SameSite=Strict` | not sent | not sent |
+| `SameSite=Lax` | sent | not sent |
+| `SameSite=None` and `Secure` | sent | sent |
+| `SameSite=None` without `Secure` | not sent, browsers refuse it | not sent |
+| no `SameSite` | sent | sent by Firefox and Safari; by Chrome and Edge only for two minutes after the app set it |
+
+It also adds the headers that tell the app where the request comes from. A form token or any other header cannot be used, because another
+website cannot read or add them. JSON requests are left out too, although an app can allow those for other websites. The same page is opened
+right before and right after, and its answer must change. On a third copy the browser is not signed in, and there nothing may change.
+Signing somebody out does not count. The rules come from Mozilla's reference for `Set-Cookie`, checked on 2026-12-27. No real browser runs.
+
 A proof shows what the app did. Whether the project wants that is for you to decide. Repeat all saved proofs for free, also on a newer version of the project:
 
 ```bash

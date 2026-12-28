@@ -88,6 +88,27 @@ class CombineTests(unittest.TestCase):
             with self.subTest(change):
                 self.assertIsNone(combine.missed({**there, **change}))
 
+    def test_a_report_that_the_project_turned_down_is_no_missed_fix(self):
+        there = {**finding("Notes leak", [10]), "known": [{**self.item(7, "Notes leak"), "shared": ["x"], "turned_down": True}], "challenge": {"known_as": "#7", "verdict": "holds", "tests": [], "model": "m", "reason": "r"},
+                 "proof": {"proven": True, "kind": "read", "copies": 2, "notes": [], "needs": {}}}
+        self.assertEqual((combine.missed(there), combine.turned_down(there)["id"]), (None, "#7"))
+        self.assertIsNone(combine.turned_down({**there, "challenge": {"known_as": ""}}))
+        self.assertIsNone(combine.turned_down({**there, "known": [self.item(7, "Notes leak")]}))
+        text = combine.render({"target": TARGET, "findings": [{**there, "hunts": ["one"], "also": []}]})
+        self.assertIn("**Turned down:** the project closed issue", text)
+        self.assertNotIn("still works here", text)
+
+    def test_only_a_refusal_counts_as_turned_down(self):
+        def issue(number, **more):
+            return {"number": number, "title": "note_store share.py leak", "state": "closed", "state_reason": "not_planned", "created_at": "2026-01-01T00:00:00Z", "html_url": "u", "body": None, "labels": [], **more}
+        found = [issue(1), issue(2, labels=[{"name": "bug"}]), issue(3, state_reason="completed"), issue(4, state_reason=None), issue(5, state_reason="duplicate"), issue(6, state="open"), issue(7, pull_request={"merged_at": None}),
+                 *(issue(8 + n, labels=[{"name": name}]) for n, name in enumerate(("Stale", "status: inactive", "duplicate", "no-response", "needs more info")))]
+        known = combine.fetch_known(TARGET["repo"], lambda path: [] if "advisories" in path else found)
+        self.assertEqual([item["id"] for item in known["items"] if item.get("turned_down")], ["#1", "#2"])
+        self.assertEqual({item["state"] for item in known["items"][:2]}, {"closed"})
+        shown = combine.look_up([finding("Leak", [10])], {**known, "items": known["items"][:1]})
+        self.assertTrue(shown[0][0]["turned_down"])
+
     def test_github_is_asked_for_the_project_only(self):
         asked = []
 
