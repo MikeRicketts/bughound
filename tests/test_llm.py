@@ -11,6 +11,7 @@ import threading
 import time
 import unittest
 from unittest import mock
+from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "hunter"))
 import llm
@@ -53,7 +54,7 @@ class ClientTests(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.path = Path(folder.name) / "cost.jsonl"
-        environment = mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": KEY, "DEEPSEEK_API_KEY": KEY})
+        environment = mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": KEY})
         environment.start()
         self.addCleanup(environment.stop)
         self.config = copy.deepcopy(llm.load_config())
@@ -76,25 +77,18 @@ class ClientTests(unittest.TestCase):
         self.assertNotIn("temperature", self.server.seen[0][2])
 
     def test_openrouter_is_limited_to_named_hosts_and_our_price(self):
-        self.config["roles"]["challenge"].update(provider="deepseek", model="deepseek-flash")
         client = self.client()
         for _ in range(2):
             client.chat("hunt", [{"role": "user", "content": "hello"}])
-        self.client().chat("challenge", [{"role": "user", "content": "hello"}])
-        first, second, deepseek = (body for _, _, body in self.server.seen)
+        first, second = (body for _, _, body in self.server.seen)
         self.assertEqual(first["provider"]["max_price"], {"prompt": 2.00, "completion": 10.00})
         self.assertEqual(first["provider"]["data_collection"], "deny")
         self.assertIn("moonshotai", first["provider"]["only"])
         self.assertEqual(first["session_id"], second["session_id"])
-        self.assertFalse({"provider", "session_id"} & set(deepseek))
 
-    def test_a_role_with_its_own_hosts_keeps_the_other_limits(self):
-        self.ask("challenge_hy4")
-        self.ask("hunt")
-        own, usual = (body["provider"] for _, _, body in self.server.seen)
-        self.assertEqual(own["only"], ["deepinfra", "tencent"])
-        self.assertEqual((own["data_collection"], own["max_price"]), ("deny", {"prompt": 0.06, "completion": 0.25}))
-        self.assertIn("moonshotai", usual["only"])
+    def test_the_agent_can_reach_exactly_the_providers_in_the_settings(self):
+        allowed = (Path(__file__).resolve().parents[1] / "docker/egress/allowlist.txt").read_text().split()
+        self.assertEqual(allowed, [urlsplit(provider["url"]).hostname for provider in llm.load_config()["providers"].values()])
 
     def test_the_cheaper_host_comes_first_and_the_others_stay_allowed(self):
         self.ask("challenge_other")
@@ -132,7 +126,7 @@ class ClientTests(unittest.TestCase):
         self.config["repo_cap_usd"] = 0.25
         self.client().ledger.reserve("hunt", 0.2, 3.0, 10)
         with self.assertRaisesRegex(llm.BudgetError, "repo cap"):
-            self.ask("escalate")
+            self.ask("read")
         self.assertEqual(self.server.seen, [])
 
     def test_request_limit_stops_a_runaway_loop(self):
@@ -228,27 +222,18 @@ class ClientTests(unittest.TestCase):
         [t.join() for t in threads]
         self.assertEqual((ledger.spent("hunt"), len(refused)), (3.0, 7))
 
-    def test_local_model_is_free_and_sets_context(self):
-        self.server.replies = [(200, {}, {"message": {"role": "assistant", "content": "x"}, "eval_count": 5})]
-        self.assertEqual(self.ask("map")["usd"], 0.0)
-        _, headers, body = self.server.seen[0]
-        self.assertEqual(body["options"]["num_ctx"], 16384)
-        self.assertNotIn("Authorization", headers)
-
-    def test_switched_off_role_and_missing_key_are_refused(self):
-        with self.assertRaisesRegex(llm.LLMError, "switched off"):
-            self.ask("second_look")
+    def test_a_missing_key_is_refused(self):
         with mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": ""}), self.assertRaises(llm.LLMError):
             self.ask()
         self.assertEqual(self.server.seen, [])
 
-    def test_config_rejects_unpriced_and_paid_models_marked_free(self):
-        for role, model in (("hunt", "unknown-model"), ("map", "kimi-k3.1-pro:cloud")):
+    def test_config_rejects_a_model_without_a_price_and_an_unknown_provider(self):
+        for change, message in (({"model": "unknown-model"}, "no price"), ({"provider": "somebody"}, "unknown provider")):
             config = json.loads(llm.CONFIG_PATH.read_text())
-            config["roles"][role]["model"] = model
+            config["roles"]["hunt"].update(change)
             target = self.path.with_name("config.json")
             target.write_text(json.dumps(config))
-            with self.assertRaises(ValueError):
+            with self.assertRaisesRegex(ValueError, message):
                 llm.load_config(target)
 
 

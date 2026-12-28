@@ -7,10 +7,11 @@
 - **To set up a new machine:** read from here on, in order.
 
 Installed and tested on this machine: Docker Engine `29.10.2`, Compose `5.8.1`,
-NVIDIA Container Toolkit `1.20.3`, the root-owned firewall/helper, and gVisor
-`runsc=20261223.0`. App, probe, witness, and canary run under `runsc`; Ollama
-alone sees the RTX 4090 and publishes no host port. No model is downloaded, and nothing
-needs one now. The existing distro Ollama/OpenCode installations are not project dependencies.
+the root-owned firewall/helper, and gVisor `runsc=20261223.0`. App, probe, witness, and
+canary run under `runsc`. No graphics card is needed: every model runs at OpenRouter, and
+since 2026-12-28 there is no container for a local model. The NVIDIA Container Toolkit, if an
+earlier version of this guide had you install it, and the distro's own Ollama/OpenCode
+installations are not project dependencies.
 
 The full suite has 29 test files. `docs/review-log.md` lists every full run with its log and
 SHA-256; the logs stay out of git. `.wslconfig` remains deliberately unapplied.
@@ -227,13 +228,12 @@ volumes, networks, static addresses, manager case ID, and firewall rules. No
 app/probe/witness/canary network is shared between slots. Preflight must reject a subnet
 that overlaps an existing route before any containers start.
 
-## Stage 3 image and NVIDIA pins
+## Stage 3 image pins
 
 All application images use immutable bases; none uses `latest`:
 
 - `python:3.11.18-slim-trixie@sha256:460ebf263e489b10d56154d7e3f4380623a3dbbb28c1c71d49a0a9766864801d`
 - `python:3.14.11-slim-trixie@sha256:6d1ef73b35eb9aa9e2e268517bc82e2e8ec7a74dbac397b46c70b020331084d0` for the agent, which reads the code of the projects and cannot read what is newer than its own Python
-- `ollama/ollama:0.40.25@sha256:d77166071334b4e4f1047054cbf9492e444b2d34dcd4b4dea571ef3aeeed896d`
 - Project image tag: `1.0.0`
 
 Build them without starting containers:
@@ -242,38 +242,7 @@ Build them without starting containers:
 bash setup/build.sh
 ```
 
-The NVIDIA Container Toolkit installer is pinned as follows:
-
-- `nvidia-container-toolkit`, `nvidia-container-toolkit-base`,
-  `libnvidia-container-tools`, and `libnvidia-container1`: `1.20.3-1`
-- Ubuntu `gnupg2`: `2.4.4-2ubuntu17.7`
-- `ca-certificates` and `curl`: the same exact versions as the Docker installer
-- NVIDIA ASCII signing key SHA-256:
-  `c880576d6cf75a48e5027a871bac70fd0421ab07d2b55f30877b21f1c87959c9`
-
-After reviewing the complete `setup/install-nvidia.sh`, the required operator
-command is:
-
-```bash
-sudo ./setup/install-nvidia.sh
-```
-
-It refreshes APT indexes; installs the pinned prerequisites; verifies and
-installs NVIDIA's signing key; creates only
-`/etc/apt/sources.list.d/nvidia-container-toolkit.list`; installs the four
-pinned toolkit packages; backs up `/etc/docker/daemon.json` to
-`/etc/docker/daemon.json.before-bughunter-nvidia`; runs the official
-`nvidia-ctk runtime configure --runtime=docker`; restarts Docker; and prints the
-registered/default runtimes. It does not install a Linux display driver, CUDA
-toolkit, model, or target app.
-
-Official sources:
-
-- NVIDIA toolkit installation: <https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html>
-- NVIDIA package index: <https://nvidia.github.io/libnvidia-container/stable/deb/amd64/Packages>
-- NVIDIA key/repository: <https://nvidia.github.io/libnvidia-container/>
-- NVIDIA on WSL (Windows driver only): <https://docs.nvidia.com/cuda/wsl-user-guide/index.html>
-- Docker Hub official image metadata: <https://hub.docker.com/_/python> and <https://hub.docker.com/r/ollama/ollama>
+Source: Docker Hub official image metadata, <https://hub.docker.com/_/python>
 
 ## Stage 4 firewall installation and verification
 
@@ -281,7 +250,7 @@ Run preflight before firewall installation with the actual router/local-network
 address, for example `LAN_IP=10.0.0.1 ./setup/preflight.sh`. `LAN_IP` is required
 and must differ from `WINDOWS_IP`. Preflight writes only
 `runs/isolation/environment.env` and `runs/isolation/listeners.txt`, reports
-unconfirmed-owner listeners, and checks WSL/Docker/NVIDIA configuration and all
+unconfirmed-owner listeners, and checks WSL/Docker configuration and all
 reserved subnets. Keep other distros and Docker Desktop closed.
 
 The reviewed firewall-install command was:
@@ -336,9 +305,9 @@ Source: <https://gvisor.dev/docs/user_guide/install/>.
 
 - gVisor works here. No `runc` exception or
   `runs/isolation/gvisor-exception.txt` was needed.
-- Only the manager container receives the Docker socket. Only Ollama receives
-  GPU device requests. Only agent receives model API keys, and they are
-  fake unless the operator loads real ones.
+- Only the manager container receives the Docker socket. No container receives
+  a GPU. Only agent receives the OpenRouter key, and it is fake unless the
+  operator loads the real one.
 
 ## runsc, random manager authentication, and repeatability
 
@@ -358,8 +327,8 @@ without printing the token.
 
 Startup first verifies the firewall, then removes only this project's
 containers and networks before recreating them. It explicitly recreates only
-`bughunter_manager_auth` and `bughunter_proof_store`; `ollama_models` is kept so
-downloaded models survive restarts. `stop.sh` has the same limited deletion
+`bughunter_manager_auth` and `bughunter_proof_store`; `bughunter_hunts` and
+`bughunter_case_sources` are kept. `stop.sh` has the same limited deletion
 scope. This avoids stale Compose ownership and guarantees a fresh auth volume.
 
 For the clean repeatability check, run with the actual router address:
@@ -369,11 +338,10 @@ LAN_IP=10.0.0.1 ./setup/repeat.sh
 ```
 
 The script stops and verifies removal of project containers, networks, and the
-auth/proof volumes while retaining `ollama_models`; runs preflight; rebuilds
-images with `--no-cache`; starts the stack; verifies the auth mounts, changed
-token hashes, and survival of a harmless model-volume marker; and runs the full
-isolation suite. It does not delete images, host files, models, or unrelated
-resources.
+auth/proof volumes while retaining the other volumes; runs preflight; rebuilds
+images with `--no-cache`; starts the stack; verifies the auth mounts and changed
+token hashes; and runs the full isolation suite. It does not delete images, host
+files, or unrelated resources.
 
 ## Owned proof checks and draft budgets
 
@@ -412,22 +380,19 @@ response status and hashed metadata, never plaintext response bodies or raw valu
 These are owned practice-app results. In a scan, sign-ins on real apps are handled by the
 accounts from the automatic setup and by `hunter/confirm.py`; see [A second opinion](#a-second-opinion).
 
-## Open item: model-download network
+## Two unused address ranges
 
-The current firewall intentionally rejects everything from
-`bughunter_model_download` (`172.31.7.0/24`), so future model downloads cannot
-work yet. Nothing needs one: no stage uses a local model, and the operator decided on
-2026-12-26 to leave them out for now. If that changes, the simplest fix needs no firewall change: a temporary Ollama container on the
-build network that downloads into the `ollama_models` volume and is then removed. The
-normal Ollama container stays offline. Not built yet.
+The firewall rules also name `172.31.3.0/24` and `172.31.7.0/24`. They belonged to the local model, and no network
+uses them since 2026-12-28. The rules reject everything from there and do no harm. Taking them out needs `sudo`, so they stay until
+the rules change for another reason.
 
-## Real API keys
+## The real API key
 
-Only you run this; agents and tests always use the fake keys. The hunter
-uses Kimi and DeepSeek through OpenRouter. A key for DeepSeek itself is not used by a scan. Give the
-OpenRouter key its own credit limit when you create it, as a second safety net.
+Only you run this; agents and tests always use the fake key. The hunter
+uses Kimi and DeepSeek through OpenRouter, so one key is enough, and OpenRouter is the only address
+the agent can reach. Give the key its own credit limit when you create it, as a second safety net.
 
-Create the file in an editor so the keys do not end up in your shell history:
+Create the file in an editor so the key does not end up in your shell history:
 
 ```bash
 install -d -m 700 ~/.config/bughunter
@@ -436,20 +401,19 @@ nano ~/.config/bughunter/keys.env
 ```
 
 ```text
-DEEPSEEK_API_KEY=your key
 OPENROUTER_API_KEY=your key
 ```
 
-Then load them, and take them away again when you are done:
+A `DEEPSEEK_API_KEY` line from an older version is skipped. Then load the key, and take it away again when you are done:
 
 ```bash
 ./setup/use-real-keys.sh
 ./setup/use-real-keys.sh off
 ```
 
-Never `export` the keys. They go only to the agent container, where anyone who can use
-Docker as `mr` can read them. `start.sh` also returns to the fake keys, and the test
-suite refuses to run while real ones are loaded.
+Never `export` the key. It goes only to the agent container, where anyone who can use
+Docker as `mr` can read it. `start.sh` also returns to the fake key, and the test
+suite refuses to run while the real one is loaded.
 
 ## One command for a whole project
 
@@ -610,7 +574,8 @@ Give the hunter only the attacker's login, because the check cannot tell who was
 Results go to `runs/hunts/NAME/`. A hunt stops at its spending cap, at a turn or time
 limit, or when the model repeats itself. Run the same command to continue one that
 stopped. `NOT FINISHED` never means "no bugs". Transcripts and costs are also kept in the
-`bughunter_hunts` volume, which `stop.sh` does not remove.
+`bughunter_hunts` volume, which `stop.sh` does not remove. The copy of the app's code in it is deleted
+after every step, and a continued hunt gets a new one.
 
 Start each new hunt from freshly started containers, because the draft count belongs to one
 hunt. Never restart them to get more tries in the same hunt.
@@ -724,7 +689,7 @@ python3 setup/known_answers.py runs/known-answers --check        # free: the ans
 python3 setup/known_answers.py runs/known-answers --run before   # loads the real keys itself, and puts the fake ones back
 ```
 
-Add `--role challenge` (DeepSeek), `challenge_glm` (GLM), `challenge_hy4` (Hy4.1 flash) or `challenge_ember` (Muse Ember) to give another model the same test.
+Add `--role challenge` to give DeepSeek the same test.
 
 The model answers a little differently every time, so a difference of one finding means nothing.
 

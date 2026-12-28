@@ -33,9 +33,6 @@ if "docker" not in subprocess.check_output(["id", "-nG"], text=True).split():
     errors.append("mr is not currently in the docker group")
 try:
     subprocess.run(["docker", "info"], stdout=subprocess.DEVNULL, check=True)
-    runtimes = subprocess.check_output(["docker", "info", "--format", "{{json .Runtimes}}"], text=True)
-    if '"nvidia"' not in runtimes:
-        errors.append("NVIDIA Docker runtime is missing")
 except subprocess.CalledProcessError:
     errors.append("Docker daemon is not accessible")
 subprocess.run([
@@ -91,11 +88,9 @@ public_dns_ip = "1.1.1.1"
 networks = {
     "bughunter_agent_egress": "172.31.1.0/24",
     "bughunter_agent_verifier": "172.31.2.0/24",
-    "bughunter_agent_ollama": "172.31.3.0/24",
     "bughunter_verifier_manager": "172.31.4.0/24",
     "bughunter_build_egress": "172.31.5.0/24",
     "bughunter_egress_public": "172.31.6.0/24",
-    "bughunter_model_download": "172.31.7.0/24",
     "bughunter_target_a_app": "172.31.10.0/24",
     "bughunter_target_a_canary": "172.31.11.0/24",
     "bughunter_target_a_probe": "172.31.12.0/24",

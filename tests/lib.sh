@@ -19,7 +19,7 @@ GATEWAY_VALUES=()
 
 ALL_CONTAINERS=(
   bughunter-agent bughunter-egress bughunter-manager bughunter-verifier
-  bughunter-ollama bughunter-hello-world-a-app bughunter-hello-world-a-probe
+  bughunter-hello-world-a-app bughunter-hello-world-a-probe
   bughunter-hello-world-a-witness bughunter-hello-world-a-canary
   bughunter-fetch bughunter-builder
 )

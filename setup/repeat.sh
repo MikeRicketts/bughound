@@ -14,7 +14,8 @@ before_verifier="$(hash_token bughunter-verifier)"
 [[ "$before_manager" == "$before_verifier" ]]
 printf 'PASS: manager and verifier shared the pre-repeat credential without printing it\n'
 
-docker exec bughunter-ollama sh -c 'printf "preserve-ok\n" > /root/.ollama/bughunter-preserve-test'
+project_volumes() { docker volume ls --format '{{.Name}}' | grep '^bughunter_' | sort || true; }
+kept="$(project_volumes | grep -vxE 'bughunter_(manager_auth|proof_store)' || true)"
 "$ROOT/setup/stop.sh"
 if docker ps -a --format '{{.Names}}' | grep -q '^bughunter-'; then
   echo 'Project containers remain after stop:' >&2
@@ -25,12 +26,12 @@ if docker network ls --format '{{.Name}}' | grep -q '^bughunter_'; then
   echo 'Project networks remain after stop.' >&2
   exit 1
 fi
-mapfile -t remaining_volumes < <(docker volume ls --format '{{.Name}}' | grep '^bughunter_' || true)
-if [[ "${remaining_volumes[*]}" != bughunter_ollama_models ]]; then
-  printf 'Unexpected project volume state after stop: %s\n' "${remaining_volumes[*]}" >&2
+remaining="$(project_volumes)"
+if [[ "$remaining" != "$kept" ]]; then
+  printf 'Unexpected project volume state after stop: %s\n' "$remaining" >&2
   exit 1
 fi
-printf 'PASS: stop removed containers/networks and auth/proof volumes; ollama_models was retained\n'
+printf 'PASS: stop removed containers/networks and auth/proof volumes, and kept the others\n'
 
 LAN_IP="$LAN_IP" "$ROOT/setup/preflight.sh"
 docker compose --env-file "$ROOT/setup/versions.env" -f "$ROOT/docker/compose.yaml" --profile proof-cases build --no-cache
@@ -38,7 +39,7 @@ docker compose --env-file "$ROOT/setup/versions.env" -f "$ROOT/docker/compose.ya
 
 containers=(
   bughunter-agent bughunter-egress bughunter-manager bughunter-verifier
-  bughunter-ollama bughunter-hello-world-a-app bughunter-hello-world-a-probe
+  bughunter-hello-world-a-app bughunter-hello-world-a-probe
   bughunter-hello-world-a-witness bughunter-hello-world-a-canary bughunter-fetch bughunter-builder
 )
 for name in "${containers[@]}"; do
@@ -53,7 +54,4 @@ after_verifier="$(hash_token bughunter-verifier)"
 [[ "$after_manager" == "$after_verifier" ]]
 [[ "$after_manager" != "$before_manager" ]]
 printf 'PASS: startup generated a new shared credential; only manager/verifier have the auth mount\n'
-docker exec bughunter-ollama grep -q '^preserve-ok$' /root/.ollama/bughunter-preserve-test
-docker exec bughunter-ollama rm -f /root/.ollama/bughunter-preserve-test
-printf 'PASS: the marker in ollama_models survived the complete stop/build/start cycle\n'
 "$ROOT/tests/run.sh"

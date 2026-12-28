@@ -167,6 +167,11 @@ def send_snapshot(snapshot, place):
         raise OSError("the snapshot could not be copied into the agent container")
 
 
+def drop_snapshot(place):
+    """Every step gets its own copy of the app's code. Once it is done, the copy only takes up space."""
+    agent("rm", "-rf", f"{place}/snapshot")
+
+
 def main():
     if len(sys.argv) != 3 or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,30}", sys.argv[2]):
         print(__doc__, file=sys.stderr)
@@ -175,8 +180,8 @@ def main():
     if not (snapshot / "snapshot.json").is_file():
         print(f"{snapshot} is not a snapshot; see cli.py snapshot", file=sys.stderr)
         return 1
-    if agent("sh", "-c", 'case "${DEEPSEEK_API_KEY:-FAKE_}" in FAKE_*) exit 1 ;; esac').returncode:
-        print("The agent has no real DeepSeek key. Run ./setup/use-real-keys.sh first.", file=sys.stderr)
+    if agent("sh", "-c", 'case "${OPENROUTER_API_KEY:-FAKE_}" in FAKE_*) exit 1 ;; esac').returncode:
+        print("The agent has no real OpenRouter key. Run ./setup/use-real-keys.sh first.", file=sys.stderr)
         return 1
     folder, place = ROOT / "runs/apps" / name, f"/work/setup-{name}"
     if folder.exists() and not (folder / "tries").is_dir():
@@ -209,6 +214,7 @@ def main():
             copied = agent("cat", f"{place}/run/{file}", capture_output=True)
             if copied.returncode == 0:
                 (folder / "tries" / file).write_bytes(copied.stdout)
+        drop_snapshot(place)
     if summary is None:
         print("The setup stopped early.", file=sys.stderr)
         return 1

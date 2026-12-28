@@ -138,7 +138,7 @@ class ChallengeTests(unittest.TestCase):
             asked.append(json.loads(data))
             return replies.pop(0)
         live = challenge.outside(sent, io.StringIO("".join(json.dumps(a) + "\n" for a in answers)))
-        with mock.patch.dict("os.environ", {"DEEPSEEK_API_KEY": "FAKE", "OPENROUTER_API_KEY": "FAKE"}), mock.patch.object(client, "_send", send):
+        with mock.patch.dict("os.environ", {"OPENROUTER_API_KEY": "FAKE"}), mock.patch.object(client, "_send", send):
             return *challenge.run(client, self.root / "snap", self.root / "run", findings, about, live=live), asked, sent.getvalue()
 
     def test_another_model_tests_and_judges_every_finding(self):

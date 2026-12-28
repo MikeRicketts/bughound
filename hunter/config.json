@@ -3,38 +3,24 @@
     "openrouter": {"url": "https://openrouter.ai/api/v1/chat/completions", "key_env": "OPENROUTER_API_KEY",
       "routing": {"only": ["moonshotai", "fireworks", "together", "baseten"], "data_collection": "deny", "require_parameters": true},
       "first": {"moonshotai/kimi-k3.1-pro": ["fireworks/us/spot", "fireworks"],
-                "deepseek/deepseek-v4.1-flash-1214": ["together/spot", "fireworks/spot", "fireworks/us/spot", "fireworks"]}},
-    "deepseek": {"url": "https://api.deepseek.com/chat/completions", "key_env": "DEEPSEEK_API_KEY"},
-    "ollama": {"url": "http://ollama:11434/api/chat", "local": true}
+                "deepseek/deepseek-v4.1-flash-1214": ["together/spot", "fireworks/spot", "fireworks/us/spot", "fireworks"]}}
   },
   "prices_usd_per_million": {
     "moonshotai/kimi-k3.1-pro": {"input": 2.00, "cached": 0.20, "output": 10.00},
-    "deepseek/deepseek-v4.1-flash-1214": {"input": 0.16, "cached": 0.004, "output": 0.65},
-    "deepseek-flash": {"input": 0.30, "cached": 0.006, "output": 1.20},
-    "z-ai/glm-5.3": {"input": 1.40, "cached": 0.26, "output": 4.40},
-    "tencent/hy4.1-flash": {"input": 0.06, "cached": 0.003, "output": 0.25},
-    "meta/muse-ember-1.1": {"input": 0.10, "cached": 0.004, "output": 0.50}
+    "deepseek/deepseek-v4.1-flash-1214": {"input": 0.16, "cached": 0.004, "output": 0.65}
   },
   "roles": {
-    "map": {"provider": "ollama", "model": "muse-glimmer-1.5:30b", "num_ctx": 16384, "max_output": 2000, "max_requests": 400},
-    "map_small": {"provider": "ollama", "model": "gpt-oss:20b", "num_ctx": 16384, "max_output": 2000, "max_requests": 400},
     "hunt": {"provider": "openrouter", "model": "moonshotai/kimi-k3.1-pro", "effort": "high", "max_output": 16000, "cap_usd": 3.00, "max_requests": 150},
-    "second_look": {"provider": "deepseek", "model": "deepseek-flash", "effort": "high", "max_output": 16000, "cap_usd": 0.50, "max_requests": 150, "enabled": false},
     "read": {"provider": "openrouter", "model": "moonshotai/kimi-k3.1-pro", "effort": "high", "max_output": 16000, "cap_usd": 1.00, "max_requests": 120},
     "read_cheap": {"provider": "openrouter", "model": "deepseek/deepseek-v4.1-flash-1214", "effort": "high", "max_output": 16000, "trim_at": 300000, "cap_usd": 0.30, "max_requests": 180},
     "recheck": {"provider": "openrouter", "model": "deepseek/deepseek-v4.1-flash-1214", "effort": "high", "max_output": 16000, "trim_at": 300000, "cap_usd": 0.20, "max_requests": 100},
     "compare": {"provider": "openrouter", "model": "deepseek/deepseek-v4.1-flash-1214", "effort": "high", "max_output": 16000, "trim_at": 300000, "cap_usd": 0.40, "max_requests": 140},
     "setup": {"provider": "openrouter", "model": "deepseek/deepseek-v4.1-flash-1214", "effort": "high", "max_output": 16000, "trim_at": 300000, "cap_usd": 0.40, "max_requests": 160},
-    "escalate": {"provider": "openrouter", "model": "moonshotai/kimi-k3.1-pro", "effort": "high", "max_output": 16000, "cap_usd": 1.20, "max_requests": 60},
     "challenge": {"provider": "openrouter", "model": "deepseek/deepseek-v4.1-flash-1214", "effort": "high", "max_output": 16000, "cap_usd": 1.20, "max_requests": 100},
     "requests": {"provider": "openrouter", "model": "deepseek/deepseek-v4.1-flash-1214", "effort": "low", "max_output": 32000, "cap_usd": 0.40, "max_requests": 200},
     "group": {"provider": "openrouter", "model": "deepseek/deepseek-v4.1-flash-1214", "effort": "high", "max_output": 16000, "trim_at": 300000, "cap_usd": 0.30, "max_requests": 40},
     "challenge_other": {"provider": "openrouter", "model": "moonshotai/kimi-k3.1-pro", "effort": "high", "max_output": 16000, "cap_usd": 1.20, "cap_group": "challenge", "max_requests": 100},
-    "challenge_low": {"provider": "openrouter", "model": "deepseek/deepseek-v4.1-flash-1214", "effort": "high", "max_output": 16000, "trim_at": 300000, "cap_usd": 0.30, "cap_group": "challenge", "max_requests": 100},
-    "challenge_glm": {"provider": "openrouter", "model": "z-ai/glm-5.3", "effort": "high", "max_output": 16000, "cap_usd": 1.20, "cap_group": "challenge", "max_requests": 100},
-    "challenge_hy4": {"provider": "openrouter", "hosts": ["deepinfra", "tencent"], "model": "tencent/hy4.1-flash", "effort": "high", "max_output": 16000, "cap_usd": 1.20, "cap_group": "challenge", "max_requests": 100},
-    "challenge_ember": {"provider": "openrouter", "hosts": ["meta", "azure", "google-vertex"], "model": "meta/muse-ember-1.1", "effort": "high", "max_output": 16000, "cap_usd": 1.20, "cap_group": "challenge", "max_requests": 100},
-    "report": {"provider": "ollama", "model": "muse-glimmer-1.5:30b", "num_ctx": 16384, "max_output": 4000, "max_requests": 40}
+    "challenge_low": {"provider": "openrouter", "model": "deepseek/deepseek-v4.1-flash-1214", "effort": "high", "max_output": 16000, "trim_at": 300000, "cap_usd": 0.30, "cap_group": "challenge", "max_requests": 100}
   },
   "repo_cap_usd": 5.00
 }

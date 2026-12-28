@@ -83,7 +83,7 @@ class KnownAnswerTests(unittest.TestCase):
         self.assertEqual(self.go("--run", "cheap", "--role", "challenge")[0], 0)
         self.assertEqual(self.command[-2:], ("--role", "challenge"))
         roles = json.loads((ROOT / "hunter/config.json").read_text())["roles"]
-        self.assertEqual({roles[name]["cap_usd"] for name in ("challenge", "challenge_other", "challenge_glm", "challenge_hy4", "challenge_ember")}, {roles["challenge"]["cap_usd"]})
+        self.assertEqual({roles[name]["cap_usd"] for name in ("challenge", "challenge_other")}, {roles["challenge"]["cap_usd"]})
 
     def test_the_fake_keys_come_back_after_a_failure(self):
         with mock.patch.object(known.scan, "run", side_effect=[(1, ""), OSError("gone")]):

@@ -13,9 +13,8 @@ instructions take precedence and stages require approval.
 - It has proven 55 findings on local copies of ten real projects. A person still has to
   check them. None has been reported.
 - Container foundation is isolated and fail-closed. Targets use `runsc`; only
-  manager has the Docker socket, only Ollama has the GPU, and only agent has
-  model API keys, which are fake unless the operator loads real ones. No local model is
-  downloaded or used.
+  manager has the Docker socket, no container has a GPU, and only agent has
+  the OpenRouter key, which is fake unless the operator loads the real one. There is no local model.
 - The full suite has 29 test files and takes about 40 minutes. `docs/review-log.md` has
   one row per run, with its log and SHA-256, and says which commits it covers.
 - The older way, a hunt that finds and proves in one go, proved the known bug in four real
@@ -41,7 +40,6 @@ LAN_IP=10.0.0.1 ./setup/preflight.sh
 ./setup/stop.sh
 ./tests/run.sh
 LAN_IP=10.0.0.1 ./setup/repeat.sh
-python3 -m unittest -v trial/test_read_trial.py
 python3 -m unittest tests/test_NAME.py
 ```
 A scan spends real money and loads the real keys. Only Claude Code and the operator start one.
@@ -56,12 +54,11 @@ resets.
 Waiting for long commands: the full suite takes over 30 minutes. Start it once as a
 background command with a timeout of at least 60 minutes, then end your turn. You
 are notified when it finishes. Never read its log in a loop: every check is a paid
-model request. `.opencode/plugins/tool-loop-guard` enforces this; do not disable it
-or raise its limits without operator approval.
+model request.
 If a suite run is interrupted, remove its leftover `bughunter-<case>-app`, `-probe`,
 `-witness` and `-canary` containers by exact name before `./setup/start.sh`;
 otherwise the proof volume stays in use and startup fails.
-Trial syntax is in `trial/README.md`; that trial is finished. Never open, list or search
+The reading-only trial is finished, and its code is only in the Git history. Never open, list or search
 `/home/mr/trial-cases/`; use only the exact case path supplied by the operator
 when the real trial is approved.
 ## Open items
@@ -81,8 +78,8 @@ outside its container. Known remaining risk: an AI tool with Docker access could
 tricked by text in an app's code. Before any unfamiliar repo is used, check both
 rules. Also keep other distros and Docker Desktop closed during tests.
 ## Review loop
-The `reviewer` subagent (DeepSeek, read-only) checks work before the operator
-sees it. Its report is advice; tests and the operator decide.
+A model that did not write the work checks it, read-only, before the operator
+sees it. Until 2026-12-28 that was the `reviewer` subagent in `.opencode/`, which is in the Git history. Its report is advice; tests and the operator decide.
 1. Before building each stage, send the reviewer a few lines describing the
    intended approach and ask: "Is there a simpler or stronger way to do this, and
    what would you change?" Reply to its suggestions once and let it answer once.
@@ -132,10 +129,10 @@ PROVEN; or the plan is wrong in a way that changes a security guarantee.
   denial needs a working same-endpoint control, a confirmed no-route result, or
   matching firewall-counter evidence; a timeout alone is not proof. Fail closed
   and never automatically restart containers.
-- Docker socket only in manager; GPU only in project Ollama. No privileged mode,
+- Docker socket only in manager; no GPU in any container. No privileged mode,
   host PID mode, host networking for targets, or mounts of `/` or Windows drives.
   No published target ports, host target folders, or cross-slot target networks.
-- Preserve `ollama_models`; recreate only auth/proof state. Delete only this
+- Preserve `bughunter_hunts` and `bughunter_case_sources`; recreate only auth/proof state. Delete only this
   project's containers, networks and permitted volumes, never unrelated assets.
 - Trial tools are reading-only: no shell, web, write or run tool. Resolve paths,
   block escape/symlinks/`.git`, cap results, and keep repeats independent.

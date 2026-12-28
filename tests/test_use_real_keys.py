@@ -10,7 +10,7 @@ DEEPSEEK = "sk-made-up-deepseek-0123456789"
 OPENROUTER = "sk-made-up-openrouter-0123456789"
 FAKE_DOCKER = """#!/usr/bin/env bash
 if [[ "$1" == inspect ]]; then echo "${STACK:-true}"; exit 0; fi
-printf 'args %s\\ndeepseek=%s\\nopenrouter=%s\\n' "$*" "${BUGHUNTER_DEEPSEEK_KEY-}" "${BUGHUNTER_OPENROUTER_KEY-}" >> "$CALLS"
+printf 'args %s\\nopenrouter=%s\\n' "$*" "${BUGHUNTER_OPENROUTER_KEY-}" >> "$CALLS"
 """
 
 
@@ -48,26 +48,26 @@ class RealKeyTests(unittest.TestCase):
         self.assertIn(text, result.stderr)
         self.assertEqual(self.called(), "")
 
-    def test_both_keys_reach_only_the_agent(self):
+    def test_only_the_openrouter_key_leaves_the_file_and_only_for_the_agent(self):
         self.write(f"# mine\n\nDEEPSEEK_API_KEY={DEEPSEEK}\r\nOPENROUTER_API_KEY={OPENROUTER}")
         result = self.run_script()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn(f"deepseek={DEEPSEEK}\nopenrouter={OPENROUTER}\n", self.called())
+        self.assertIn(f"openrouter={OPENROUTER}\n", self.called())
         self.assertIn("up -d --no-build --no-deps --force-recreate agent\n", self.called())
-        self.assertNotIn(DEEPSEEK, self.called().splitlines()[0])
+        self.assertNotIn(DEEPSEEK, self.called())
+        self.assertNotIn(OPENROUTER, self.called().splitlines()[0])
 
-    def test_one_key_leaves_the_other_fake(self):
-        self.write(f"OPENROUTER_API_KEY={OPENROUTER}\n")
-        self.assertIn("DeepSeek no, OpenRouter yes", self.run_script().stdout)
-        self.assertIn(f"deepseek=\nopenrouter={OPENROUTER}\n", self.called())
+    def test_a_file_without_an_openrouter_key_is_refused(self):
+        self.write(f"DEEPSEEK_API_KEY={DEEPSEEK}\n")
+        self.refused("no OpenRouter key")
 
     def test_off_ignores_keys_already_in_the_shell(self):
-        self.assertEqual(self.run_script("off", BUGHUNTER_DEEPSEEK_KEY=DEEPSEEK).returncode, 0)
-        self.assertIn("deepseek=\nopenrouter=\n", self.called())
+        self.assertEqual(self.run_script("off", BUGHUNTER_OPENROUTER_KEY=OPENROUTER).returncode, 0)
+        self.assertIn("openrouter=\n", self.called())
 
     def test_unsafe_or_missing_files_are_refused(self):
         self.refused("Put your keys in")
-        self.write(f"DEEPSEEK_API_KEY={DEEPSEEK}\n", 0o644)
+        self.write(f"OPENROUTER_API_KEY={OPENROUTER}\n", 0o644)
         self.refused("chmod 600")
         real = self.home / "elsewhere"
         self.keys.rename(real)
@@ -77,11 +77,11 @@ class RealKeyTests(unittest.TestCase):
 
     def test_bad_contents_are_refused_and_never_run(self):
         for text, message in (
-            (f"DEEPSEEK_API_KEY={DEEPSEEK}\nPATH=/tmp/aaaaaaaaaaaaaaaaaaaaaaaa\n", "Line 2"),
-            (f"DEEPSEEK_API_KEY=$(touch {self.home}/ran)\n", "Line 1"),
-            (f"export DEEPSEEK_API_KEY={DEEPSEEK}\n", "Line 1"),
-            (f"DEEPSEEK_API_KEY={DEEPSEEK}\nDEEPSEEK_API_KEY={DEEPSEEK}\n", "twice"),
-            ("# nothing yet\n", "no keys"),
+            (f"OPENROUTER_API_KEY={OPENROUTER}\nPATH=/tmp/aaaaaaaaaaaaaaaaaaaaaaaa\n", "Line 2"),
+            (f"OPENROUTER_API_KEY=$(touch {self.home}/ran)\n", "Line 1"),
+            (f"export OPENROUTER_API_KEY={OPENROUTER}\n", "Line 1"),
+            (f"OPENROUTER_API_KEY={OPENROUTER}\nOPENROUTER_API_KEY={OPENROUTER}\n", "twice"),
+            ("# nothing yet\n", "no OpenRouter key"),
         ):
             with self.subTest(message=message, text=text[:20]):
                 self.write(text)
@@ -89,7 +89,7 @@ class RealKeyTests(unittest.TestCase):
         self.assertFalse((self.home / "ran").exists())
 
     def test_stopped_containers_and_bad_arguments_are_refused(self):
-        self.write(f"DEEPSEEK_API_KEY={DEEPSEEK}\n")
+        self.write(f"OPENROUTER_API_KEY={OPENROUTER}\n")
         self.assertIn("start.sh", self.run_script(STACK="false").stderr)
         self.assertIn("usage", self.run_script(DEEPSEEK[:5]).stderr)
         self.assertEqual(self.called(), "")

@@ -1,4 +1,4 @@
-"""Snapshot, entry-point, report, score and command-line tests. No Docker or network."""
+"""Snapshot, entry-point, report and command-line tests. No Docker or network."""
 import contextlib
 import io
 import json
@@ -14,7 +14,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "hunter"))
 import cli
 import map as mapper
 import report
-import score
 import snapshot
 
 
@@ -181,36 +180,6 @@ class ReportTests(Base):
 
     def test_empty_run_does_not_claim_the_app_is_secure(self):
         self.assertIn("not that the app is secure", report.render_report({"findings": []}))
-
-
-RESULT = {"case": "c1", "bug_type": "ssrf", "vulnerable_reproduced": True, "fixed_reproduced": False, "human_same_bug": True,
-          "other_real": 0, "false_alarms": 0, "usd": 1.5, "minutes": 30, "miss_reason": ""}
-
-
-class ScoreTests(Base):
-    def save(self, *results):
-        self.write({f"r{n}/result.json": json.dumps(item) for n, item in enumerate(results)}, "bench")
-        return self.root / "bench"
-
-    def test_found_needs_all_three_checks(self):
-        for change, expected in (({}, "found"), ({"vulnerable_reproduced": False}, "missed"),
-                                 ({"fixed_reproduced": True}, "false alarm"), ({"human_same_bug": False}, "different bug"),
-                                 ({"human_same_bug": None}, "needs review")):
-            self.assertEqual(score.outcome({**RESULT, **change}), expected)
-
-    def test_table_counts_cases_not_runs(self):
-        table = score.render(score.load_results(self.save(
-            RESULT, RESULT, {**RESULT, "case": "c2", "vulnerable_reproduced": False, "miss_reason": "never read the file"})))
-        self.assertIn("**Found 1 of 2 cases** in 3 runs", table)
-        self.assertIn("| c1 | ssrf | 2 of 2 | none | $3.00 | 60 |", table)
-        self.assertIn("never read the file", table)
-
-    def test_bad_results_are_refused(self):
-        for change in ({"usd": -1}, {"usd": True}, {"human_same_bug": "yes"}, {"false_alarms": 1.5}):
-            with self.assertRaises(score.ScoreError):
-                score.load_results(self.save({**RESULT, **change}))
-        with self.assertRaises(score.ScoreError):
-            score.load_results(self.root / "empty")
 
 
 class CommandTests(Base):

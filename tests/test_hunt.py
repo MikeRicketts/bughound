@@ -127,7 +127,7 @@ class HuntTests(unittest.TestCase):
         folder = self.root / f"run-{kind}"
         client = llm.Client(folder / "cost.jsonl")
         with mock.patch.object(client, "_send", side_effect=turns), \
-                mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": "fake", "DEEPSEEK_API_KEY": "fake"}):
+                mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": "fake"}):
             summary = hunt.run(client, snap, folder, {"sql_injection": "sql-a"}, "The secret is in another table.",
                                send=FakeVerifier(kind, self.root))
         return summary, json.loads((folder / "findings.json").read_text())["findings"], folder
@@ -155,7 +155,7 @@ class HuntTests(unittest.TestCase):
         folder = self.root / "read"
         client = llm.Client(folder / "cost.jsonl")
         with mock.patch.object(client, "_send", side_effect=[reply(calls=[c]) if isinstance(c, dict) else reply(c) for c in turns(step)]) as sent, \
-                mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": "fake", "DEEPSEEK_API_KEY": "fake"}):
+                mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": "fake"}):
             summary = hunt.run(client, snap, folder, {}, "", role="read_cheap", area={"name": "all", "files": ["server.py"], **config}, send=None)
         return summary, json.loads((folder / "findings.json").read_text())["findings"], [json.loads(c.args[1]) for c in sent.call_args_list], json.loads((folder / "coverage.json").read_text())
 

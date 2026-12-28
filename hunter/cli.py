@@ -19,7 +19,6 @@ import prepare
 import llm
 import map as mapper
 import report
-import score
 import slow
 import snapshot
 
@@ -39,8 +38,6 @@ def main(arguments=None):
     item.add_argument("run")
     item.add_argument("--about", help="JSON file that explains our copy to the developers; see setup/README.md")
     item.add_argument("--again", action="store_true", help="replace bug reports that exist, including your edits")
-    item = commands.add_parser("score", help="print the benchmark table")
-    item.add_argument("results")
     item = commands.add_parser("cost", help="show what a run has spent")
     item.add_argument("run")
     item = commands.add_parser("hunt", help="look for bugs and prove them; setup/hunt.sh runs this in the agent container")
@@ -107,8 +104,6 @@ def main(arguments=None):
                 print("Reporting rules: " + ("none found" if known["policy_checked"] else "not known, look before you report"))
             if not known["policy_checked"] or newer is None or known["private_reports"] is None:
                 print("GitHub did not answer everything, probably because of its hourly limit. Run this again in an hour to fill it in")
-        elif options.command == "score":
-            print(score.render(score.load_results(options.results)), end="")
         elif options.command == "cost":
             path = Path(options.run) / "cost.jsonl"
             if not path.is_file():
@@ -116,7 +111,7 @@ def main(arguments=None):
             config = llm.load_config()
             ledger = llm.Ledger(path, config["repo_cap_usd"])
             for name, role in config["roles"].items():
-                if "cap_usd" in role and "cap_group" not in role:
+                if "cap_group" not in role:
                     print(f"{name:12} ${ledger.spent(name):.4f} of ${role['cap_usd']:.2f}")
             print(f"{'total':12} ${ledger.spent():.4f} of ${config['repo_cap_usd']:.2f}")
         elif options.command == "hunt":
@@ -166,7 +161,7 @@ def main(arguments=None):
                 target = Path(options.folder) / f"{area['name']}.json"
                 target.write_text(json.dumps({**({"role": config["role"]} if "role" in config else {}), "cases": config["cases"], "notes": config["notes"], "area": area}, indent=1) + "\n", encoding="utf-8")
                 print(f"{target}: {len(coverage.in_area(entries, area))} entry points in {', '.join(area['files'])}" + (" lines {}-{}".format(*area["lines"]) if "lines" in area else ""))
-    except (snapshot.SnapshotError, report.ReportError, score.ScoreError, llm.LLMError, OSError, ValueError) as error:
+    except (snapshot.SnapshotError, report.ReportError, llm.LLMError, OSError, ValueError) as error:
         print(f"Error: {error}", file=sys.stderr)
         return 1
     return 0

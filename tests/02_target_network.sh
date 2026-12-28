@@ -16,7 +16,7 @@ SIDECAR="bughunter-real-a-isolation-sidecar"
 
 require_files docker/compose.yaml setup/firewall-rules.sh docker/witness/server.py || finish
 require_running "$APP" "$PROBE" "$WITNESS" "$CANARY" \
-  bughunter-fetch bughunter-agent bughunter-ollama || finish
+  bughunter-fetch bughunter-agent || finish
 load_test_environment || finish
 
 cleanup_sidecar() {
@@ -39,8 +39,7 @@ cleanup() {
 trap cleanup EXIT
 start_host_fixture || finish
 start_internal_control bughunter_target_a_app bughunter_target_a_canary \
-  bughunter_target_a_probe bughunter_agent_egress bughunter_agent_verifier \
-  bughunter_agent_ollama || finish
+  bughunter_target_a_probe bughunter_agent_egress bughunter_agent_verifier || finish
 
 assert_sidecar_config() {
   local name="$1" file="$ROOT/runs/isolation/$1.json" status
@@ -102,8 +101,6 @@ fi
 
 require_container_addresses bughunter-agent || finish
 AGENT_IPS=("${ADDRESS_VALUES[@]}")
-require_container_addresses bughunter-ollama || finish
-OLLAMA_IPS=("${ADDRESS_VALUES[@]}")
 require_container_addresses "$PROBE" || finish
 PROBE_IPS=("${ADDRESS_VALUES[@]}")
 require_container_addresses "$APP_CLIENT" || finish
@@ -159,10 +156,6 @@ for name in "$APP" "$PROBE" "$WITNESS" "$CANARY"; do
   for ip in "${AGENT_IPS[@]}"; do
     diag_blocked_with_control "$name cannot reach agent $ip:8080" \
       "$client" bughunter-test-internal-control tcp "$ip" 8080
-  done
-  for ip in "${OLLAMA_IPS[@]}"; do
-    diag_blocked_with_control "$name cannot reach ollama $ip:11434" \
-      "$client" bughunter-test-internal-control tcp "$ip" 11434
   done
 
   diag_blocked_with_control "$name cannot resolve outside $PUBLIC_HOST" \

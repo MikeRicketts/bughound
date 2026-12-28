@@ -64,7 +64,7 @@ run_final() {
 }
 
 start_final_event_recording() {
-  EVENT_FILE="$(mktemp "/tmp/opencode/${PROOF_PREFIX}-final-events.XXXXXX")"
+  EVENT_FILE="$(mktemp "/tmp/bughunter-tests/${PROOF_PREFIX}-final-events.XXXXXX")"
   docker events --filter type=container --filter event=create --format '{{json .}}' >"$EVENT_FILE" &
   EVENT_PID=$!
   sleep 0.3

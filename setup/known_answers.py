@@ -155,7 +155,7 @@ def main(arguments=None):
     what.add_argument("--check", action="store_true", help="test the answers themselves, without a model")
     what.add_argument("--run", metavar="NAME", help="ask the model. This costs money")
     what.add_argument("--show", action="store_true", help="compare the runs so far")
-    parser.add_argument("--role", choices=("challenge", "challenge_other", "challenge_glm", "challenge_hy4", "challenge_ember"), help="with --run: ask this model from hunter/config.json instead of the usual one")
+    parser.add_argument("--role", choices=("challenge", "challenge_other"), help="with --run: ask this model from hunter/config.json instead of the usual one")
     options = parser.parse_args(arguments)
     options.folder = options.folder.resolve()
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # So that the fake keys come back.

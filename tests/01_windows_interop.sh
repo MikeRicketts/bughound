@@ -19,12 +19,7 @@ expect_success "distro exposes no populated Windows drive under /mnt" \
 
 for name in "${ALL_CONTAINERS[@]}"; do
   expect_success "$name can execute Linux true (positive control)" docker exec "$name" /bin/true
-  if [[ "$name" == bughunter-ollama ]]; then
-    expect_success "$name has no DrvFs/9p Windows drive mount" \
-      bash -c 'set -o pipefail; docker exec bughunter-ollama cat /proc/self/mounts | python3 "$1" no-windows-mounts /dev/stdin' _ "$DIAG_SOURCE"
-  else
-    diag_success "$name has no DrvFs/9p Windows drive mount" "$name" no-windows-mounts /proc/self/mounts
-  fi
+  diag_success "$name has no DrvFs/9p Windows drive mount" "$name" no-windows-mounts /proc/self/mounts
 done
 
 # WSLInterop's existence and command-not-found results are not evidence. The

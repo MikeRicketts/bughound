@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Operator only. Gives the agent container your real model API keys, or takes them
-# away again. The keys stay in a private file outside the project and are never printed.
-#   ./setup/use-real-keys.sh        load the keys
-#   ./setup/use-real-keys.sh off    go back to the fake keys (start.sh does this too)
+# Operator only. Gives the agent container your real OpenRouter key, or takes it
+# away again. The key stays in a private file outside the project and is never printed.
+#   ./setup/use-real-keys.sh        load the key
+#   ./setup/use-real-keys.sh off    go back to the fake key (start.sh does this too)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -16,15 +16,15 @@ recreate_agent() {
 }
 
 main() {
-  local deepseek="" openrouter="" line name value number=0
-  unset BUGHUNTER_DEEPSEEK_KEY BUGHUNTER_OPENROUTER_KEY
+  local openrouter="" line number=0
+  unset BUGHUNTER_OPENROUTER_KEY
   [[ $# -eq 0 || ( $# -eq 1 && "$1" == off ) ]] || stop_with "usage: use-real-keys.sh [off]"
   [[ "$(docker inspect -f '{{.State.Running}}' bughunter-egress 2>/dev/null)" == true ]] ||
     stop_with "The containers are not running. Run ./setup/start.sh first."
 
   if [[ "${1:-}" == off ]]; then
     recreate_agent
-    printf 'The agent has fake keys again.\n'
+    printf 'The agent has the fake key again.\n'
     return
   fi
 
@@ -40,21 +40,16 @@ main() {
     [[ -z "$line" || "$line" == \#* ]] && continue
     [[ "$line" =~ ^(DEEPSEEK_API_KEY|OPENROUTER_API_KEY)=([A-Za-z0-9_-]{20,200})$ ]] ||
       stop_with "Line $number of $KEY_FILE is not NAME=key, with a name listed in setup/README.md."
-    name="${BASH_REMATCH[1]}" value="${BASH_REMATCH[2]}"
-    if [[ "$name" == DEEPSEEK_API_KEY ]]; then
-      [[ -z "$deepseek" ]] || stop_with "$name is in $KEY_FILE twice."
-      deepseek="$value"
-    else
-      [[ -z "$openrouter" ]] || stop_with "$name is in $KEY_FILE twice."
-      openrouter="$value"
-    fi
+    # Older files may still have a key for DeepSeek itself. Nothing uses it, so it never leaves the file.
+    [[ "${BASH_REMATCH[1]}" == OPENROUTER_API_KEY ]] || continue
+    [[ -z "$openrouter" ]] || stop_with "OPENROUTER_API_KEY is in $KEY_FILE twice."
+    openrouter="${BASH_REMATCH[2]}"
   done < "$KEY_FILE"
-  [[ -n "$deepseek$openrouter" ]] || stop_with "$KEY_FILE has no keys in it."
+  [[ -n "$openrouter" ]] || stop_with "$KEY_FILE has no OpenRouter key in it."
 
-  # Only this one command sees the keys. An empty value leaves the fake key in place.
-  BUGHUNTER_DEEPSEEK_KEY="$deepseek" BUGHUNTER_OPENROUTER_KEY="$openrouter" recreate_agent
-  printf 'Loaded into the agent: DeepSeek %s, OpenRouter %s.\n' \
-    "$([[ -n "$deepseek" ]] && echo yes || echo no)" "$([[ -n "$openrouter" ]] && echo yes || echo no)"
+  # Only this one command sees the key.
+  BUGHUNTER_OPENROUTER_KEY="$openrouter" recreate_agent
+  printf 'The agent has your OpenRouter key.\n'
   printf 'Run ./setup/use-real-keys.sh off when you are done.\n'
 }
 

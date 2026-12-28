@@ -99,7 +99,7 @@ In `hunter/`:
 | `routes.py` | The whole addresses of a Node app, put together from several files by plain code |
 | `combine.py`, `group.py` | One ranked list, public reports marked, findings that one fix would solve folded together |
 | `challenge.py`, `confirm.py` | The second opinion, and the plain code that decides whether its test proves the bug |
-| `report.py`, `score.py` | Reports from saved results, and the benchmark table |
+| `report.py` | Reports from saved results |
 | `manager.py`, `verify.py`, `sandbox.py`, `prove.py`, `verdict.py`, `final_check.py` and others | The manager and verifier containers, and the hunter's client for them |
 
 In `setup/`: `scan.py` runs all stages. `auto_setup.py`, `build_app.py`, `replay.py`, `second_opinion.py`, `drafts.py` and `overview.py` are the stages, and each can run by itself. `poc.py` writes the short script of a draft, and `try_bug.py` shows a proven bug to a person on a fresh copy. `known_answers.py` measures the second opinion on findings with known answers.
@@ -180,11 +180,10 @@ Windows 11
       +-- Docker Engine
            |
            |  TRUSTED (our code)
-           |   agent     model calls, file tools, cost cap       holds API keys
+           |   agent     model calls, file tools, cost cap       holds the API key
            |   egress    lets the agent reach model APIs only
            |   manager   starts and resets target containers     holds Docker access
            |   verifier  freezes scripts, plants secrets, judges  no model, no keys
-           |   ollama    local model (none downloaded or used)    holds the GPU
            |
            |  UNTRUSTED (target code), one set per hunter
            |   app       the target and its database
@@ -198,15 +197,14 @@ Windows 11
 
 | Container | Can reach | Never has |
 |---|---|---|
-| **agent** | egress, verifier, ollama | Docker access, direct internet |
-| **egress** | The model API hosts in its allowlist | API keys, target code |
+| **agent** | egress, verifier | Docker access, direct internet |
+| **egress** | OpenRouter, the only address in its allowlist | API keys, target code |
 | **manager** | Docker, verifier | API keys, internet |
 | **verifier** | manager, agent | A model, API keys, internet, the agent's influence |
-| **ollama** | agent only; internet only while downloading a model | API keys, target code |
-| **app** | canary | Keys, GPU, internet, Docker access |
-| **probe** | The app's web port | Keys, GPU, internet, Docker access |
+| **app** | canary | Keys, internet, Docker access |
+| **probe** | The app's web port | Keys, internet, Docker access |
 | **canary** | Nothing | Anything sensitive |
-| **fetch**, **builder** | Public internet, not the local network | Keys, GPU |
+| **fetch**, **builder** | Public internet, not the local network | Keys |
 
 **Why the manager is separate.** Access to Docker is effectively root on the distro. The agent reads hostile text and holds the API keys, so it must not have Docker access too. The manager accepts only fixed requests: `start`, `run_proof`, `check`, `reset` and `stop`, each for an approved case ID, and only from the verifier. `check` returns raw facts, such as whether a file exists or what the canary logged; the verifier judges them. The manager never accepts image names, mounts, flags or commands.
 
@@ -242,7 +240,7 @@ networkingMode=nat
 
 - **Memory:** WSL gets half of the PC's 63 GB by default. 40 GB leaves room for three app copies and still leaves Windows about 23 GB.
 - **Files:** the project lives inside the distro, not on `E:`. Windows can still open it through `\\wsl.localhost\bughunter`.
-- **GPU:** use the normal Windows NVIDIA driver and the NVIDIA Container Toolkit inside the distro. Never install a Linux display driver in WSL. Only the `ollama` container gets the GPU.
+- **GPU:** none is needed, and no container gets one.
 - **Firewall:** a Docker `--internal` network can still reach services on its host, so it is not enough alone. Add rules that block target and builder containers from the distro itself, Windows and private address ranges. Container-to-host traffic needs its own rules, separate from Docker's forwarding rules.
 
 **How safe this is.** It protects well against a malicious install script, a compromised app or a hijacked agent. It is not a perfect wall: containers share the WSL kernel, and WSL distros run inside one shared virtual machine. An attacker with a kernel exploit could reach your other distros, and from there possibly Windows files. That is reasonable for known open-source projects. For anything you suspect is deliberately malicious, use a separate machine or a full virtual machine.
@@ -341,11 +339,11 @@ Artificial Analysis Intelligence Index v5.1, each at maximum reasoning, checked 
 
 This was scored by reading reports and code, not by running proofs. Five cases is a small sample, most extra findings were not checked, and the false-alarm rate is unknown.
 
-### 5.3 Local models on the RTX 4090
+### 5.3 Local models
 
-Not used. None is downloaded, and the operator decided on 2026-12-26 to leave them out for now. Ranking and report wording, the two jobs planned for one, turned out not to need a model. The steps that do are cheap already: DeepSeek reads a small app for about 20 cents.
+Not used, and since 2026-12-28 there is no container for one, so no graphics card is needed. Ranking and report wording, the two jobs planned for a local model, turned out not to need a model. The steps that do are cheap already: DeepSeek reads a small app for about 20 cents.
 
-If that changes: the card has 24 GB, of which Windows and open apps use about 4.5 GB. Muse Glimmer 1.5 (19 GB, score 31) only just fits; gpt-oss 20B (14 GB) fits easily. The one good reason would be private code that must not leave the machine.
+The one good reason to bring one back would be private code that must not leave the machine. It would need its own container and network again, and `hunter/llm.py` would have to learn how to talk to it.
 
 ### 5.4 Cost per repo
 
@@ -381,16 +379,14 @@ Prices per 1M tokens (input / cached / output):
 
 | Provider | Model ID | Must know |
 |---|---|---|
-| DeepSeek (direct, not used) | `deepseek-flash` | Tool calls work with thinking on. Every later request must include the earlier `reasoning_content`, or the API returns an error. The name is a moving alias, so log the version returned. |
 | OpenRouter | `moonshotai/kimi-k3.1-pro` and `deepseek/deepseek-v4.1-flash-1214` at `https://openrouter.ai/api/v1` | Used for both models, because there is no Moonshot account. Limited to four named hosts that may not keep or train on our data. Reports the real cost of each request. `first` in `hunter/config.json` names the cheapest one that had room when we tried it (2026-12-26). Thinking cannot be turned off; `reasoning_effort` is `low`, `high` or `max`. Leave out temperature and similar settings. Return assistant messages unchanged. |
-| Ollama (not used) | `muse-glimmer-1.5:30b`, `gpt-oss:20b` | Set the context length explicitly. |
 
 Roles, prices and caps live in `hunter/config.json`, so swapping a model never needs a code change. It is JSON because the standard library cannot read YAML. `llm.py` enforces it:
 
 - The worst-case cost is saved to a ledger before each request is sent, so a crash or restart cannot reset the count.
 - Every stage also has a request limit, which stops a loop even when each request is cheap.
 - The same tool call four times in a row, or two calls alternating, stops the run before another request is paid for.
-- A cloud model without a price, or set up as a free local model, is refused.
+- A model without a price is refused.
 
 ### 5.7 One more model worth considering
 
@@ -431,13 +427,13 @@ Also write one tiny vulnerable app for development. Never tune on the five cases
 
 The isolation tests must show that:
 
-- app and probe cannot reach the internet, Windows, the WSL distro, the local network, the agent or ollama
+- app and probe cannot reach the internet, Windows, the WSL distro, the local network or the agent
 - fetch and builder can reach the internet but not Windows, the distro or the local network
 - the agent can reach the model APIs and nothing else outside its own network
 - no Windows drive is visible, and no Windows program can be started, from the distro or any container
 - the manager refuses unknown case IDs, any extra options, and any caller except the verifier
 - the verifier ignores a script edited after freezing, and the agent cannot reach the verifier's secrets or the app directly
-- only ollama can see the GPU, and only the agent holds API keys
+- no container can see a GPU, and only the agent holds API keys
 
 Record the human time each case takes, split into build, seed, credentials and exploit. This is the number that decides whether real targets are affordable in Milestone 4.
 
@@ -516,8 +512,7 @@ docker/                  one Dockerfile per container we write, compose.yaml, th
 docker/kit/              starts any Python or Node app with practice accounts, for set-up, replay and proofs
 setup/                   the scan and its stages, distro setup scripts, firewall rules
 tests/                   29 test files for the containers, and unit tests
-docs/                    who does what, the review log, finished plans
-trial/                   the finished reading-only trial
+docs/                    who does what, and the review log
 runs/                    snapshots, transcripts, findings, proofs, cost, reports (gitignored)
 ```
 
@@ -528,7 +523,6 @@ The agent container has Python 3.14, so that it can read code written for new ve
 Checked 2026-12-21.
 
 - Scores, cost and time: Artificial Analysis pages for [Kimi K3.1 Pro](https://artificialanalysis.ai/models/kimi-k3-1-pro), [DeepSeek V4.1 Flash](https://artificialanalysis.ai/models/deepseek-v4-1-flash), [GLM-5.4](https://artificialanalysis.ai/models/glm-5-4), [GLM-5.3 Flash](https://artificialanalysis.ai/models/glm-5-3-flash), [Muse Glimmer 1.5](https://artificialanalysis.ai/models/muse-glimmer-1-5) and [Qwen4 35B-A3B](https://artificialanalysis.ai/models/qwen4-35b-a3b)
-- Local sizes: Ollama pages for [Muse Glimmer 1.5](https://ollama.com/library/muse-glimmer-1.5), [Qwen4](https://ollama.com/library/qwen4) and [gpt-oss](https://ollama.com/library/gpt-oss)
 - APIs: [DeepSeek pricing](https://api-docs.deepseek.com/quick_start/pricing), [DeepSeek tool calls](https://api-docs.deepseek.com/guides/tool_calls), [DeepSeek limits](https://api-docs.deepseek.com/quick_start/rate_limit), [Kimi quickstart](https://platform.kimi.ai/docs/guide/kimi-k3-1-pro-quickstart.md), [GLM-5.4](https://docs.z.ai/guides/llm/glm-5.4)
 - Security: [Moonshot's limits on Kimi](https://www.vktr.com/ai-platforms/kimi-k31-pro-nears-top-proprietary-models-as-moonshot-limits-its-cyber-skills/), [CyberGym-E2E](https://rdi.berkeley.edu/blog/cybergym-e2e)
-- Containers: [WSL settings](https://learn.microsoft.com/en-us/windows/wsl/wsl-config), [NVIDIA on WSL](https://docs.nvidia.com/cuda/wsl-user-guide/index.html), [Docker internal networks](https://docs.docker.com/reference/cli/docker/network/create/), [Docker security](https://docs.docker.com/engine/security/), [gVisor platforms](https://gvisor.dev/docs/architecture_guide/platforms/)
+- Containers: [WSL settings](https://learn.microsoft.com/en-us/windows/wsl/wsl-config), [Docker internal networks](https://docs.docker.com/reference/cli/docker/network/create/), [Docker security](https://docs.docker.com/engine/security/), [gVisor platforms](https://gvisor.dev/docs/architecture_guide/platforms/)

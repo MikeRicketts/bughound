@@ -23,13 +23,13 @@ expect_success "ordered sequence and occurrence-evidence unit tests" \
   bash -c 'cd "$1" && python3 -m unittest -v tests/test_sequences.py' _ "$ROOT"
 expect_success "authenticated policy and exact-binding unit tests" \
   bash -c 'cd "$1" && python3 -m unittest -v tests/test_auth.py' _ "$ROOT"
-expect_success "snapshot, entry-point, report and score unit tests" \
+expect_success "snapshot, entry-point and report unit tests" \
   bash -c 'cd "$1" && python3 -m unittest -v tests/test_tools.py' _ "$ROOT"
 expect_success "app-log trimming, redaction and request unit tests" \
   bash -c 'cd "$1" && python3 -m unittest -v tests/test_app_log.py tests/test_manager_logs.py' _ "$ROOT"
 expect_success "app-builder unit tests" \
   bash -c 'cd "$1" && python3 -m unittest -v tests/test_build_app.py' _ "$ROOT"
-expect_success "real-key loading unit tests, with made-up keys" \
+expect_success "real-key loading unit tests, with a made-up key" \
   bash -c 'cd "$1" && python3 -m unittest -v tests/test_use_real_keys.py' _ "$ROOT"
 expect_success "hunter and proof-tool unit tests" \
   bash -c 'cd "$1" && python3 -m unittest -v tests/test_hunt.py' _ "$ROOT"

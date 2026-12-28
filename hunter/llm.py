@@ -32,15 +32,11 @@ class BudgetError(LLMError):
 def load_config(path=CONFIG_PATH):
     config = json.loads(Path(path).read_text(encoding="utf-8"))
     for name, role in config["roles"].items():
-        provider = config["providers"][role["provider"]]
+        if role["provider"] not in config["providers"]:
+            raise ValueError(f"{name}: unknown provider {role['provider']}")
         for key in ("max_output", "max_requests"):
             if type(role.get(key)) is not int or role[key] <= 0:
                 raise ValueError(f"{name}: {key} must be a positive integer")
-        if provider.get("local"):
-            # Ollama also offers paid cloud models under similar names.
-            if "cloud" in role["model"].lower():
-                raise ValueError(f"{name}: a cloud model cannot use the free local provider")
-            continue
         price = config["prices_usd_per_million"].get(role["model"])
         if price is None:
             raise ValueError(f"{name}: no price is set for {role['model']}")
@@ -176,46 +172,29 @@ class Client:
     def chat(self, role_name, messages, tools=None):
         """Send one request. Returns the assistant message exactly as received."""
         role = self.config["roles"][role_name]
-        if role.get("enabled") is False:
-            raise LLMError(f"{role_name} is switched off")
         check_repeats(messages)
         provider = self.config["providers"][role["provider"]]
-        local = bool(provider.get("local"))
-        headers = {"Content-Type": "application/json"}
-        key = ""
-        if local:
-            if tools:
-                raise ValueError("local roles do not use tools")
-            body = {"model": role["model"], "messages": messages, "stream": False,
-                    "options": {"num_ctx": role["num_ctx"], "num_predict": role["max_output"]}}
-        else:
-            key = os.environ.get(provider["key_env"], "")
-            if not key:
-                raise LLMError(f"{provider['key_env']} is not set")
-            headers["Authorization"] = f"Bearer {key}"
-            body = {"model": role["model"], "messages": messages, "max_tokens": role["max_output"]}
-            if role.get("effort"):
-                body["reasoning_effort"] = role["effort"]
-            if tools:
-                body["tools"] = tools
-            if "routing" in provider:
-                # OpenRouter picks a host for us. The price limit keeps the worst case below
-                # true, and one session keeps a conversation on the host that cached it.
-                limit = self.config["prices_usd_per_million"][role["model"]]
-                body["provider"] = {**provider["routing"], "max_price": {
-                    "prompt": limit["input"], "completion": limit["output"]}}
-                if role.get("hosts"):  # A model that none of the usual hosts serves.
-                    body["provider"]["only"] = role["hosts"]
-                first = provider.get("first", {}).get(role["model"])
-                if first:  # Some hosts sell spare capacity for less. The others stay as a fallback.
-                    # An overloaded first choice sends the whole conversation to a full-price host, so name one that has room.
-                    body["provider"]["order"] = first
-                body["session_id"] = self.session
+        price = self.config["prices_usd_per_million"][role["model"]]
+        key = os.environ.get(provider["key_env"], "")
+        if not key:
+            raise LLMError(f"{provider['key_env']} is not set")
+        headers = {"Content-Type": "application/json", "Authorization": f"Bearer {key}"}
+        body = {"model": role["model"], "messages": messages, "max_tokens": role["max_output"]}
+        if role.get("effort"):
+            body["reasoning_effort"] = role["effort"]
+        if tools:
+            body["tools"] = tools
+        # OpenRouter picks a host for us. The price limit keeps the worst case below
+        # true, and one session keeps a conversation on the host that cached it.
+        body["provider"] = {**provider["routing"], "max_price": {"prompt": price["input"], "completion": price["output"]}}
+        first = provider.get("first", {}).get(role["model"])
+        if first:  # Some hosts sell spare capacity for less. The others stay as a fallback.
+            # An overloaded first choice sends the whole conversation to a full-price host, so name one that has room.
+            body["provider"]["order"] = first
+        body["session_id"] = self.session
         data = json.dumps(body, ensure_ascii=False).encode("utf-8")
-        price = None if local else self.config["prices_usd_per_million"][role["model"]]
         # Three bytes per token is pessimistic for code and English, and assumes no caching.
-        worst = 0.0 if local else (
-            math.ceil(len(data) / 3) * price["input"] + role["max_output"] * price["output"]) / 1e6
+        worst = (math.ceil(len(data) / 3) * price["input"] + role["max_output"] * price["output"]) / 1e6
         self.worst = worst
 
         unclear = 0
@@ -226,9 +205,7 @@ class Client:
             try:
                 reply = self._send(provider["url"], data, headers)
             except urllib.error.HTTPError as error:
-                detail = error.read(2000).decode("utf-8", "replace")
-                if key:
-                    detail = detail.replace(key, "[key]")
+                detail = error.read(2000).decode("utf-8", "replace").replace(key, "[key]")
                 self.ledger.settle(request_id, 0.0, status=error.code)
                 if attempt == self.retries or not (error.code == 429 or error.code >= 500):
                     raise LLMError(f"{role['provider']} returned HTTP {error.code}: {detail[:300]}") from None
@@ -242,7 +219,7 @@ class Client:
                     raise LLMError(f"{role['provider']} request failed: {type(error).__name__}") from None
                 self.sleep(self._delay(attempt))
                 continue
-            return self._finish(request_id, reply, local, price, worst)
+            return self._finish(request_id, reply, price, worst)
         raise AssertionError("unreachable")
 
     def _send(self, url, data, headers):
@@ -263,21 +240,17 @@ class Client:
             wait = max(wait, int(retry_after))
         return min(wait, 60.0)
 
-    def _finish(self, request_id, reply, local, price, worst):
-        if local:
-            tokens = (_count(reply.get("prompt_eval_count")) or 0, 0, _count(reply.get("eval_count")) or 0)
-            cost, message, reason = 0.0, reply.get("message"), reply.get("done_reason")
-        else:
-            tokens = read_usage(reply.get("usage"))
-            cost = worst if tokens is None else (
-                (tokens[0] - tokens[1]) * price["input"] + tokens[1] * price["cached"]
-                + tokens[2] * price["output"]) / 1e6
-            reported = (reply.get("usage") or {}).get("cost") if tokens else None
-            if type(reported) in (int, float) and math.isfinite(reported) and reported >= 0:
-                cost = reported  # OpenRouter says what it charged.
-            choices = reply.get("choices")
-            choice = choices[0] if isinstance(choices, list) and choices and isinstance(choices[0], dict) else {}
-            message, reason = choice.get("message"), choice.get("finish_reason")
+    def _finish(self, request_id, reply, price, worst):
+        tokens = read_usage(reply.get("usage"))
+        cost = worst if tokens is None else (
+            (tokens[0] - tokens[1]) * price["input"] + tokens[1] * price["cached"]
+            + tokens[2] * price["output"]) / 1e6
+        reported = (reply.get("usage") or {}).get("cost") if tokens else None
+        if type(reported) in (int, float) and math.isfinite(reported) and reported >= 0:
+            cost = reported  # OpenRouter says what it charged.
+        choices = reply.get("choices")
+        choice = choices[0] if isinstance(choices, list) and choices and isinstance(choices[0], dict) else {}
+        message, reason = choice.get("message"), choice.get("finish_reason")
         served = reply.get("model") if isinstance(reply.get("model"), str) else None
         host = reply.get("provider") if isinstance(reply.get("provider"), str) else None
         self.ledger.settle(request_id, cost, status=200, served_model=served, host=host, tokens=tokens)

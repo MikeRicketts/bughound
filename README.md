@@ -85,8 +85,8 @@ flowchart LR
   extended, a second model's reviews led to 63 confirmed fixes. The full test suite
   still caught two bugs that those reviews had missed.
 - **A total budget is not enough.** One agent checked the same unfinished test log
-  893 times in 40 minutes, and every check resent a very long chat. The repo now has
-  a guard that stops repeated calls, tested by replaying that session.
+  893 times in 40 minutes, and every check resent a very long chat. The tool now
+  refuses to pay for another turn when its model keeps making the same calls.
 
 ## Try the parts that need no setup
 
@@ -98,7 +98,7 @@ python3 hunter/cli.py map runs/demo
 python3 -m unittest tests/test_tools.py tests/test_llm.py tests/test_loop.py
 ```
 
-The full isolation setup needs WSL2, Docker, gVisor and an NVIDIA GPU. See
+The full isolation setup needs WSL2, Docker and gVisor, but no graphics card. See
 [setup/README.md](setup/README.md).
 
 ## More

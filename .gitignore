@@ -5,15 +5,27 @@ runs/
 # Secrets and local settings (setup/versions.env is not secret and is tracked)
 .env
 .env.*
+*.env
+!setup/versions.env
 *.key
 *.pem
 secrets/
 
 # Undisclosed vulnerabilities must never enter the git history
 findings/
+findings.json
+all.json
 leads.md
 report.md
 f_[0-9]*/
+hunts/
+reports/
+draft-reports/
+reports-to-send/
+*.xlsx
+
+# What a run cost and what the models said
+*.jsonl
 
 # Python
 __pycache__/

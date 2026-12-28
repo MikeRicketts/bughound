@@ -410,6 +410,7 @@ def write_list(snapshot, name, about, accounts, out):
             copied = auto_setup.agent("cat", f"{place}/run/{file}", capture_output=True)
             if copied.returncode == 0:
                 (out / file).write_bytes(copied.stdout)
+        auto_setup.drop_snapshot(place)
     if done.returncode or not done.stdout.strip():
         raise ReplayError(f"The list could not be written: {done.stderr.strip()[-400:]}")
     answer = json.loads(done.stdout.splitlines()[-1])

@@ -52,6 +52,8 @@ for part in fresh recheck; do
     docker exec "$AGENT" cat "/work/$NAME/run/$part/transcript.jsonl" > "$OUT/$part-transcript.jsonl"
   fi
 done
+# The app's code is in SNAPSHOT, so its copy only takes up space now. A hunt that is continued gets a new one.
+docker exec "$AGENT" sh -c 'rm -f "$1/ready" && rm -rf "$1/snapshot"' _ "/work/$NAME" || printf 'The copy of the code could not be removed.\n' >&2
 # Written here, not in the agent: about.json explains our copy to the developers and is never shown to the model.
 if [[ -f "$OUT/findings.json" ]]; then
   about=()

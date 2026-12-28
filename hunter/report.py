@@ -284,7 +284,7 @@ def render_leads(data):
                   f"- **Why it is only a lead:** {text(lead.get('reason') or 'not recorded')}",
                   f"- **Still missing:** {text(lead.get('missing') or 'not recorded')}",
                   f"- **Model's confidence:** {text(lead.get('confidence') or 'not recorded')}",
-                  f"- **Escalated:** {'yes' if lead.get('escalated') else 'no'}", "", *_trace(lead)]
+                  "", *_trace(lead)]
     return "\n".join(lines)
 
 

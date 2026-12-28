@@ -4,11 +4,11 @@ set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 LOG_DIR="$ROOT/runs/isolation"
-mkdir -p "$LOG_DIR" /tmp/opencode  # Two proof tests keep temporary files there.
+mkdir -p "$LOG_DIR" /tmp/bughunter-tests  # Two proof tests keep temporary files there.
 LOG_FILE="$LOG_DIR/$(date -u +%Y%m%dT%H%M%SZ).log"
 export BUG_HUNTER_TEST_RUN_ID="$(date -u +%Y%m%dT%H%M%SZ)-$$"
 
-unset BUGHUNTER_DEEPSEEK_KEY BUGHUNTER_OPENROUTER_KEY
+unset BUGHUNTER_OPENROUTER_KEY
 
 # These only read settings and never replace a container, so they run together first.
 # The rest share one app slot, one manager and the firewall counters. Keep them in order.
@@ -32,11 +32,11 @@ run_all() {
     prerequisite="docker/compose.yaml does not exist"
   fi
 
-  # Tests print settings and use the fake keys, so they must never run with real ones.
+  # Tests print settings and use the fake key, so they must never run with the real one.
   if [[ -z "$prerequisite" ]] && docker exec bughunter-agent sh -c \
-    'case "$DEEPSEEK_API_KEY:$OPENROUTER_API_KEY:$ZAI_API_KEY" in FAKE_*:FAKE_*:FAKE_*) exit 1 ;; esac' \
+    'case "$OPENROUTER_API_KEY" in FAKE_*) exit 1 ;; esac' \
     2>/dev/null; then
-    prerequisite="the agent has real API keys; run ./setup/use-real-keys.sh off"
+    prerequisite="the agent has the real API key; run ./setup/use-real-keys.sh off"
   fi
 
   if [[ -n "$prerequisite" ]]; then

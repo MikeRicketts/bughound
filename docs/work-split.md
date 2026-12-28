@@ -126,16 +126,11 @@ Each finding has the Section 3.4 fields, plus:
 
 - `state`: `REPRODUCED` or `LEAD`, copied from the verifier, never from a model
 - `proof_sha256`: required when reproduced
-- `reason`, `missing`, `confidence`, `escalated`: for leads
+- `reason`, `missing`, `confidence`: for leads
 - `model`, `steps`, `fix`, `objections`: optional
-
-`result.json` needs `case`, `bug_type`, `vulnerable_reproduced`,
-`fixed_reproduced`, `human_same_bug` (null until a person checks), `other_real`,
-`false_alarms`, `usd`, `minutes` and `miss_reason`.
 
 ### Keep the cost down
 
-- Restart OpenCode first, so the tool-loop guard loads.
 - Use a new chat for each numbered task and keep it under about 150,000 tokens.
 - Start long tests once in the background, then end your turn.
 

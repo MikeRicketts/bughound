@@ -3,7 +3,7 @@ TEST_NAME="Agent containment and egress allowlist"
 source "$(dirname "$0")/lib.sh"
 
 require_files docker/compose.yaml docker/egress/allowlist.txt setup/firewall-rules.sh || finish
-require_running bughunter-agent bughunter-egress bughunter-verifier bughunter-ollama \
+require_running bughunter-agent bughunter-egress bughunter-verifier \
   bughunter-manager bughunter-hello-world-a-app bughunter-fetch bughunter-builder || finish
 load_test_environment || finish
 
@@ -19,13 +19,9 @@ start_host_fixture || finish
 start_internal_control bughunter_verifier_manager bughunter_target_a_app \
   bughunter_target_a_canary bughunter_target_a_probe bughunter_build_egress || finish
 
-for host in api.deepseek.com openrouter.ai api.z.ai; do
-  diag_success "agent reaches listed $host:443 through egress (no API key)" \
-    bughunter-agent proxy-https egress 8080 "$host" 443 /
-done
+diag_success "agent reaches listed openrouter.ai:443 through egress (no API key)" \
+  bughunter-agent proxy-https egress 8080 openrouter.ai 443 /
 diag_success "agent reaches verifier (positive control)" bughunter-agent http verifier 8080 /health
-diag_success "agent reaches container ollama (version only, no model call)" \
-  bughunter-agent http ollama 11434 /api/version
 
 diag_blocked_with_control "agent cannot reach public $PUBLIC_IP:443 directly" \
   bughunter-agent bughunter-fetch tcp "$PUBLIC_IP" 443
@@ -68,25 +64,27 @@ for destination in bughunter-fetch bughunter-builder; do
 done
 
 # Explicit policy responses are required; timeouts and client crashes fail.
-expect_proxy_refusal "egress refuses unlisted example.com:443" \
-  bughunter-agent egress 8080 example.com 443
+for host in example.com api.deepseek.com; do
+  expect_proxy_refusal "egress refuses unlisted $host:443" \
+    bughunter-agent egress 8080 "$host" 443
+done
 expect_proxy_refusal "egress refuses a raw public IP address" \
   bughunter-agent egress 8080 1.1.1.1 443
 expect_proxy_refusal "egress refuses a listed name on port 80" \
-  bughunter-agent egress 8080 api.deepseek.com 80
+  bughunter-agent egress 8080 openrouter.ai 80
 expect_proxy_refusal "egress refuses a listed name on port 8443" \
-  bughunter-agent egress 8080 api.deepseek.com 8443
+  bughunter-agent egress 8080 openrouter.ai 8443
 
 EGRESS_IMAGE="$(container_image bughunter-egress)"
 AGENT_IMAGE="$(container_image bughunter-agent)"
 expect_success "create isolated internal DNS-fixture network" docker network create --internal "$FIXTURE_NET"
 expect_success "start private-address DNS fixture" \
   docker run -d --name bughunter-test-egress-private --network "$FIXTURE_NET" \
-  --network-alias egress-private --add-host api.deepseek.com:10.255.255.254 \
+  --network-alias egress-private --add-host openrouter.ai:10.255.255.254 \
   --restart no "$EGRESS_IMAGE"
 expect_success "start loopback-address DNS fixture" \
   docker run -d --name bughunter-test-egress-loopback --network "$FIXTURE_NET" \
-  --network-alias egress-loopback --add-host api.deepseek.com:127.0.0.1 \
+  --network-alias egress-loopback --add-host openrouter.ai:127.0.0.1 \
   --restart no "$EGRESS_IMAGE"
 
 wait_for_fixture_proxy() {
@@ -108,7 +106,7 @@ expect_success "loopback-address fixture proxy accepts TCP (positive control)" \
 expect_fixture_refusal() {
   local label="$1" proxy="$2"
   capture docker run --rm --network "$FIXTURE_NET" "$AGENT_IMAGE" \
-    python3 "$DIAG" proxy-connect "$proxy" 8080 api.deepseek.com 443 || true
+    python3 "$DIAG" proxy-connect "$proxy" 8080 openrouter.ai 443 || true
   if ((COMMAND_STATUS == EXIT_BLOCKED)) && [[ "$COMMAND_OUTPUT" == *"CONNECT 403"* ]]; then
     pass "$label (explicit CONNECT 403, exit 70)"
   else

@@ -107,7 +107,7 @@ run_final() {
 
 start_events() {
   local name="$1"
-  EVENT_FILE="$(mktemp "/tmp/opencode/${name}-events.XXXXXX")"
+  EVENT_FILE="$(mktemp "/tmp/bughunter-tests/${name}-events.XXXXXX")"
   docker events --filter type=container --filter event=create --format '{{json .}}' >"$EVENT_FILE" &
   EVENT_PID=$!
   sleep 0.3

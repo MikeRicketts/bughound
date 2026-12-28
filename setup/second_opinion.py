@@ -148,7 +148,7 @@ def main():
     parser.add_argument("snapshot", type=Path)
     parser.add_argument("folder", type=Path)
     parser.add_argument("--app", help="name in runs/apps of a copy made by auto_setup.py")
-    parser.add_argument("--role", choices=("challenge", "challenge_other", "challenge_glm", "challenge_hy4", "challenge_ember"), help="choose the model instead of using another one than the finder")
+    parser.add_argument("--role", choices=("challenge", "challenge_other"), help="choose the model instead of using another one than the finder")
     parser.add_argument("--limit", type=float, default=10, help="never spend more than this many dollars; what no longer fits stays unchecked (default: 10)")
     parser.add_argument("--group", action="store_true", help="only fold repeats, without checking anything")
     parser.add_argument("--rerun", action="store_true", help="repeat the saved proofs on --app, without a model")
@@ -166,8 +166,8 @@ def main():
     if data["target"].get("commit") != source.get("commit"):
         print("The list and the snapshot are not the same version.", file=sys.stderr)
         return 1
-    if auto_setup.agent("sh", "-c", 'case "${DEEPSEEK_API_KEY:-FAKE_}${OPENROUTER_API_KEY:-FAKE_}" in *FAKE_*) exit 1 ;; esac').returncode:
-        print("The agent has no real keys. Run ./setup/use-real-keys.sh first.", file=sys.stderr)
+    if auto_setup.agent("sh", "-c", 'case "${OPENROUTER_API_KEY:-FAKE_}" in FAKE_*) exit 1 ;; esac').returncode:
+        print("The agent has no real OpenRouter key. Run ./setup/use-real-keys.sh first.", file=sys.stderr)
         return 1
     if not data.get("grouped") and len(data["findings"]) > 1 and not fold(data, options.folder):
         return 1
@@ -221,6 +221,7 @@ def main():
         copied = auto_setup.agent("sh", "-c", 'cd "$1" && for f in run/cost.jsonl run/group-*/transcript.jsonl; do [ -f "$f" ] && printf "%s\\n" "$f"; done', "_", place, capture_output=True, text=True)
         for name in copied.stdout.splitlines():
             (saved / name.removeprefix("run/").replace("/", "-")).write_bytes(auto_setup.agent("cat", f"{place}/{name}", capture_output=True).stdout)
+        auto_setup.drop_snapshot(place)
     if result is None:
         print("The second opinion stopped early. The list was not changed.", file=sys.stderr)
         return 1

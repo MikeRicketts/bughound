@@ -31,10 +31,7 @@ services:
     container_name: bughunter-agent
     environment:
       # Fake unless the operator runs setup/use-real-keys.sh.
-      DEEPSEEK_API_KEY: ${BUGHUNTER_DEEPSEEK_KEY:-FAKE_DEEPSEEK_KEY_FOR_ISOLATION_ONLY}
       OPENROUTER_API_KEY: ${BUGHUNTER_OPENROUTER_KEY:-FAKE_OPENROUTER_KEY_FOR_ISOLATION_ONLY}
-      ZAI_API_KEY: FAKE_ZAI_KEY_FOR_ISOLATION_ONLY
-      OLLAMA_HOST: http://ollama:11434
       HTTPS_PROXY: http://egress:8080
     volumes:
       # Snapshots, transcripts and the cost record. It must outlive the container.
@@ -43,8 +40,6 @@ services:
       agent_egress:
         aliases: [agent]
       agent_verifier:
-        aliases: [agent]
-      agent_ollama:
         aliases: [agent]
 
   egress:
@@ -99,33 +94,6 @@ services:
         aliases: [verifier]
       verifier_manager:
         aliases: [verifier]
-
-  ollama:
-    restart: "no"
-    init: true
-    read_only: true
-    cap_drop: [ALL]
-    security_opt: ["no-new-privileges:true"]
-    build:
-      context: ..
-      dockerfile: docker/ollama/Dockerfile
-    image: bughunter/ollama:${PROJECT_IMAGE_VERSION}
-    container_name: bughunter-ollama
-    environment:
-      OLLAMA_HOST: 0.0.0.0:11434
-    tmpfs: ["/tmp:rw,noexec,nosuid,size=67108864"]
-    volumes:
-      - ollama_models:/root/.ollama
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: all
-              capabilities: [gpu]
-    networks:
-      agent_ollama:
-        aliases: [ollama]
 
   app:
     <<: *target-defaults
@@ -322,8 +290,6 @@ volumes:
     name: bughunter_manager_auth
   proof_store:
     name: bughunter_proof_store
-  ollama_models:
-    name: bughunter_ollama_models
   case_sources:
     name: bughunter_case_sources
   hunts:
@@ -346,14 +312,6 @@ networks:
       config:
         - subnet: 172.31.2.0/24
           gateway: 172.31.2.1
-  agent_ollama:
-    name: bughunter_agent_ollama
-    internal: true
-    enable_ipv6: false
-    ipam:
-      config:
-        - subnet: 172.31.3.0/24
-          gateway: 172.31.3.1
   verifier_manager:
     name: bughunter_verifier_manager
     internal: true
@@ -376,13 +334,6 @@ networks:
       config:
         - subnet: 172.31.6.0/24
           gateway: 172.31.6.1
-  model_download:
-    name: bughunter_model_download
-    enable_ipv6: false
-    ipam:
-      config:
-        - subnet: 172.31.7.0/24
-          gateway: 172.31.7.1
   target_a_app:
     name: bughunter_target_a_app
     internal: true

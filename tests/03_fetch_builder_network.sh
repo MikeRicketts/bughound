@@ -3,18 +3,16 @@ TEST_NAME="Fetch and builder public-only networking"
 source "$(dirname "$0")/lib.sh"
 
 require_files docker/compose.yaml setup/firewall-rules.sh || finish
-require_running bughunter-fetch bughunter-builder bughunter-agent bughunter-ollama || finish
+require_running bughunter-fetch bughunter-builder bughunter-agent || finish
 load_test_environment || finish
 
 trap cleanup_test_controls EXIT
 start_host_fixture || finish
 start_internal_control bughunter_build_egress bughunter_agent_egress \
-  bughunter_agent_verifier bughunter_agent_ollama || finish
+  bughunter_agent_verifier || finish
 
 require_container_addresses bughunter-agent || finish
 AGENT_IPS=("${ADDRESS_VALUES[@]}")
-require_container_addresses bughunter-ollama || finish
-OLLAMA_IPS=("${ADDRESS_VALUES[@]}")
 
 for name in bughunter-fetch bughunter-builder; do
   diag_success "$name resolves $PUBLIC_HOST (positive control)" "$name" dns "$PUBLIC_HOST"
@@ -50,10 +48,6 @@ for name in bughunter-fetch bughunter-builder; do
   for ip in "${AGENT_IPS[@]}"; do
     diag_blocked_with_control "$name cannot reach agent $ip:8080" \
       "$name" bughunter-test-internal-control tcp "$ip" 8080
-  done
-  for ip in "${OLLAMA_IPS[@]}"; do
-    diag_blocked_with_control "$name cannot reach ollama $ip:11434" \
-      "$name" bughunter-test-internal-control tcp "$ip" 11434
   done
 done
 
