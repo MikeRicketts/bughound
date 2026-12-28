@@ -103,6 +103,15 @@ GOOD = {
     "server_opens": [ok(502, reached=False), ok(500, reached=True)], "busy": [ok(busy={"seconds": 0.1, "work": 0.1, "others": None}), ok(0, busy={"seconds": 10, "work": 9.8, "others": False})]}
 
 
+MAILED = {"other": ["TOKEN_B"], "plant": [], "steps": [{"path": "/join", "json": {"email": f"user{who.lower()}@example.com", "password": "{password_%s}" % who.lower()}, "save": {f"TOKEN_{who}": "json:t", **({"NOTE_B": "json:id"} if who == "B" else {})}} for who in "AB"]}
+INVITE = {"kind": "read", "attacker": "a", "needs": {"NOTE_B": "it is in the link"}, "steps": [
+    {"as": "b", "method": "POST", "path": "/notes", "headers": key("B"), "json": {"text": "{mark}"}},
+    {"as": "a", "path": "/notes/${NOTE_B}", "headers": key("A"), "control": True, "expect": "refused"},
+    {"as": "b", "path": "/notes/${NOTE_B}", "headers": key("B"), "expect": "shows"},
+    {"as": "a", "method": "POST", "path": "/digest", "headers": key("A"), "json": {"note": "${NOTE_B}"}},
+    {"as": "a", "path": "/bughunter-mail/usera@example.com", "decides": True, "expect": "shows"}]}
+
+
 class ConfirmTests(unittest.TestCase):
     def go(self, proof, answers, second=None, visitor=ok(401)):
         runs = [answers, second or answers]
@@ -113,6 +122,39 @@ class ConfirmTests(unittest.TestCase):
             given = copy.deepcopy(runs[len(self.asked) - 1])
             return {"ok": True, "text": "\n".join(json.dumps(a) for a in given + [visitor] * (len(requests) - len(given)))}
         return confirm.run(proof, ACCOUNTS, ask, second_opinion.new_mark)
+
+    def test_nobody_reads_the_emails_of_somebody_else(self):
+        self.assertEqual(confirm.check(copy.deepcopy(INVITE), MAILED), 4)
+
+        def told(change, accounts=MAILED):
+            proof = copy.deepcopy(INVITE)
+            change(proof["steps"])
+            with self.assertRaises(confirm.ProofError) as found:
+                confirm.check(proof, accounts)
+            return str(found.exception)
+        joins = lambda who, address: {"as": who, "method": "POST", "path": "/join", "json": {"email": address, "password": "Some-pass-1"}}
+        steal = {"as": "a", "path": "/reset/${RESET}"}
+        for words, change in {
+            "userb@example.com is not theirs": lambda steps: steps[4].update(path="/bughunter-mail/UserB%40example.com"),
+            "new@example.com is not theirs": lambda steps: steps[4].update(path="/bughunter-mail/new@example.com"),
+            "usera@example.com is not theirs": lambda steps: steps.insert(0, joins("d", "UserA@example.com")),
+            "attacker1@example.com is not theirs": lambda steps: (steps.insert(0, joins("d", "attacker1@example.com")), steps[5].update(path="/bughunter-mail/attacker1@example.com")),
+            "RESET came in an email to userb@example.com": lambda steps: steps.__setitem__(slice(3, 4), [{"as": "b", "path": "/bughunter-mail/userb@example.com", "save": {"RESET": "match:x"}}, steal]),
+            "it cannot be a control": lambda steps: steps.insert(4, {"as": "b", "path": "/bughunter-mail/userb@example.com", "expect": "refused"}),
+            "takes only": lambda steps: steps[4].update(headers=key("A")),
+            "write the address itself": lambda steps: steps[4].update(path="/bughunter-mail/${NOTE_B}"),
+        }.items():
+            with self.subTest(words):
+                self.assertIn(words, told(change))
+        # A visitor is not a way around it, and neither is an address that somebody else reads too.
+        self.assertIn("not theirs", told(lambda steps: steps.insert(4, {"as": "visitor", "path": "/bughunter-mail/userb@example.com"})))
+        self.assertIn("not theirs", told(lambda steps: (steps.insert(3, joins("a", "both@example.com")), steps.insert(3, {"as": "b", "path": "/bughunter-mail/both@example.com"}), steps[6].update(path="/bughunter-mail/both@example.com"))))
+        prepared = {**MAILED, "steps": [*MAILED["steps"], {"path": "/bughunter-mail/userb@example.com", "save": {"RESET": "match:x"}}]}
+        self.assertIn("RESET", told(lambda steps: steps.insert(3, steal), prepared))
+        for change in (lambda steps: steps[4].update(path="/bughunter-mail/attacker@example.com"), lambda steps: (steps.insert(3, joins("a", "new@example.com")), steps[5].update(path="/bughunter-mail/new@example.com"))):
+            proof = copy.deepcopy(INVITE)
+            change(proof["steps"])
+            confirm.check(proof, MAILED)
 
     def test_the_deciding_request_cannot_bring_the_mark_itself(self):
         for proof, position in ((WRITE, 3), (MARKUP, 1)):

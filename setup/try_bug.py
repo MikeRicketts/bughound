@@ -4,7 +4,7 @@
     python3 setup/try_bug.py                 list the bugs that can be shown
     python3 setup/try_bug.py PROJECT/ID      show one
 
-This takes about a minute, costs nothing and uses no model. The copy has no network, holds only practice
+This takes about a minute, or several if the app must be built first. It costs nothing and uses no model. The copy has no network, holds only practice
 accounts, and has the same limits as every other copy. If the bug has a draft report, its own script runs,
 with any changes you made to it. The few bugs that need something on the server itself have no script, so there
 the saved proof runs again.

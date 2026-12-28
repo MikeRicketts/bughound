@@ -284,7 +284,7 @@ class DraftTests(unittest.TestCase):
         self.assertNotIn("TODO", body)
 
     def test_a_report_starts_with_the_command_that_shows_the_bug(self):
-        for distro, words in (("", "minute: `python3 setup/try_bug.py "), ("some-linux", f"minute: `wsl -d some-linux --cd {ROOT} -- python3 setup/try_bug.py ")):
+        for distro, words in (("", "first: `python3 setup/try_bug.py "), ("some-linux", f"first: `wsl -d some-linux --cd {ROOT} -- python3 setup/try_bug.py ")):
             with self.subTest(distro=distro), mock.patch.dict(os.environ, {"WSL_DISTRO_NAME": distro}):
                 top = self.write(finding(), again=True)[0].read_text().partition("---")[0]
                 self.assertIn(f"{words}{self.folder.name}/export-leak`", top)
@@ -316,6 +316,14 @@ class DraftTests(unittest.TestCase):
         known, same = [{"kind": "issue", "id": "#4", "title": "Notes leak", "state": "closed"}], {"verdict": "holds", "known_as": "#4", "severity": "high"}
         self.assertEqual([], self.write(finding(known=[{**known[0], "turned_down": True}], challenge=same)))
         self.assertEqual(1, len(self.write(finding(known=known, challenge=same))))
+
+    def test_a_report_tells_who_opens_which_email(self):
+        proof = {**READ, "attacker": "a", "steps": [*READ["steps"][:1], {"as": "b", "path": "/bughunter-mail/b%40example.com", "expect": "shows"}, {"as": "a", "path": "/bughunter-mail/a@example.com", "expect": "shows", "decides": True}]}
+        body = self.write(finding(proof))[0].read_text()
+        self.assertIn("2. User B opens the emails that the app sent to `b@example.com`. The email contains that text, as it should.", body)
+        self.assertIn("3. **The attacker** (user A) opens the emails that the app sent to `a@example.com`. **The email contains that text.**", body)
+        self.assertNotIn("bughunter-mail", body)
+        self.assertFalse((self.folder / "reports/export-leak.py").exists())  # Only our own copies have this mailbox.
 
     def test_edits_survive_unless_asked(self):
         report = self.write(finding())[0]

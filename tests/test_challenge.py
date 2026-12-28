@@ -212,6 +212,9 @@ class ChallengeTests(unittest.TestCase):
             self.assertTrue(known["notes"].startswith("Notes.\n\n"))
             self.assertIn(words, known["notes"])
             self.assertEqual(known["names"], ["TOKEN_A"])
+            self.assertIn("Email is not set up", known["notes"])
+            (folder / "1.json").write_text(json.dumps({"ok": True, "accounts": {**accounts, "env": {"SMTP_PORT": "1025"}}, "notes": "Notes. "}))
+            self.assertIn("/bughunter-mail/usera@example.com", second_opinion.about(folder.parent)[1]["notes"])
 
     def groups(self, findings, limit=None, role=None):
         """Which model got which claims, in order, without asking one."""

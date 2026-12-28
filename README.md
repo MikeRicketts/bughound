@@ -9,8 +9,8 @@ reviews and privately reports anything that survives.
 them safely on a local copy, and writes a report the developers can act on.
 
 **Status: work in progress.** One command now takes a Python or Node web app from its GitHub address
-to a ranked list and draft reports. It has proven 55 findings on local copies of ten real
-projects, and a few of them overlap. An eleventh project gave none. A person still has to
+to a ranked list and draft reports. It has proven 75 findings on local copies of eleven real
+projects, and a few of them overlap. A twelfth project gave none. A person still has to
 check them, and none has been reported yet, so no developer has confirmed one.
 
 ## Why it works this way
@@ -41,8 +41,9 @@ flowchart LR
 | Part | State |
 |---|---|
 | Isolated containers and firewall | Working |
-| One command from a GitHub address to draft reports (`setup/scan.py`) | Working; tried on six Python web apps, one of them in two versions |
-| Starting an app with test accounts by itself | Working for Python apps. New for Node apps: a cheap model set up three real ones, for 1 to 8 cents each. None has had a full scan yet |
+| One command from a GitHub address to draft reports (`setup/scan.py`) | Working; tried on six Python web apps, one of them in two versions, and on one Node app |
+| Starting an app with test accounts by itself | Working for Python apps. New for Node apps: a cheap model set up three real ones, for 1 to 8 cents each |
+| Emails that an app sends, such as password resets and invitations | New: every copy has its own small mailbox, which the setup, checks and proofs can read. Nothing leaves the copy. Tried by hand on two real apps, not yet by a model |
 | Reading every part of an app with a cheap model, with a second look at what it dismissed | Working |
 | Comparing places that do the same job, such as signing up and logging in | New. It costs a few cents per project and gave some leads, but it missed the three practice bugs it was tried on |
 | Repeating every ordinary request as another user and as a visitor, by plain code on a running copy | New, and for Python apps only. It found 2 of 3 proven bugs again in one app, 2 of 10 in another and 1 of 4 in a third. The third, a bigger app, first gave dozens of false alarms. After the fixes it gave 5 results: 3 real, and 2 pages that the app shows to everybody on purpose |

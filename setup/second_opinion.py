@@ -100,6 +100,15 @@ def rerun(data, folder, app, accounts):
     return 0
 
 
+MAIL = """The app can send email, and none of it leaves the copy. A GET to `/bughunter-mail/usera@example.com` does not go to the app: it shows the last emails to that address, the newest first, with their text and links. It needs no login, and `save` works on it, such as `{"RESET": "match:token=([\\w-]+)"}`. In a proof the attacker may only read their own emails: to the address that only they sign up or sign in with, or to a new one that starts with `attacker`."""
+NO_MAIL = "Email is not set up in this copy, so nobody gets what the app would send."
+
+
+def sends_mail(accounts):
+    """Whether the setup points the app at the mail server of the copy."""
+    return "1025" in json.dumps([accounts.get("env"), accounts.get("start")])
+
+
 def about(app):
     """What the reviewer may know about the prepared copy."""
     tries = [json.loads(path.read_text(encoding="utf-8")) for path in (app / "tries").glob("[0-9]*.json")]
@@ -110,7 +119,7 @@ def about(app):
     names = sorted({name for part in ("steps", "plant") for step in accounts[part] for name in step.get("save", {})})
     workers = "; ".join(f"`{' '.join(command)[:200]}`" for command in accounts.get("workers", []))
     jobs = f"The app's background work is done by {workers}. Give it time with `wait` before you look at the result." if workers else "No separate background worker runs in this copy, so a job that the app only puts in a queue is never done."
-    return accounts, {"notes": f"{passed[-1]['notes'].strip()}\n\n{jobs}", "names": names}
+    return accounts, {"notes": f"{passed[-1]['notes'].strip()}\n\n{jobs} {MAIL if sends_mail(accounts) else NO_MAIL}", "names": names}
 
 
 def waiting(findings):

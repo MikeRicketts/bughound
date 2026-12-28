@@ -11,7 +11,7 @@ from __future__ import annotations
 import copy
 import json
 import re
-from urllib.parse import parse_qsl, unquote_plus, urlsplit
+from urllib.parse import parse_qsl, unquote, unquote_plus, urlsplit
 
 KINDS = {
     "read": "the attacker sees something private",
@@ -49,6 +49,9 @@ MARKS = ("{mark}", "{number}")
 ALGORITHMS = ("HS256", "HS384", "HS512")
 PARTS = ("method", "path", "json", "form", "files")
 GONE = (404, 410)
+MAIL = "/bughunter-mail/"  # A request to this address reads the emails that the app sent. docker/kit/start.py answers it, not the app.
+ADDRESS = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)*")
+OWN = {"a": ("{password_a}", "Practice-pass-A1"), "b": ("{password_b}",), "c": ("{password_c}",), "admin": ("{password_admin}",)}
 
 
 class ProofError(ValueError):
@@ -142,6 +145,57 @@ def passwords(step):
     return found
 
 
+def mailbox(step):
+    """The address whose emails this request reads, or None if it goes to the app."""
+    return unquote(step["path"][len(MAIL):]).strip().lower() if step["path"].startswith(MAIL) else None
+
+
+def addresses(value):
+    """Every email address in part of a request, also inside a link."""
+    text = json.dumps(value)
+    return {found.lower() for found in ADDRESS.findall(text) + ADDRESS.findall(unquote_plus(text))}
+
+
+def whose_mail(steps, accounts):
+    """For every address: the people who sign up or sign in with it. "?" stands for one of our own setup that nobody signs in with."""
+    people = {}
+    for step in [*accounts.get("steps", []), *accounts.get("plant", [])]:
+        for who, words in OWN.items():
+            if any(word in json.dumps(step) for word in words):
+                for address in addresses([step.get("json"), step.get("form")]):
+                    people.setdefault(address, set()).add(who)
+    for address in addresses(accounts):
+        people.setdefault(address, {"?"})
+    for step in steps:
+        for address in [mailbox(step)] if mailbox(step) else addresses([step.get("json"), step.get("form")]) if passwords(step) else []:
+            people.setdefault(address, set()).add(step["as"])
+    return people
+
+
+def check_mail(proof, accounts, at, need):
+    """The attacker may only read their own emails, and may not use what came in somebody else's."""
+    kind, attacker, steps = proof["kind"], proof["attacker"], proof["steps"]
+    people = whose_mail([step for step in steps if not (mailbox(step) and step["as"] in (attacker, "visitor"))], accounts)  # Reading it does not make it theirs.
+    secret = {name: "the prepared accounts" for step in [*accounts.get("steps", []), *accounts.get("plant", [])] if mailbox(step) for name in step.get("save", {}) if owner(name, accounts) != attacker}
+    for number, step in enumerate(steps, 1):
+        where, address = f"request {number}: ", mailbox(step)
+        if step["as"] in (attacker, "visitor") or step.get("other_site"):
+            taken = sorted(set(USED.findall(json.dumps({key: value for key, value in step.items() if key != "save"}))) & set(secret))
+            need(not taken, f"{where}{taken and taken[0]} came in an email to {taken and secret[taken[0]]}, which the attacker cannot read")
+        if address is None:
+            continue
+        need(ADDRESS.fullmatch(address), f"{where}write the address itself after {MAIL}, such as {MAIL}usera@example.com")
+        need(step.get("method", "GET") == "GET" and not set(step) - {"as", "method", "path", "save", "expect", "decides", "wait", "note"}, f"{where}reading emails takes only as, path, save, expect, decides, wait and note")
+        need(step.get("expect") != "refused", f"{where}nobody refuses to show an email here, so it cannot be a control. Use shows or hides")
+        need(number - 1 != at or kind == "read", f"{where}an email can only decide a proof of the kind read")
+        if step["as"] in (attacker, "visitor"):
+            others = people.get(address, set()) - {attacker}
+            need(not others and (attacker in people.get(address, set()) or address.startswith("attacker")),
+                 f"{where}the attacker can only read their own emails, and {address} is not theirs. It must be the address with which only they sign up or sign in, or a new one that starts with attacker, such as attacker@example.com")
+        else:
+            secret.update({name: address for name in step.get("save", {})})
+
+
 def carried(step):
     """The saved logins in the headers."""
     headers = step.get("headers")
@@ -184,6 +238,8 @@ def tidy(proof, accounts):
             ways.setdefault(people.pop(), step["headers"])
     for number, step in enumerate(steps, 1):
         headers = step.get("headers") or {}
+        if mailbox(step) is not None:
+            continue  # An email needs no login.
         if step.get("other_site") and {key.lower() for key in ways.get(step["as"], {})} != {"cookie"}:
             continue  # A browser only adds cookies.
         elsewhere = signed & set(USED.findall(json.dumps([step["path"], step.get("json"), step.get("form")])))  # Such as a new token in the body.
@@ -286,6 +342,7 @@ def check(proof, accounts):
     need(len(deciding) == 1, 'exactly one request needs "decides": true')
     at = deciding[0]
     last, mine = steps[at], [step for step in steps if step["as"] == attacker]
+    check_mail(proof, accounts, at, need)
     controls = [n for n, step in enumerate(steps) if step.get("control")]
     holders = dict(prepared)
     for step in steps:
@@ -305,7 +362,7 @@ def check(proof, accounts):
     if kind != "ended":
         others = set().union(*(passwords(step) for step in steps if step["as"] not in (attacker, "admin"))) - set().union(*(passwords(step) for step in steps if step["as"] == "admin"))
         need(not set().union(*(passwords(step) for step in mine)) & others, "the attacker uses a password that somebody else uses")
-        own = {"a": ("{password_a}", "Practice-pass-A1"), "b": ("{password_b}",), "c": ("{password_c}",)}.get(attacker, ())
+        own = OWN.get(attacker, ())
         need(not any(word in json.dumps(step) for word in own for step in steps if step["as"] not in (attacker, "admin")), "somebody else signs in with the attacker's password")
     if kind == "busy":
         need(last["as"] == attacker and at == len(steps) - 1, "the deciding request must be the attacker's and the last one")
@@ -583,7 +640,7 @@ def judge(proof, at, answers, accounts):
 def as_visitor(proof, at):
     """The deciding request again without any login, or None if that says nothing."""
     step = proof["steps"][at]
-    if proof["kind"] not in ("read", "file_read") or proof["attacker"] == "visitor" or step.get("method", "GET") != "GET" or any(LOGIN.search(name) for name in USED.findall(step["path"])):
+    if proof["kind"] not in ("read", "file_read") or proof["attacker"] == "visitor" or mailbox(step) or step.get("method", "GET") != "GET" or any(LOGIN.search(name) for name in USED.findall(step["path"])):
         return None
     return {"path": step["path"], "look": True}
 

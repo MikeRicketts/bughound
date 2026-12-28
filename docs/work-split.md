@@ -44,7 +44,7 @@ and stop to show the operator any bug that looks real.
 - Both sides follow `AGENTS.md`. One agent edits the repo at a time; commit or
   report unfinished files before switching.
 
-## Where the project stands (2026-12-26)
+## Where the project stands (2026-12-27)
 
 The goal is in Section 1 of `BLUEPRINT-REPO.md`. The first version of every part is built:
 `setup/scan.py` copies a project, sets it up, reads all of it, checks and proves what it can, and
@@ -52,12 +52,15 @@ writes draft reports. `README.md` lists the state of each part.
 
 What the numbers say:
 
-- 55 findings proven on local copies of ten real projects. A person has not checked them yet, and
+- 75 findings proven on local copies of eleven real projects. A person has not checked them yet, and
   none has been reported.
 - On an old version of one app, six of the seven published bugs that apply were listed and five were
   proved, for $0.49. The tool was partly tuned on that app, so this is not a hit rate.
-- Seven scans cost $0.49 to $9.87 each, counted over all runs. In five of them, checking cost more
+- Eight scans cost $0.49 to $9.87 each, counted over all runs. In most of them, checking cost more
   than reading.
+- The first full scan of a Node app gave 24 findings for $1.01: one proven, 13 more that the second
+  opinion agreed with, 3 unsure and 7 wrong. Six of the unproven ones needed email, which no copy had
+  then, and three needed a real browser.
 
 ### What the operator decided about the tool
 
@@ -78,8 +81,9 @@ Each of these still needs the operator's yes.
 
 1. A person repeats one proven bug by hand from its draft report. If that works, the first report can
    go to a project. This is the only way to learn whether developers agree.
-2. A full scan of a Node app. Automatic setup covers Node since 2026-12-27, but reading, checking and
-   proving have only run on Python apps with it.
+2. The request replay for Node apps. It only understands Python apps, and so do the links between
+   functions that the reader gets.
+3. A real browser in the copies, for bugs that only a page script shows.
 
 ### Rule for hunts with proofs
 

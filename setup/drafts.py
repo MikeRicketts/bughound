@@ -81,6 +81,10 @@ def request_lines(proof):
     people = {**people, **{letter: f"User {letter.upper()}" for letter in "abcdefgh"}, proof["attacker"]: "**The attacker**" + (" (no account)" if proof["attacker"] == "visitor" else f" (user {proof['attacker'].upper()})" if proof["attacker"] in "ab" else "")}
     for number, step in enumerate(proof["steps"], 1):
         body = step.get("json", step.get("form"))
+        if confirm.mailbox(step):
+            told = " **The email contains that text.**" if step.get("decides") else {"shows": " The email contains that text, as it should.", "hides": " No email contains that text."}.get(step.get("expect"), "")
+            lines.append(f"{number}. {people[step['as']]} opens the emails that the app sent to {code(confirm.mailbox(step))}.{told}")
+            continue
         who = f"{number}. {people[step['as']]} sends" if not step.get("other_site") else f"{number}. Another website makes the browser of {people[step['as']].replace('The', 'the')} send"
         line = f"{who} {code(step.get('method', 'POST' if body is not None else 'GET') + ' ' + step['path'])}"
         if body:
@@ -135,7 +139,7 @@ def draft(finding, data, has_script, name):
     happens, should = RESULTS[proof["kind"]]
     severity = challenge.get("severity") if challenge.get("severity") in report.SEVERITIES else finding.get("severity")
     before, known, policy = combine.missed(finding), finding.get("known") or [], (data.get("checked") or {}).get("policy")
-    todo = [f"See the bug on a fresh copy. This takes about a minute: `{see_it(name)}`", "Read the script and the code below, and check that you can explain the bug." if has_script else "Read the code below, and check that you can explain the bug.",
+    todo = [f"See the bug on a fresh copy. This takes about a minute, and several if the app must be built first: `{see_it(name)}`", "Read the script and the code below, and check that you can explain the bug." if has_script else "Read the code below, and check that you can explain the bug.",
             "Check that the newest release still has it."]
     if policy:
         todo.append(f"Read the project's rules in {policy}. Some want a certain form, or have rules about AI.")

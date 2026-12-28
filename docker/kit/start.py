@@ -15,9 +15,14 @@ are swapped, and the other user's logins, listed in "other", can never be among 
 
 If the image has PostgreSQL or Redis in it ("postgres" or "redis": true in app.json), an empty one is started first.
 
+A small mail server always listens on 127.0.0.1:1025. It keeps what the app sends and passes nothing on. A request
+to /bughunter-mail/ADDRESS does not go to the app: it is answered with the emails that came for that address.
+
 Standard library only. accounts.json is data: nothing in it is run except the start command.
 """
 import base64
+import email
+import email.policy
 import hashlib
 import hmac
 import html.parser
@@ -34,7 +39,7 @@ import subprocess
 import sys
 import threading
 import time
-from urllib.parse import quote, quote_plus
+from urllib.parse import quote, quote_plus, unquote
 from xml.sax.saxutils import escape
 import zipfile
 
@@ -51,6 +56,9 @@ START_SECONDS = 30  # The manager gives a real app 35 seconds until port 8080 op
 MAX_REQUEST, MAX_REPLY = 1024 * 1024, 4 * 1024 * 1024
 BUSY_SECONDS = 10  # How long a proof watches one request that should keep the server busy.
 PICKUP_SECONDS = 3  # How long a background worker may need to notice a new job.
+MAIL, MAIL_PORT, MAIL_SECONDS = "/bughunter-mail/", 1025, 3  # Where a request reads emails, where the app sends them, and how long an email may take.
+MAX_MAIL, MAX_MAILS, SHOWN_MAILS = 1024 * 1024, 100, 5
+ADDRESS = re.compile(r"[^\s@/?#{}$<>]+@[^\s@/?#{}$<>]+")
 
 
 class SetupError(Exception):
@@ -70,8 +78,8 @@ def load(path):
         raise SetupError(f"workers must be a list of at most {MAX_WORKERS} commands, each a list of words")
     if not isinstance(data.get("env", {}), dict) or not all(isinstance(value, str) for value in data.get("env", {}).values()):
         raise SetupError("env must map names to text")
-    if type(data.get("port", 8081)) is not int or not 1024 <= data.get("port", 8081) <= 65535 or data.get("port", 8081) == 8080:
-        raise SetupError("port must be from 1024 to 65535, and not 8080")
+    if type(data.get("port", 8081)) is not int or not 1024 <= data.get("port", 8081) <= 65535 or data.get("port", 8081) in (8080, MAIL_PORT):
+        raise SetupError(f"port must be from 1024 to 65535, and not 8080 or {MAIL_PORT}")
     if not isinstance(data["ready"], str) or not data["ready"].startswith("/"):
         raise SetupError('ready must be a path, such as "/"')
     saved = set()
@@ -82,6 +90,11 @@ def load(path):
             where = f"{part}, request {number}"
             if set(step) - {"method", "path", "headers", "json", "form", "status", "save", "secret", "note", "built_in", "wait"} or not isinstance(step.get("path"), str) or not step["path"].startswith("/"):
                 raise SetupError(f'{where}: needs a "path" that starts with /, and may have method, headers, json, form, status, save, secret, note, built_in and wait')
+            if step["path"].startswith(MAIL):
+                if part == "checks":
+                    raise SetupError(f"{where}: checks cannot read emails. Use a page of the app")
+                if not ADDRESS.fullmatch(mail_address(step["path"])) or step.get("method", "GET") != "GET" or {"headers", "json", "form"} & set(step):
+                    raise SetupError(f"{where}: to read emails, send only a path such as {MAIL}usera@example.com, with the address itself, and save, wait or status")
             if "wait" in step and (type(step["wait"]) not in (int, float) or not 0 <= step["wait"] <= 5):
                 raise SetupError(f"{where}: wait must be a number of seconds, at most 5")
             if "wait" in step and part == "checks" and number > 1:  # Otherwise one user could look before the work is done, and the other after.
@@ -283,7 +296,133 @@ def along(step, names):
     return found
 
 
+class Page(html.parser.HTMLParser):
+    """The links and the visible text of an email in HTML."""
+
+    def __init__(self, text):
+        super().__init__()
+        self.links, self.words, self.asleep = [], [], None
+        self.feed(text)
+        self.close()
+
+    def handle_starttag(self, tag, attributes):
+        found = dict(attributes).get("href")
+        if found and found not in self.links and tag == "a":
+            self.links.append(found)
+        if tag in ("style", "script", "title") and not self.asleep:
+            self.asleep = tag
+
+    def handle_endtag(self, tag):
+        if tag == self.asleep:
+            self.asleep = None
+
+    def handle_data(self, data):
+        if data.strip() and not self.asleep:
+            self.words.append(" ".join(data.split()))
+
+
+def mail_address(path):
+    return unquote(path.removeprefix(MAIL)).strip().lower()
+
+
+def written(data):
+    """An email as text that a request can search: first what a person reads, then every link, and the HTML itself last."""
+    try:
+        return readable(email.message_from_bytes(data, policy=email.policy.default))
+    except Exception:  # Python itself trips over some broken headers. Then the raw email is still better than nothing.
+        return data.decode("utf-8", "replace")
+
+
+def readable(message):
+    plain, pages, more = [], [], []
+    for part in message.walk():
+        if part.is_multipart():
+            continue
+        if part.get_filename() or part.get_content_type() not in ("text/plain", "text/html"):
+            more.append(f"Attachment: {part.get_filename() or part.get_content_type()}")
+            continue
+        try:
+            text = part.get_content()
+        except (LookupError, ValueError):  # A character set that does not exist.
+            text = (part.get_payload(decode=True) or b"").decode("utf-8", "replace")
+        (plain if part.get_content_type() == "text/plain" else pages).append(text.replace("\r\n", "\n").strip())
+    read = [Page(page) for page in pages]
+    links = [link for page in read for link in page.links]
+    return "\n".join([*(f"{name}: {message[name]}" for name in ("From", "To", "Subject") if message[name]), *more, "",
+                      *(plain if any(plain) else [" ".join(page.words) for page in read]), *(["", "Links:", *links] if links else []), *(["", "HTML:", *pages] if pages else [])])
+
+
+class Mailbox:
+    """A mail server for the app, small enough to read in a minute. No email ever leaves the copy."""
+
+    def __init__(self):
+        self.mails, self.arrived, self.asked = [], threading.Condition(), 0  # asked: when the last request went to the app.
+
+    def talk(self, client):
+        try:
+            with client, client.makefile("rb") as lines:
+                client.settimeout(60)
+                self.answer(lines, lambda text: client.sendall(text.encode() + b"\r\n"))
+        except OSError:
+            pass
+
+    def answer(self, lines, say):
+        people = []
+        say("220 bughunter ESMTP")
+        while line := lines.readline(10_000):
+            word, _, rest = line.decode("utf-8", "replace").strip().partition(" ")
+            word = word.upper()
+            if word == "EHLO":
+                say(f"250-bughunter\r\n250-AUTH PLAIN LOGIN\r\n250-SIZE {MAX_MAIL}\r\n250-8BITMIME\r\n250 SMTPUTF8")
+            elif word == "AUTH":  # Many apps insist on a name and a password. Any will do.
+                kind, _, first = rest.partition(" ")
+                for question in (["VXNlcm5hbWU6"] * (not first) + ["UGFzc3dvcmQ6"] if kind.upper() == "LOGIN" else [""] * (not first)):
+                    say(f"334 {question}")
+                    lines.readline(10_000)
+                say("235 2.7.0 Welcome")
+            elif word == "RCPT" and (found := re.match(r"(?i)to:\s*<?([^<>\s]+)", rest)):
+                people.append(found[1].lower())
+                say("250 OK")
+            elif word == "DATA" and people:
+                say("354 Go on")
+                parts, size = [], 0
+                while (line := lines.readline(100_000)) not in (b".\r\n", b".\n"):
+                    if not line:
+                        return  # The app hung up in the middle, so this email was never sent.
+                    if size < MAX_MAIL:
+                        parts.append(line[1:] if line.startswith(b".") else line)
+                        size += len(line)
+                with self.arrived:
+                    self.mails = [*self.mails, (time.monotonic(), people, b"".join(parts))][-MAX_MAILS:]
+                    self.arrived.notify_all()
+                people = []
+                say("250 Kept")
+            elif word in ("HELO", "MAIL", "RSET", "NOOP"):
+                people = [] if word in ("MAIL", "RSET") else people
+                say("250 OK")
+            elif word == "QUIT":
+                return say("221 Bye")
+            else:
+                say("503 No address yet" if word == "DATA" else "502 Not here")
+
+    def read(self, address):
+        """The newest emails for this address, the newest first. It waits a moment for one that the last request may have caused."""
+        with self.arrived:
+            self.arrived.wait_for(lambda: any(address in people and at >= self.asked for at, people, _ in self.mails), MAIL_SECONDS)
+            found, count = [(at, data) for at, people, data in reversed(self.mails) if address in people][:SHOWN_MAILS], len(self.mails)
+        kind = [("Content-Type", "text/plain; charset=utf-8")]
+        if not found:
+            return 404, kind, f"No email came for {address}. " + (f"The app has sent {count} to other addresses." if count else "The app has not sent any email.")
+        return 200, kind, "\n\n".join(f"EMAIL {number} of {len(found)}, sent {'after' if at >= self.asked else 'before'} the last request\n{written(data)}" for number, (at, data) in enumerate(found, 1))
+
+
+MAILBOX = Mailbox()
+
+
 def send(port, step, names):
+    if step["path"].startswith(MAIL):
+        return MAILBOX.read(mail_address(fill(step["path"], names)))
+    MAILBOX.asked = time.monotonic()
     cookies = "; ".join(pair for pair, sent, _ in along(step, names) if sent) if step.get("other_site") else None
     step = {key: fill(value, names) for key, value in step.items() if key not in ("save", "note", "built_in", "look", "wait", "busy", "times", "together", "other_site")}
     headers, body = {"Accept": "*/*", **{key: str(value) for key, value in step.get("headers", {}).items()}}, None
@@ -509,7 +648,7 @@ def ask(port, asked, names, ready="/", workers=()):
                 again = watch(port, step, names, ready, workers)
                 if 200 <= again[0][0] < 400:
                     (status, headers, body), busy = again
-            answer = {"status": status, "headers": [[name, value[:300]] for name, value in headers if name.lower() in ("location", "content-type", "set-cookie")], "body": body[:1500], "length": len(body)}
+            answer = {"status": status, "headers": [[name, value[:300]] for name, value in headers if name.lower() in ("location", "content-type", "set-cookie")], "body": body[:3000 if step["path"].startswith(MAIL) else 1500], "length": len(body)}
             if busy:
                 answer["busy"] = busy
             if statuses:
@@ -687,11 +826,20 @@ def listen(server, work, *details):
         threading.Thread(target=work, args=(client, *details), daemon=True).start()
 
 
+def open_mailbox():
+    try:
+        server = socket.create_server(("127.0.0.1", int(os.environ.get("BUGHUNTER_MAIL_PORT", MAIL_PORT))))
+    except OSError as error:  # Only an app that needs it will miss it.
+        return print(f"There is no mailbox: {error}", file=sys.stderr, flush=True)
+    threading.Thread(target=listen, args=(server, MAILBOX.talk), daemon=True).start()
+
+
 def main():
     checking, app, workers = sys.argv[1:] in (["--check"], ["--ask"]), None, []
     try:
         config, began = load(os.environ.get("BUGHUNTER_ACCOUNTS", FOLDER / "accounts.json")), time.monotonic()
         names = {"password_a": PASSWORD_A, "password_b": "Bb1-" + secrets.token_hex(12), "password_c": "Dd1-" + secrets.token_hex(12), "password_admin": "Cc1-" + secrets.token_hex(12)}
+        open_mailbox()
         app, port = start_app(config, names)  # An app without a sign-up page creates its accounts in the start command.
         workers, working = [launch(command, config, names) for command in config.get("workers", [])], time.monotonic()  # The app is up, so its tables exist.
         run(port, config["steps"], names, "steps")

@@ -1,6 +1,7 @@
 """The general starter, against a small app that makes a new random login token each time."""
 import base64
 import contextlib
+from email.message import EmailMessage
 import hmac
 import http.client
 import importlib.util
@@ -10,10 +11,12 @@ import os
 from pathlib import Path
 import random
 import secrets
+import smtplib
 import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -237,6 +240,99 @@ class KitTests(unittest.TestCase):
         found = [json.loads(line[4:]) for line in done.stdout.splitlines() if line.startswith("MARK")]
         self.assertEqual((done.returncode, [item.get("status") for item in found]), (0, [403, None, 200, 200]), done.stderr)
         self.assertIn("error", found[1])
+
+    def mailbox(self):
+        box, server = kit.Mailbox(), socket.create_server(("127.0.0.1", 0))
+        threading.Thread(target=kit.listen, args=(server, box.talk), daemon=True).start()
+        self.enterContext(mock.patch.object(kit, "MAIL_SECONDS", 0.2))
+        return box, server.getsockname()[1]
+
+    def letter(self, to, subject, text="", page=""):
+        letter = EmailMessage()
+        letter["From"], letter["To"], letter["Subject"] = "app@example.com", to, subject
+        letter.set_content(text)
+        if page:
+            letter.set_content(page, subtype="html", cte="quoted-printable")
+        return letter
+
+    def test_the_mailbox_keeps_what_the_app_sends(self):
+        box, port = self.mailbox()
+        self.assertEqual(box.read("a@example.com")[0::2], (404, "No email came for a@example.com. The app has not sent any email."))
+        with smtplib.SMTP("127.0.0.1", port, timeout=10) as app:
+            app.login("any", "thing")
+            app.send_message(self.letter("A <A@example.com>", "Older", "Hello\n.\n..two dots\ntoken=old"))
+            time.sleep(0.01)
+            box.asked = time.monotonic()
+            app.send_message(self.letter("a@example.com", "Newer", page="<title>no</title><style>p {}</style><p>Hi &amp; <b>welcome</b></p><a href='http://x/reset?a=1&amp;token=" + "n" * 90 + "'>Reset</a>"), to_addrs=["a@example.com", "hidden@example.com"])
+        with smtplib.SMTP("127.0.0.1", port, timeout=10) as app:
+            app.user, app.password = "any", "thing"
+            app.ehlo()
+            self.assertEqual(app.auth("LOGIN", app.auth_login)[0], 235)
+            self.assertEqual(app.docmd("STARTTLS")[0], 502)
+            self.assertEqual(app.docmd("DATA")[0], 503)
+        status, _, text = box.read("a@example.com")
+        newer, older = text.split("EMAIL 2 of 2")
+        self.assertEqual(status, 200)
+        self.assertIn("EMAIL 1 of 2, sent after the last request", newer)
+        self.assertIn("Hi & welcome Reset", newer)
+        self.assertIn("Links:\nhttp://x/reset?a=1&token=" + "n" * 90 + "\n", newer)
+        self.assertIn("sent before the last request", older)
+        self.assertIn("Hello\n.\n..two dots\ntoken=old", older)
+        self.assertIn("Newer", box.read("hidden@example.com")[2])  # The address on the envelope counts, not the one in the letter.
+        self.assertIn("The app has sent 2 to other addresses.", box.read("b@example.com")[2])
+
+    def test_the_mailbox_survives_broken_emails(self):
+        box, port = self.mailbox()
+        for data, ends in ((b"half an email", b""), (b"To: =?x?q?=@@,<\r\nContent-Type: text/plain; charset=nonsense\r\n\r\nstill here \xff\r\n", b".\r\n")):
+            with socket.create_connection(("127.0.0.1", port), timeout=10) as app, app.makefile("rb") as answers:
+                for line in (b"HELO x\r\n", b"MAIL FROM:<>\r\n", b"RCPT TO:<a@example.com>\r\n", b"DATA\r\n"):
+                    app.sendall(line)
+                app.sendall(data + ends)
+                if ends:
+                    while not answers.readline().startswith(b"250 Kept"):
+                        pass
+        self.assertEqual(len(box.mails), 1)
+        self.assertIn("still here", box.read("a@example.com")[2])
+        with smtplib.SMTP("127.0.0.1", port, timeout=10) as app:
+            for number in range(kit.MAX_MAILS + 5):
+                app.sendmail("x@example.com", ["b@example.com"], f"Subject: {number}\r\n\r\nx")
+        self.assertEqual((len(box.mails), box.read("a@example.com")[0]), (kit.MAX_MAILS, 404))
+        self.assertIn("EMAIL 5 of 5", box.read("b@example.com")[2])
+
+    def test_requests_read_the_emails_of_the_app(self):
+        """The app only lets people in who confirm their address, and the setup does so with the email."""
+        text = (self.root / "app.py").read_text()
+        (self.root / "app.py").write_text(text.replace('if url.path == "/join": users[body["name"]] = body["password"]; return self.answer(201, {})', '''if url.path == "/join":
+            import os, smtplib
+            code = secrets.token_hex(8); tokens["new " + code] = (body["name"], body["password"])
+            with smtplib.SMTP("127.0.0.1", int(os.environ["MAIL"])) as mail: mail.sendmail("app@example.com", [body["name"] + "@example.com"], "Subject: Welcome\\r\\n\\r\\nOpen /confirm/" + code)
+            return self.answer(201, {})
+        if url.path.startswith("/confirm/"): name, word = tokens.pop("new " + url.path[9:]); users[name] = word; return self.answer(200, {})'''))
+        port = str(free_port())
+        self.enterContext(mock.patch.dict(os.environ, {"BUGHUNTER_MAIL_PORT": port}))
+        self.config["env"] = {"MAIL": port}
+        self.assertIn("answered 401", self.check().stderr)
+        steps = []
+        for step in self.config["steps"]:
+            who = step.get("json", {}).get("name")
+            steps += [step] + ([{"path": f"/bughunter-mail/{who}@example.com", "save": {f"CODE_{who}": "match:confirm/(\\w+)"}}, {"path": f"/confirm/${{CODE_{who}}}"}] if step["path"] == "/join" else [])
+        self.config["steps"] = steps
+        self.assertEqual(self.check().returncode, 0, self.check().stderr)
+        join = {"path": "/join", "json": {"name": "New", "password": "x"}}
+        requests = [join, {"path": "/bughunter-mail/new%40example.com", "save": {"CODE": "match:confirm/(\\w+)"}, "look": True}, {"path": "/confirm/${CODE}"}, {"path": "/login", "json": join["json"]}, {"path": "/bughunter-mail/other@example.com"}]
+        (self.root / "requests.json").write_text(json.dumps({"mark": "MARK", "requests": requests, "values": {"mark": "bh0123456789abcdef", "number": 1}}))
+        done = subprocess.run([sys.executable, str(KIT / "start.py"), "--ask"], env={**self.environment(), "BUGHUNTER_REQUESTS": str(self.root / "requests.json")}, capture_output=True, text=True, timeout=30)
+        found = [json.loads(line[4:]) for line in done.stdout.splitlines() if line.startswith("MARK")]
+        self.assertEqual([item.get("status") for item in found], [201, 200, 200, 200, 404], done.stdout + done.stderr)
+        self.assertIn("Subject: Welcome", found[1]["body"])
+        good = json.dumps(self.config)
+        for part, step, words in (("checks", {"path": "/bughunter-mail/a@example.com"}, "checks cannot read emails"), ("steps", {"path": "/bughunter-mail/usera"}, "with the address itself"),
+                                  ("steps", {"path": "/bughunter-mail/a@example.com", "json": {}}, "with the address itself")):
+            self.config = json.loads(good)
+            self.config[part][0] = step
+            self.assertIn(words, self.check().stderr)
+        self.config = {**json.loads(good), "port": 1025}
+        self.assertIn("not 8080 or 1025", self.check().stderr)
 
     def test_long_answers_are_compared_without_what_is_new_every_time(self):
         page = "<p>%s</p>" % ("x" * 2000) + "<input name='csrf_token' value='%s'> MKB012Z mka003z mkb012z and mkb12z <script nonce='%s'>send('" + "ab1_" * 9 + "%s')"

@@ -480,7 +480,7 @@ python3 setup/try_bug.py PROJECT/ID
 ```
 
 The first line lists every proven bug. The second makes a fresh copy of the app without a network, runs the script of the draft
-against it and says whether the bug is there. That takes about a minute, costs nothing and uses no model. It refuses to start
+against it and says whether the bug is there. That takes about a minute, or several if the app must be built first. It costs nothing and uses no model. It refuses to start
 while a scan or the test suite runs, because they use the same container.
 
 `--version TAG` scans an older version, and `--blind` leaves public reports out and keeps the result out of the spreadsheet. Together they
@@ -685,6 +685,15 @@ It also adds the headers that tell the app where the request comes from. A form 
 website cannot read or add them. JSON requests are left out too, although an app can allow those for other websites. The same page is opened
 right before and right after, and its answer must change. On a third copy the browser is not signed in, and there nothing may change.
 Signing somebody out does not count. The rules come from Mozilla's reference for `Set-Cookie`, checked on 2026-12-27. No real browser runs.
+
+**Emails.** Every copy has a small mail server (in `docker/kit/start.py`) at `127.0.0.1:1025`, without encryption and with any login or none. It
+keeps the last 100 emails in memory and sends nothing on. A request to `/bughunter-mail/ADDRESS` does not go to the app: it
+answers with the last five emails to that address, the newest first, as text with all links, or with 404 if there are none. It waits up
+to three seconds for an email that the request before it may have caused. The setup can use it to confirm a sign-up, and the
+reviewer to test password resets and invitations. In a proof, nobody reads the emails of somebody else: the attacker may only open
+the address that only they sign up or sign in with, or a new one that starts with `attacker`, and may not use a value that
+came in another person's email. Bugs that start with a stolen email can be tested, but not proven. The app only sends email
+if its setup says so, so an app that was set up before 2026-12-28 needs a new setup for it.
 
 A proof shows what the app did. Whether the project wants that is for you to decide. Repeat all saved proofs for free, also on a newer version of the project:
 

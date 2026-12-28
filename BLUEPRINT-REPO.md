@@ -4,9 +4,9 @@
 **[VERIFY]** marks a fact to check before relying on it.
 
 **Current status:** One command takes a Python or Node web app from its GitHub address to a ranked list
-and draft reports. It has proven 55 findings on local copies of ten real projects, and a few of
+and draft reports. It has proven 75 findings on local copies of eleven real projects, and a few of
 them overlap. A person still has to check them, and none has been reported, so no developer has
-confirmed one. Automatic setup of Node apps is new, and no Node app has had a full scan with it yet.
+confirmed one. One Node app has had a full scan so far: 24 findings, one of them proven, for $1.01.
 Nobody knows yet how many bugs the tool misses. `docs/work-split.md` has the next steps, and `docs/review-log.md` the test results.
 
 ## 1. Goal
