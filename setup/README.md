@@ -824,7 +824,8 @@ can see it and the hunter cannot. The hunter sends a stand-in such as `TOKEN_A`,
 in the real login, so random tokens are no problem. It never swaps in the other user's,
 and that user's password is random on every start, so the hunter cannot sign in as them.
 `start.py --check` tries all of it and says which request failed. It needs Python in the image, which
-the pinned Node images have. It has run ten real Python projects so far.
+the pinned Node images have. It has run eleven real Python projects and
+three Node ones so far.
 
 **Letting a cheap model do the setup.** `python3 setup/auto_setup.py SNAPSHOT NAME` has DeepSeek
 read the project and fill in the install settings and `accounts.json`. Each suggestion is checked,
@@ -834,7 +835,7 @@ the hunter does not. The result in `runs/apps/NAME/` looks like a setup made by 
 shared case `project-access`, so a new project needs no change to this repo. It covers Python apps
 for Python 3.11 to 3.14 and Node apps for Node 22 to 26, also with PostgreSQL, Redis or background
 workers. Plain code decides which of the two a project is, by where its web addresses are, and the
-model only reads the instructions for that one (`prompts/setup-python.md` or `prompts/setup-node.md`). In the seven scans so far it
+model only reads the instructions for that one (`prompts/setup-python.md` or `prompts/setup-node.md`). In the nine scans so far it
 cost $0.01 to $0.09 per project. The first three Node apps, with npm, pnpm and Yarn 4, cost $0.01 to $0.08. Load the real keys first, and unload them afterwards; `setup/scan.py` does that itself.
 
 **What to put in the practice data.** The `seed` program decides what an `idor` proof can show.

@@ -1,6 +1,6 @@
 # Bughound, a Repo-First AI Bug Hunter: Blueprint
 
-**Status:** draft 8, 2026-12-27 (brought in line with what is built). This is a separate design from `BLUEPRINT.md` and `BLUEPRINT-v1.6.md`.
+**Status:** draft 8, brought in line with what is built on 2026-12-29. An earlier, larger design is not in this repo.
 **[VERIFY]** marks a fact to check before relying on it.
 
 **Current status:** One command takes a Python or Node web app from its GitHub address to a ranked list
@@ -347,17 +347,17 @@ The one good reason to bring one back would be private code that must not leave 
 
 ### 5.4 Cost per repo
 
-Measured, not estimated. Seven scans of six Python apps, counted over all runs, so repeated steps are included:
+Measured, not estimated. Nine scans, eight of Python apps and one of a Node app, counted over all runs, so repeated steps are included:
 
 | | Cheapest | Middle | Most expensive |
 |---|---|---|---|
 | Whole scan | $0.49 | $2.06 | $9.87 |
-| Reading | $0.21 | $0.40 | $3.65 |
-| Checking | $0.23 | $0.54 | $6.13 |
+| Reading | $0.21 | $0.42 | $3.65 |
+| Checking | $0.23 | $0.59 | $6.13 |
 | Set-up | $0.01 | $0.02 | $0.09 |
 
 - The size of the app decides the reading cost. The number of findings decides the checking cost.
-- The $0.49 scan is also the newest one. The $9.87 one had 77 findings to check, and parts of it ran more than once.
+- The $0.49 scan was of an app that the tool had been improved on. The $9.87 one had 77 findings to check, and parts of it ran more than once.
 
 **Limits.** `setup/scan.py` stops before a project has cost more than $15 over all runs; `--limit` changes that. Each step also has its own cap in `hunter/config.json`: $0.30 per area for reading, $0.20 for the second look, $1.20 for every four findings checked. A hunt with proofs stops at $3, and one run folder at $5. Code estimates each call before sending it and refuses any that would pass a cap. The caps are there to stop a run that is stuck, not to end a normal one.
 
@@ -373,7 +373,7 @@ Prices per 1M tokens (input / cached / output):
 - **Read once, check once.** A second full reading finds a little more for the same price again. The second look at dismissed suspicions costs a third of the reading and brought back three of four lost bugs.
 - **Give the models a map of the code.** `outline` and `read_function` replace opening long parts of files.
 - **Let plain code do what it can:** the replay, slow text patterns, merging, and every proof.
-- **Time:** the newest scan of a small app took 33 minutes, unattended.
+- **Time:** a scan of a small app took 33 minutes, unattended.
 
 ### 5.6 API details
 
@@ -398,14 +398,14 @@ Roles, prices and caps live in `hunter/config.json`, so swapping a model never n
 
 Stop after each step, show real output and wait for approval.
 
-Where they stand on 2026-12-27. The plans below are kept as they were written.
+Where they stand on 2026-12-29. The plans below are kept as they were written.
 
 | Milestone | State |
 |---|---|
 | 1. Five-bug trial | Passed: 4 of 5 known bugs found and proved, no false proof. The fifth app was not set up. The ranking and escalation parts were dropped |
-| 2. Ready to report | Built: second opinion, merging, draft reports with a script. Not shown yet: that a reader can repeat a bug from its report alone |
+| 2. Ready to report | Built: second opinion, merging, draft reports with a script. A person ran one of the scripts and saw the bug. Not shown yet: that somebody who does not know the tool can repeat a bug from its report alone |
 | 3. Real benchmark | Replaced by smaller tests: 16 recently fixed bugs for reading, 15 findings for checking, and two old app versions scanned in full. Nothing was compared with semgrep |
-| 4. Projects it has not seen | Under way: ten projects with something proven, one with nothing proven. Setup is automatic for Python apps, so the half-day rule no longer matters there. No report sent yet |
+| 4. Projects it has not seen | Under way: twelve projects with something proven, one with nothing proven. Setup is automatic for Python apps and new for Node apps, so the half-day rule no longer matters there. No report sent yet |
 
 ### Milestone 1: five-bug trial
 
@@ -508,12 +508,12 @@ Five cases is a weak filter: even a tool with only a 20% chance of finding each 
 ```text
 hunter/                  the modules in Section 3
 hunter/config.json       model roles, prices, limits
-prompts/                 hunt.md, challenge.md, group.md, replay.md, setup.md
+prompts/                 hunt.md, challenge.md, group.md, replay.md, setup.md, and a part for Python and for Node
 docker/                  one Dockerfile per container we write, compose.yaml, the practice apps (cases/)
 docker/kit/              starts any Python or Node app with practice accounts, for set-up, replay and proofs
 setup/                   the scan and its stages, distro setup scripts, firewall rules
 tests/                   29 test files for the containers, and unit tests
-docs/                    who does what, and the review log
+docs/                    the state of each part, who does what, and the review log
 runs/                    snapshots, transcripts, findings, proofs, cost, reports (gitignored)
 ```
 

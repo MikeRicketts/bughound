@@ -1,7 +1,6 @@
 # Who does what
 
-Decided by the operator on 2026-12-24, and changed later that day. The operator's
-Anthropic account has Cyber Verification Program defense access, so Claude Code tried
+Decided by the operator on 2026-12-24, and changed later that day. Claude Code tried
 one real piece of each kind of work it had handed over: reviewing the verdict code, the
 hunter's instructions, proof tools, and a vulnerable and fixed practice pair. No safety
 check stopped it. It now takes the work below. If a check does stop it, the task goes to
@@ -22,7 +21,8 @@ still follow those.
 - Start hunts itself, using the scripts that load the real keys. Never open or print the key
   file, and always put the fake keys back. Work steadily without asking at each step.
 - Download public open-source projects for testing. They run only inside the containers.
-- Push to the private GitHub repo when it makes sense, after a scan for private details.
+- Commit finished work, after a scan for private details. The GitHub repo is public since
+  2026-12-29, so ask before each push.
 - Have DeepSeek review the proof code.
 - There is no fixed spending limit yet. Stay cost efficient: keep the cap per hunt, and stop
   what is not helping.
@@ -44,7 +44,7 @@ and stop to show the operator any bug that looks real.
 - Both sides follow `AGENTS.md`. One agent edits the repo at a time; commit or
   report unfinished files before switching.
 
-## Where the project stands (2026-12-27)
+## Where the project stands (2026-12-29)
 
 The goal is in Section 1 of `BLUEPRINT-REPO.md`. The first version of every part is built:
 `setup/scan.py` copies a project, sets it up, reads all of it, checks and proves what it can, and
@@ -56,8 +56,8 @@ What the numbers say:
   none has been reported.
 - On an old version of one app, six of the seven published bugs that apply were listed and five were
   proved, for $0.49. The tool was partly tuned on that app, so this is not a hit rate.
-- Eight scans cost $0.49 to $9.87 each, counted over all runs. In most of them, checking cost more
-  than reading.
+- Nine full scans cost $0.49 to $9.87 each, counted over all runs, with $2.06 in the middle. In seven
+  of them, checking cost more than reading.
 - The first full scan of a Node app gave 24 findings for $1.01: one proven, 13 more that the second
   opinion agreed with, 3 unsure and 7 wrong. Six of the unproven ones needed email, which no copy had
   then, and three needed a real browser.
@@ -72,6 +72,8 @@ What the numbers say:
 - **Paid runs:** say what one is expected to cost before it starts, and do not start paid tests that
   nobody asked for. The built-in limits only have to stop a run that is stuck.
 - **New features** go in after the operator has agreed to them. Say how each one helps and hurts.
+- **Reports:** the checking model writes a short one right after its proof, and plain code checks it. A
+  person picks what to send. No third model in the tool.
 - **Not now:** local models, checking a project's packages against lists of known holes, a search
   through a project's past fixes, and memory bugs in C programs.
 
@@ -79,11 +81,16 @@ What the numbers say:
 
 Each of these still needs the operator's yes.
 
-1. A person repeats one proven bug by hand from its draft report. If that works, the first report can
-   go to a project. This is the only way to learn whether developers agree.
+1. Send the first report. A person ran the script of one draft on a local copy and saw the bug, but
+   somebody else had reported that one first. Sending one is the only way to learn whether developers
+   agree.
 2. Links between functions for Node apps. The reader gets them for Python only, so in a Node app it
    has to look for every function itself.
 3. A real browser in the copies, for bugs that only a page script shows.
+4. Lower the cost of checking: DeepSeek tries each proof first, and Kimi still checks everything it
+   checks today.
+5. Smaller ones: a proof rule for a file that is attached to a protected record, lighter reading of
+   pages that only an admin can open, and taking out the older way of proving bugs.
 
 ### Rule for hunts with proofs
 
