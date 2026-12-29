@@ -124,6 +124,16 @@ class ScanTests(unittest.TestCase):
             self.assertEqual(self.asked(part), [], part)
         self.assertEqual(len(self.asked("second_opinion.py")), 1)
 
+    def test_a_lookup_that_fails_uses_the_reports_of_an_earlier_run(self):
+        self.fail[" known "] = (1, "Error: GitHub could not be read: HTTP Error 403: rate limit exceeded\n")
+        code, _, err = self.go()
+        self.assertEqual((code, self.asked("use-real-keys")), (1, []))
+        self.assertIn("Looking up public reports failed:\nError: GitHub could not be read", err)
+        (self.root / "runs/scans/my-app/known.json").write_text('{"items": []}')
+        code, out, err = self.go()
+        self.assertEqual((code, err), (0, ""))
+        self.assertRegex(out, r"rate limit exceeded\n  The public reports saved on 20\d\d-\d\d-\d\d \d\d:\d\d are used instead\.")
+
     def test_nothing_is_spent_with_a_tiny_limit_or_during_the_test_suite(self):
         code, _, err = self.go("--limit", "2")
         self.assertEqual((code, self.asked("use-real-keys")), (1, []))

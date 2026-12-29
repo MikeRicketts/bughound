@@ -154,6 +154,9 @@ def main(arguments=None):
             found = hunt.entry_points(options.snapshot)
             entries = found["entry_points"]
             Path(options.folder).mkdir(parents=True)
+            saved = Path(options.snapshot) / "map.json"
+            if not saved.exists():  # Every reader needs this list and they share one small container, so it is made once, here.
+                saved.write_text(json.dumps(found) + "\n", encoding="utf-8")
             if found["unread"]:  # Nobody is sent to an address in these files, so a person has to know.
                 (Path(options.folder) / "unread.json").write_text(json.dumps(found["unread"], indent=1) + "\n", encoding="utf-8")
             for number, part in enumerate(slow.share(coverage.split(entries), slow.find(options.snapshot)), 1):

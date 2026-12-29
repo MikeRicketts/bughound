@@ -40,6 +40,7 @@ PEOPLE = re.compile(r"visitor|admin|[a-h]")
 USED = re.compile(r"\$\{([^}]*)\}")
 LOGIN = re.compile(r"TOKEN|COOKIE|SESSION|CSRF|JAR|PASS|KEY|SECRET|LOGIN|AUTH|REMEMBER")
 SIGNS_IN = re.compile(r"(?i)cookie|session|passw|api_?key|jwt|bearer|(access|refresh|id|auth)_?token")  # Where a saved value comes from.
+SHORT = re.compile(r"[A-Z][A-Z0-9_]?")  # A name that says nothing about its value, so the rules about logins cannot see it.
 FORM_TOKEN = re.compile(r"(?i)csrf|xsrf|authenticity|nonce|verification_?token")  # Only a page of the app itself can read it.
 FOREIGN = re.compile(r"(?i)//[^/]*(evil|attack|\.example\b)")
 # A setup of ours that switches this protection off would make every app look open to other websites.
@@ -283,20 +284,81 @@ def swapped(value, texts):
     return [swapped(part, texts) for part in value] if isinstance(value, list) else texts.get(value, value) if isinstance(value, str) else value
 
 
-def tidy(proof, accounts):
-    """Repair two slips that say nothing about the bug, before the rules look. Returns the proof and what changed.
-
-    Only a proof that would be refused is touched. It gives a request the prepared login of the person who sends it, or turns the mark in a sign-up into a fixed text.
-    It never touches `as`, `expect` or `control`, and check() judges the result like any other proof."""
+def passes(proof, accounts):
     try:
         check({**proof, "needs": proof.get("needs") or {}}, accounts)
-        return proof, []  # Nothing to repair: a request without a login may be meant that way.
+        return True
     except (ProofError, KeyError, TypeError, ValueError, AttributeError):
-        pass
+        return False
+
+
+def longer_names(proof, accounts):
+    """${C} becomes ${C_LOGIN}: the name then says what the value is, taken from where it was saved."""
+    known, names, unclear = {name for part in ("steps", "plant") for step in accounts.get(part, []) for name in step.get("save", {})}, {}, set()
+    for step in proof["steps"]:
+        for name, place in (step.get("save") or {}).items():
+            if isinstance(name, str) and SHORT.fullmatch(name) and name not in known:
+                new = f"{name.rstrip('_')}_" + ("CSRF" if FORM_TOKEN.search(str(place)) else "LOGIN" if SIGNS_IN.search(str(place)) or "token" in str(place).lower() else "VALUE")
+                if names.setdefault(name, new) != new:
+                    unclear.add(name)
+    taken = known | {name for step in proof["steps"] for name in step.get("save") or {}}
+    names = {name: new for name, new in names.items() if name not in unclear and new not in taken}
+    if not names:
+        return proof, []
+    text = json.dumps(proof)
+    for name, new in names.items():
+        text = text.replace("${" + name + "}", "${" + new + "}")
+    proof = json.loads(text)
+    for step in proof["steps"]:
+        if step.get("save"):
+            step["save"] = {names.get(name, name): place for name, place in step["save"].items()}
+    if isinstance(proof.get("needs"), dict):
+        proof["needs"] = {names.get(name, name): how for name, how in proof["needs"].items()}
+    return proof, [f"longer names for saved values: {', '.join(f'{name} is now {new}' for name, new in names.items())}"]
+
+
+def own_control(proof):
+    """Two comparisons that plain code can add, because they follow from what is there. Both only ask for more than before."""
+    steps, kind, attacker = proof["steps"], proof.get("kind"), proof.get("attacker")
+    at = next((n for n, step in enumerate(steps) if step.get("decides")), None)
+    if at is None:
+        return []
+    if kind == "read" and attacker == "visitor":
+        # Somebody else was refused where the app protects the data. A visitor asks the same without a login.
+        saved = next((n for n, step in enumerate(steps[:at]) if step["as"] != attacker and saves(step)), at)
+        mine = [step for step in steps if step["as"] == attacker and step.get("control")]
+        for n in range(saved + 1, at):
+            step = steps[n]
+            if not mine and len(steps) < 25 and step.get("control") and step["as"] != attacker and step.get("expect") in ("hides", "refused"):
+                bare = {key: value for key, value in (step.get("headers") or {}).items() if "{" not in str(value) and not re.search("auth|cookie|token|key|session|login", key, re.I)}
+                again = {key: copy.deepcopy(step[key]) for key in PARTS if key in step}
+                steps.insert(n + 1, {**again, "as": attacker, **({"headers": bare} if bare else {}), "control": True, "expect": "hides"})
+                return [f"after request {n + 1}, the visitor now asks for the same without a login: the comparison must be the attacker's own"]
+    if kind in SERVER:
+        sent = next((n for n, step in enumerate(steps[:at + 1]) if step["as"] == attacker and attacks(kind, step)), None)
+        same = lambda step: (step["as"], step.get("method", "GET").upper(), step["path"].partition("?")[0])
+        for n in reversed(range(sent or 0)):
+            if same(steps[n]) == same(steps[sent]) and steps[n].get("expect") in (None, "hides"):
+                steps[n].update(control=True, expect="hides")
+                return [f"request {n + 1} is now the control: it is the request of the attack with harmless input"]
+    return []
+
+
+def tidy(proof, accounts):
+    """Repair slips that say nothing about the bug, before the rules look. Returns the proof and what changed.
+
+    Only a proof that would be refused is touched. It gives saved values names that say what they are, adds a comparison that follows from the others,
+    gives a request the prepared login of the person who sends it, or turns the mark in a sign-up into a fixed text.
+    It never changes who sends a request or which one decides, and check() judges the result like any other proof."""
+    if passes(proof, accounts):
+        return proof, []  # Nothing to repair: a request without a login may be meant that way.
     steps = proof.get("steps")
     if not isinstance(steps, list) or not all(isinstance(step, dict) and isinstance(step.get("path"), str) and isinstance(step.get("as"), str) and isinstance(step.get("save") or {}, dict) for step in steps):
         return proof, []  # check() says what is wrong.
-    proof, changed = copy.deepcopy(proof), []
+    proof, changed = longer_names(copy.deepcopy(proof), accounts)
+    changed = changed + own_control(proof)
+    if passes(proof, accounts):
+        return proof, changed
     steps, attacker = proof["steps"], proof.get("attacker")
     signed = {name for step in steps for name, place in (step.get("save") or {}).items() if "CSRF" not in name and (LOGIN.search(name) or SIGNS_IN.search(str(place)))}
     # Somebody who signs in through the other service is not signed in to the app yet. With a login, the app would connect the two accounts instead.

@@ -631,6 +631,11 @@ a model, outside the reviewer's container:
   somebody who may see the data sends the very same request and gets it.
 - It works on two fresh copies, each with its own random mark.
 
+The instructions show one whole example per kind (`FORMS` in `hunter/challenge.py`), and a test sends each one through the real
+rules. Slips that say nothing about the bug are repaired by plain code before the rules look: a login that was left out, a
+saved value with a name too short to say what it is, or a comparison that follows from the other requests. The rules
+themselves are the same for a repaired proof.
+
 It knows fourteen kinds: `read`, `ended` (old access still works), `write`, `removed` and `other_site` (see below), `markup` (a live tag on another
 user's page; no browser runs it), `redirect`, four about the server itself: `file_read` (a secret file outside
 the app), `file_write` (a file at a place the attacker chose), `server_runs` (the server works out a product of two

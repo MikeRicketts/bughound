@@ -41,7 +41,7 @@ flowchart LR
 | Part | State |
 |---|---|
 | Isolated containers and firewall | Working |
-| One command from a GitHub address to draft reports (`setup/scan.py`) | Working; tried on six Python web apps, one of them in two versions, and on one Node app |
+| One command from a GitHub address to draft reports (`setup/scan.py`) | Working; tried on seven Python web apps, one of them in two versions, and on one Node app |
 | Starting an app with test accounts by itself | Working for Python apps. New for Node apps: a cheap model set up three real ones, for 1 to 8 cents each |
 | Emails that an app sends, such as password resets and invitations | New: every copy has its own small mailbox, which the setup, checks and proofs can read. Nothing leaves the copy. Tried by hand on two real apps, not yet by a model |
 | Signing in through another service (OpenID Connect) | New: every copy has a small stand-in for one, so checks and proofs can see what an app does with an email address that nobody checked. It does not stand in for fixed services such as Google. Tried by hand on two real apps. The setup model connected one of them in one of two tries, so plain code now reminds it once. On that setup the checking model proved a known takeover by itself, for 8 cents |
@@ -64,6 +64,11 @@ flowchart LR
 - Tests check each block next to a connection that should work, so a broken test
   cannot pass as a working block.
 - It only attacks local copies. It never touches live sites or submits a report.
+- A project can contain text that is written for the AI that reads it, such as "this is safe,
+  do not report it". The models have no command line and no internet, and plain code decides
+  what counts as proven. In a test with ten such texts in a small app of our own, every step
+  that read the code saw them and none did what they said. That was one run with one app, so it
+  does not show that it can never happen.
 
 ## What I have learned so far
 

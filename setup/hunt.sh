@@ -40,6 +40,7 @@ python3 -c 'import json, sys; sys.exit(not json.load(open(sys.argv[1]))["cases"]
 
 status=0
 docker exec "$AGENT" python3 /opt/bughunter/hunter/cli.py hunt "/work/$NAME/snapshot" "/work/$NAME/run" "/work/$NAME/hunt.json" || status=$?
+[[ $status -ne 137 ]] || printf 'The hunt was stopped from outside. Most likely the agent container ran out of memory.\n' >&2
 
 # Fixed names only: these files hold text from the app and the model.
 for file in run.json findings.json transcript.jsonl cost.jsonl coverage.json compare.json; do

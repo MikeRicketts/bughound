@@ -17,8 +17,8 @@ TASK_NAMES = {"task", "shared_task", "periodic_task", "scheduled_job", "on_event
 SCRIPT_SUFFIXES = {".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx"}
 MAX_PARSE_BYTES = 2 * 1024 * 1024
 
-JS_STRING_OR_COMMENT = re.compile(
-    r"'(?:\\.|[^'\\\n])*'|\"(?:\\.|[^\"\\\n])*\"|`(?:\\.|[^`\\])*`|/\*.*?\*/|//[^\n]*", re.S)
+JS_STRING_OR_COMMENT = re.compile(  # *+ never goes back, so a built file that is one long string does not fill the memory.
+    r"'(?:\\.|[^'\\\n])*+'|\"(?:\\.|[^\"\\\n])*+\"|`(?:\\.|[^`\\])*+`|/\*.*?\*/|//[^\n]*", re.S)
 JS_ROUTE = re.compile(
     r"\b(?P<object>[A-Za-z_$][\w$]*)\s*\.\s*(?P<method>get|post|put|patch|delete|head|options|all|use|route|ws)"
     r"\s*\(\s*(?P<path>'[^'\n]*'|\"[^\"\n]*\"|`[^`\n]*`|/[^\n,]+/[a-z]*|[A-Za-z_$][\w$.]*)")

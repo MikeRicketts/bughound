@@ -744,6 +744,68 @@ class TidyTests(unittest.TestCase):
         self.assertEqual(len(changed), 2)
         self.assertEqual(confirm.check(fixed, self.ACCOUNTS), 2)
 
+    def test_short_names_say_what_they_hold(self):
+        proof = copy.deepcopy(READ)
+        proof["steps"][:0] = [{"as": "d", "path": "/login", "save": {"N": "match:csrfNonce': \"([^\"]+)\"", "C": "cookies"}},
+                              {"as": "d", "method": "POST", "path": "/login", "headers": {"Cookie": "${C}"}, "form": {"nonce": "${N}"}, "save": {"ID": "json:id"}}]
+        with self.assertRaisesRegex(confirm.ProofError, "N must be a NAME"):
+            confirm.check(proof, self.ACCOUNTS)
+        fixed, changed = self.tidy({**proof, "needs": {"ID": "on the page"}})
+        self.assertEqual([step.get("save") for step in fixed["steps"][:2]], [{"N_CSRF": "match:csrfNonce': \"([^\"]+)\"", "C_LOGIN": "cookies"}, {"ID_VALUE": "json:id"}])
+        self.assertEqual((fixed["steps"][1]["headers"], fixed["steps"][1]["form"], fixed["needs"]), ({"Cookie": "${C_LOGIN}"}, {"nonce": "${N_CSRF}"}, {"ID_VALUE": "on the page"}))
+        self.assertIn("C is now C_LOGIN", changed[0])
+        self.assertEqual(confirm.check(fixed, self.ACCOUNTS), 4)
+
+    def test_a_short_name_hides_no_login(self):
+        """The longer name comes from the place, so a stolen login is still seen as one."""
+        proof = {"kind": "read", "attacker": "a", "needs": {"T": "it is in a link"}, "steps": [
+            {"as": "d", "method": "POST", "path": "/login", "json": {"password": "Own-pass-1"}, "save": {"T": "json:token"}},
+            {"as": "d", "method": "POST", "path": "/notes", "headers": {"X-Key": "${T}"}, "json": {"text": "{mark}"}},
+            {"as": "a", "path": "/notes", "headers": key("A"), "control": True, "expect": "hides"},
+            {"as": "d", "path": "/notes", "headers": {"X-Key": "${T}"}, "expect": "shows"},
+            {"as": "a", "path": "/notes?key=${T}", "headers": key("A"), "decides": True, "expect": "shows"}]}
+        answer = second_opinion.Proofs(self.ACCOUNTS).run(proof)
+        self.assertIn("cannot need somebody else's login: T_LOGIN", answer["refused"])
+
+    def test_one_short_name_for_two_things_stays_refused(self):
+        proof = copy.deepcopy(READ)
+        proof["steps"][:0] = [{"as": "d", "path": "/login", "save": {"X": "cookies"}}, {"as": "d", "path": "/me", "headers": {"Cookie": "${X}"}, "save": {"X": "json:id"}}]
+        self.assertEqual(self.tidy(proof), (proof, []))
+
+    def visitor(self):
+        """Somebody else is refused, but the attacker is a visitor."""
+        proof = {**copy.deepcopy(READ), "attacker": "visitor"}
+        proof["steps"][2] = {"as": "visitor", "path": "/search?id=${NOTE_B}", "decides": True, "expect": "shows"}
+        proof["steps"][1]["headers"] = {**key("A"), "Accept": "application/json"}
+        return proof
+
+    def test_a_visitor_makes_the_comparison_too(self):
+        proof = self.visitor()
+        with self.assertRaisesRegex(confirm.ProofError, "must show the attacker being refused"):
+            confirm.check(proof, self.ACCOUNTS)
+        fixed, changed = self.tidy(proof)
+        self.assertEqual(fixed["steps"][2], {"as": "visitor", "path": "/notes/${NOTE_B}", "headers": {"Accept": "application/json"}, "control": True, "expect": "hides"})
+        self.assertEqual((len(fixed["steps"]), len(changed), confirm.check(fixed, self.ACCOUNTS)), (5, 1, 3))
+        # Everybody may read this app's notes, so the added request sees the note and nothing is proven.
+        answers = [ok(), ok(403), ok(mark=True), ok(mark=True), ok(mark=True)]
+        self.assertIn("should not be", confirm.judge({**fixed, "needs": {"NOTE_B": "public"}}, 3, answers, self.ACCOUNTS)[0])
+
+    def test_somebody_with_an_account_makes_their_own_comparison(self):
+        proof = {**copy.deepcopy(READ), "attacker": "d"}
+        proof["steps"][2]["as"] = "d"
+        self.assertEqual(self.tidy(proof)[1], [])
+
+    def test_the_same_request_with_harmless_input_is_the_control(self):
+        for good in (FILE, OPENS, WRITES, RUNS):
+            proof = copy.deepcopy(good)
+            del proof["steps"][0]["control"], proof["steps"][0]["expect"]
+            with self.assertRaises(confirm.ProofError):
+                confirm.check(proof, self.ACCOUNTS)
+            fixed, changed = self.tidy(proof)
+            self.assertEqual((fixed, len(changed)), (good, 1))
+        proof["steps"][0]["path"] = "/another"  # Another feature says nothing about this one.
+        self.assertEqual(self.tidy(proof), (proof, []))
+
     def test_a_record_called_secret_is_no_login(self):
         accounts = {**self.ACCOUNTS, "steps": [*ACCOUNTS["steps"], {"path": "/x", "save": {"SECRET_ID": "json:id"}}], "checks": [{"path": "/notes/${SECRET_ID}", "headers": key("A"), "secret": False}]}
         proof, changed = confirm.tidy({"kind": "read", "attacker": "a", "steps": [{"as": "a", "path": "/notes/${SECRET_ID}", "headers": {"X-Other": "1"}}]}, accounts)

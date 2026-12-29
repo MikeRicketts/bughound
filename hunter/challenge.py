@@ -40,40 +40,105 @@ Unlike the first reviewer, you may use every saved login: {names}. Write them as
 `save` takes `json:a.b.0`, `cookie:NAME`, `cookies`, `header:NAME` or `match:PATTERN`. Paths are sent exactly as written. To upload, use `files` next to `form`: `{{"file": {{"filename": "a.csv", "text": "..."}}}}`. Instead of `text`, `rows` (a list of lists) makes an Excel file and `zip` (names and texts) a zip file. `"wait": 3` waits that many seconds first, for work that the app does in the background.
 
 {proof}"""
-PROOF = """A claim that holds must also be proven, when the copy can show it. Once your tests show how it works, send the whole story with `prove`. Plain code runs it on two fresh copies and decides. Every request needs its login in `headers`, as in your tests: `as` only says who sends it and adds nothing. `as` is `a`, `b`, `admin`, `visitor`, or a letter from `c` to `h` for somebody who signs up in your list. Somebody who signs in is the same letter from their first page on, not `visitor`. If logins ending in `_C` are prepared, `c` is that person, who has a higher role than `a` and `b`, and new people start at `d`. Let `c` attack only when the bug needs that role, and then say so in your reason. The attacker must never use a login or a password of somebody else. A control needs a login that works; one with a made-up login or none only shows that the page needs a sign-in.
+A, B = {"Authorization": "Bearer ${TOKEN_A}"}, {"Authorization": "Bearer ${TOKEN_B}"}
+NOTE, THEIRS, HERS = "/notes/${NOTE}", {"text": "{mark}"}, {"name": "dora", "password": "First-pass-1"}
+# One whole proof of each kind, on an imaginary app with notes. tests/test_challenge.py sends them through the real rules.
+FORMS = {
+    "read": ("a", [{"as": "b", "method": "POST", "path": "/notes", "json": THEIRS, "headers": B, "save": {"NOTE": "json:id"}}, {"as": "b", "path": NOTE, "headers": B, "expect": "shows"},
+                   {"as": "a", "path": NOTE, "headers": A, "expect": "hides", "control": True}, {"as": "a", "path": "/export?note=${NOTE}", "headers": A, "expect": "shows", "decides": True}]),
+    "ended": ("e", [{"as": "d", "method": "POST", "path": "/register", "json": HERS}, {"as": "e", "method": "POST", "path": "/login", "json": HERS, "save": {"OLD_COOKIES": "cookies"}},
+                    {"as": "d", "method": "POST", "path": "/login", "json": HERS, "save": {"D_COOKIES": "cookies"}},
+                    {"as": "d", "method": "POST", "path": "/password", "json": {"password": "Second-pass-2"}, "headers": {"Cookie": "${D_COOKIES}"}, "ends": True},
+                    {"as": "d", "method": "POST", "path": "/login", "json": {**HERS, "password": "Second-pass-2"}, "save": {"NEW_COOKIES": "cookies"}},
+                    {"as": "d", "method": "POST", "path": "/notes", "json": THEIRS, "headers": {"Cookie": "${NEW_COOKIES}"}},
+                    {"as": "a", "path": "/notes", "headers": A, "expect": "hides", "control": True}, {"as": "e", "path": "/notes", "headers": {"Cookie": "${OLD_COOKIES}"}, "expect": "shows", "decides": True}]),
+    "write": ("a", [{"as": "b", "method": "POST", "path": "/notes", "json": {"text": "mine"}, "headers": B, "save": {"NOTE": "json:id"}}, {"as": "b", "path": NOTE, "headers": B, "expect": "hides"},
+                    {"as": "a", "method": "PUT", "path": NOTE, "json": {"text": "x"}, "headers": A, "expect": "refused", "control": True},
+                    {"as": "a", "method": "POST", "path": "/import", "json": {"note": "${NOTE}", "text": "{mark}"}, "headers": A}, {"as": "b", "path": NOTE, "headers": B, "expect": "shows", "decides": True}]),
+    "removed": ("a", [{"as": "b", "method": "POST", "path": "/notes", "json": THEIRS, "headers": B, "save": {"NOTE": "json:id"}},
+                      {"as": "a", "method": "DELETE", "path": NOTE, "headers": A, "expect": "refused", "control": True}, {"as": "b", "path": NOTE, "headers": B, "expect": "shows"},
+                      {"as": "a", "method": "POST", "path": "/clean-up", "json": {"note": "${NOTE}"}, "headers": A}, {"as": "b", "path": NOTE, "headers": B, "expect": "hides", "decides": True}]),
+    "other_site": ("visitor", [{"as": "b", "path": "/profile", "headers": B, "expect": "hides"}, {"as": "b", "method": "POST", "path": "/profile", "form": {"about": "{mark}"}, "headers": {"Cookie": "${COOKIES_B}"}, "other_site": True},
+                               {"as": "b", "path": "/profile", "headers": B, "expect": "shows", "decides": True}]),
+    "markup": ("a", [{"as": "a", "method": "POST", "path": "/notes", "json": {"text": "<img src=x onerror=alert('{mark}')>"}, "headers": A}, {"as": "b", "path": "/notes", "headers": B, "decides": True}]),
+    "redirect": ("visitor", [{"as": "visitor", "path": "/login?next=https://evil.example", "control": True}, {"as": "visitor", "path": "/login?next=//evil.example", "decides": True}]),
+    "file_read": ("a", [{"as": "a", "path": "/file?name=logo.png", "headers": A, "expect": "hides", "control": True}, {"as": "a", "path": "/file?name=../../../..{outside_file}", "headers": A, "expect": "shows", "decides": True}]),
+    "file_write": ("a", [{"as": "a", "method": "POST", "path": "/unpack", "files": {"file": {"filename": "a.zip", "zip": {"a.txt": "x"}}}, "headers": A, "expect": "hides", "control": True},
+                         {"as": "a", "method": "POST", "path": "/unpack", "files": {"file": {"filename": "a.zip", "zip": {"../../../..{made_file}": "{mark}"}}}, "headers": A, "expect": "shows", "decides": True}]),
+    "server_runs": ("a", [{"as": "a", "method": "POST", "path": "/page", "json": {"text": "hello"}, "headers": A, "expect": "hides", "control": True},
+                          {"as": "a", "method": "POST", "path": "/page", "json": {"text": "{{ {number}*{number2} }}"}, "headers": A, "expect": "shows", "decides": True}]),
+    "server_opens": ("a", [{"as": "a", "method": "PUT", "path": "/settings", "json": {"feed": "https://example.org/"}, "headers": A, "expect": "hides", "control": True},
+                           {"as": "a", "method": "PUT", "path": "/settings", "json": {"feed": "http://127.0.0.1:{inside_port}/"}, "headers": A}, {"as": "a", "method": "POST", "path": "/refresh", "headers": A, "expect": "shows", "decides": True}]),
+    "busy": ("a", [{"as": "a", "method": "POST", "path": "/plans", "json": {"count": 3}, "headers": A, "control": True}, {"as": "a", "method": "POST", "path": "/plans", "json": {"count": 10 ** 9}, "headers": A, "decides": True}]),
+    "at_once": ("a", [{"as": "a", "method": "POST", "path": "/redeem", "json": {"code": "ONCE", "note": "{mark}"}, "headers": A, "times": 5}, {"as": "a", "path": "/redeemed", "headers": A, "expect": "shows", "decides": True}]),
+    "default_key": ("visitor", [{"as": "b", "method": "POST", "path": "/notes", "json": THEIRS, "headers": B}, {"as": "a", "path": "/notes", "headers": A, "expect": "hides", "control": True},
+                                {"as": "visitor", "path": "/notes", "headers": {"Authorization": "Bearer {wrong_token}"}, "expect": "refused", "control": True},
+                                {"as": "visitor", "path": "/notes", "headers": {"Authorization": "Bearer {token}"}, "expect": "shows", "decides": True}])}
 
-Write `{mark}` where a random text belongs, or `{number}` for a random number of six digits. Both are new for each copy, and both count as the mark. For everything else, such as the address somebody signs up with, write a fixed text: each copy starts fresh. `"expect": "shows"` means that this value is in the answer, `"hides"` that it is not, and `"refused"` that the app answers 401, 403, 404 or a redirect. Mark the one request that settles it with `"decides": true`, and the comparison with `"control": true`. Kinds:
 
-- `read`: somebody else saves the mark in private data, and nowhere else. Control: the attacker asks for it where the app protects it, and does not get it. Somebody who may see it sends that very same request and gets it (`"expect": "shows"`), so that the comparison is about the same data. Deciding: the attacker gets it elsewhere.
-- `ended`: the owner and the attacker are two letters, even on the same account. For a login that should end: 1. `d` signs up. 2. `e`, the attacker, signs in to that account with the old password and saves `OLD`. 3. `d` signs in and saves another login. 4. `d` changes the password or signs out (`"ends": true`). 5. `d` signs in again and saves the mark in private data. 6. Control: `a` or `b`, who has no part in this, asks for that data with their prepared login and does not get it (`"expect": "hides"`). 7. Deciding: `e` sends the same request with `OLD`. The attacker never uses a login that somebody else saved, so `needs` stays empty. For a share or a role that should end, the attacker has it first in the same way.
-- `write`: somebody else opens a page (`"expect": "hides"`). The attacker sends the mark. Deciding: the same page now shows it to the same person. Nobody else sends the mark. Control: the app refuses this attacker for the same thing: that page, the address of the attack, or the same record. If the app lets everybody add this on purpose, it is no bug.
-- `removed`: the attacker deletes something of somebody else. Its owner saves the mark in it; the attacker never sends the mark. Control, before the attack: the attacker tries to delete that same record the normal way and is refused. Then its owner opens it, or a list with it, and it is still there (`"expect": "shows"`). From then on only the attacker sends requests. Deciding: the owner sends that same request again and it is gone (`"expect": "hides"`): a 404, or a list without it. If the attack needs a name or link that contains the mark, let the owner save it, and say in `needs` how the attacker gets it. Plain code also sends the story without the attack to a third copy, where the data must stay. If the attacker is allowed to delete it, or deletes something of their own that it belongs to, it is no bug.
+def form(kind):
+    """A proof as short lines: who, what, with which login, and what the answer must do."""
+    attacker, steps = FORMS[kind]
+    lines = [f"  The attacker is `{attacker}`:"]
+    for step in steps:
+        body = next((json.dumps(step[part]) for part in ("json", "form", "files") if part in step), "")
+        login = next((str(value).removeprefix("Bearer ") for value in (step.get("headers") or {}).values()), "")
+        saved = ", ".join(f"{name} = {place}" for name, place in step.get("save", {}).items())
+        said = [step.get("expect"), *(word for word in ("control", "decides", "ends", "other_site") if step.get(word)), f"times {step['times']}" if "times" in step else ""]
+        lines.append("  " + " | ".join(part for part in (f"{step['as']} {step.get('method', 'GET')} {step['path']} {body}".strip(), login and f"login {login}", saved and f"save {saved}", " ".join(filter(None, said))) if part))
+    return "\n".join(lines)
+
+
+PROOF = re.sub(r"\[\[(\w+)\]\]", lambda found: form(found[1]), """A claim that holds must also be proven, when the copy can show it. Once your tests show how it works, send the whole story with `prove`. Plain code runs it on two fresh copies and decides. Every request needs its login in `headers`, as in your tests: `as` only says who sends it and adds nothing. `as` is `a`, `b`, `admin`, `visitor`, or a letter from `c` to `h` for somebody who signs up in your list. Somebody who signs in is the same letter from their first page on, not `visitor`. If logins ending in `_C` are prepared, `c` is that person, who has a higher role than `a` and `b`, and new people start at `d`. Let `c` attack only when the bug needs that role, and then say so in your reason. The attacker must never use a login or a password of somebody else. A control needs a login that works; one with a made-up login or none only shows that the page needs a sign-in.
+
+Write `{mark}` where a random text belongs, or `{number}` for a random number of six digits. Both are new for each copy, and both count as the mark. For everything else, such as the address somebody signs up with, write a fixed text: each copy starts fresh. A name needs no mark to be new. `"expect": "shows"` means that this value is in the answer, `"hides"` that it is not, and `"refused"` that the app answers 401, 403, 404 or a redirect. Mark the one request that settles it with `"decides": true`, and the comparison with `"control": true`. The attacker sends the control themselves, also when the attacker is a visitor.
+
+Every kind has a form below: a whole proof of an imaginary app, one request per line. `login` goes into `headers` the way the app wants it, and the words at the end are the fields `expect`, `control`, `decides`, `ends`, `other_site` and `times`. Start from it, put in the requests that worked in your tests, and add what they need, such as a form token. Kinds:
+
+- `read`: somebody else saves the mark in private data, in one request only. Control: the attacker asks for it where the app protects it, and does not get it. Somebody who may see it sends that very same request and gets it, so that the comparison is about the same data. Deciding: the attacker gets it elsewhere.
+[[read]]
+- `ended`: the owner and the attacker are two letters, even on the same account, and the attacker signs in with the old password themselves, so `needs` stays empty. Control: `a` or `b`, who has no part in this, with their prepared login. For a share or a role that should end, the attacker has it first in the same way.
+[[ended]]
+- `write`: the same page shows the mark to the same person only after the attack, and nobody but the attacker sends the mark. Control: the app refuses this attacker for the same thing: that page, the address of the attack, or the same record. If the app lets everybody add this on purpose, it is no bug.
+[[write]]
+- `removed`: the attacker deletes something of somebody else, who saved the mark in it. The attacker never sends the mark. Control: the attacker tries to delete that same record the normal way and is refused. Then its owner still sees it, and from then on only the attacker sends requests. Deciding: the owner gets a 404, or a list without it. If the attack needs a name or link that contains the mark, let the owner save it, and say in `needs` how the attacker gets it. Plain code also sends the story without the attack to a third copy, where the data must stay. If the attacker is allowed to delete it, or deletes something of their own that it belongs to, it is no bug.
+[[removed]]
 - `other_site`: another website makes the browser of a signed-in person change something (CSRF). The attacker is `visitor`, or a user if they need an account. Give each request that the other website starts `"other_site": true` and send it as that person: a GET, or a POST with `form`, and nothing in `headers` but their `Cookie`. Plain code then sends what a browser would: it looks at how the app set each cookie, holds back the ones that SameSite keeps at home, and adds the Origin and Referer of the other website. So a login that travels in another header is safe. Somebody sends the same request right before and right after, and the answer changes: that person's data is gone (`"shows"`, then `"hides"`), a visitor now sees what was private (`"hides"`, then `"shows"`), or the mark that the other website sent is saved (`"hides"`, then `"shows"`). Send no form token: another website cannot read it. No control is needed: plain code repeats it on a third copy without the login, where nothing may change. That somebody is only signed out does not count. `"other_site": true` works in `try_requests` too.
-- `markup`: the attacker saves `<img src=x onerror=alert('{mark}')>`. Deciding: somebody else opens the page.
+[[other_site]]
+- `markup`: the attacker saves the tag of the form, and somebody else opens the page.
+[[markup]]
 - `redirect`: the deciding link tries to lead to evil.example. Control: the plain address https://evil.example in the same place, which the app keeps on its own site.
+[[redirect]]
 
-Four kinds show what the server itself does. Control for all four, before the attack: the attacker uses the same feature with harmless input, and it works (`"expect": "hides"`). The deciding request has `"expect": "shows"`.
+Four kinds show what the server itself does. Control for all four, before the attack: the attacker sends the request of the attack with harmless input, and it works (`"expect": "hides"`). The deciding request has `"expect": "shows"`.
 
 - `file_read`: `{outside_file}` is the full path of a file outside the app. It also exists with common endings such as `.txt`, `.json`, `.html` and `.png`. Deciding: the attacker's answer contains what it says. You are not told what that is.
+[[file_read]]
 - `file_write`: the attacker sends `{mark}` as contents and `{made_file}` as the place. Deciding: any request after which that file holds the mark.
+[[file_write]]
 - `server_runs`: the attacker sends `{number}*{number2}` as code, or `{% widthratio {number} 1 {number2} %}` as a Django template, and `{number2}` nowhere else. Deciding: any request after which the result is in the answer, or in `{made_file}` if the code writes it there. For example the command `expr {number} '*' {number2} > {made_file}`. Send nothing that does more.
+[[server_runs]]
 - `server_opens`: the attacker sends `http://127.0.0.1:{inside_port}/` where the app takes an address. A small web server listens there that only the app can reach. Deciding: any request after which the app has opened it. This copy has no network, so the harmless address in the control may fail.
+[[server_opens]]
 
 One kind shows that a single request can stop the app for everybody:
 
 - `busy`: control: the attacker sends harmless values, and the app answers quickly. Deciding, and the last request: the attacker sends a small request with bad values to the same address. It counts when the server works on it for 5 seconds or more, also in a background job after the answer; waiting does not count. No `expect` is needed. Use the smallest values that do this, and keep them out of `try_requests`, where a request that hangs only gives an error.
+[[busy]]
 
 One kind shows that a limit breaks when requests overlap, such as a one-time code, a quota or a balance:
 
-- `at_once`: write the story once, with `"times": 5` on the attacker's request that the app should only accept once, or a few times. Plain code sends it five times one after the other on one copy, and five times at the same moment on others. Put `{mark}` where the deciding page shows it once for every request that got through, such as in a name or a note. Deciding: that page or list, with `"expect": "shows"`. It counts when the mark is there more often after the requests at the same moment. `try_requests` sends one after the other, so use it only to see that the app keeps the limit then. No control is needed.
+- `at_once`: exactly one request has `"times"`: the one of the attacker that the app should only accept once, or a few times. Plain code sends that same request five times one after the other on one copy, and five times at the same moment on others. Put `{mark}` where the deciding page shows it once for every request that got through, such as in a name or a note. It counts when the mark is there more often after the requests at the same moment. If each of them would have to be different, such as sign-ups that each need a new name, this cannot show it: judge without a proof. `try_requests` sends one after the other, so use it only to see that the app keeps the limit then. No control is needed.
+[[at_once]]
 
 One kind shows that a signing key which the project ships opens every account, when the app's login tokens are JWTs signed with it (HS256, HS384 or HS512):
 
 - `default_key`: the attacker is `visitor`. Somebody else saves the mark in private data. Give the key in `key`: `{"value": "the-shipped-key", "file": "config.py", "line": 6, "setting": "SECRET_KEY", "claims": {"sub": "${USER_B_ID}", "type": "access"}}`. `claims` is what the app itself puts into a token, here one of the owner of that data; `iat`, `nbf` and `exp` are added for you. `setting` is the name under which this copy's setup gives the app its own key. That one is left out for this proof, so the app falls back to its default. Plain code signs `{token}` with the shipped key and `{wrong_token}` with a random one, and you write them in `headers`. Control 1: `a` or `b`, who did not save the mark, asks for that data with their prepared login and does not get it. Control 2: the visitor sends the deciding request with `{wrong_token}`. Deciding: the same request with `{token}`.
+[[default_key]]
 
 `{b64:TEXT:b64}` becomes TEXT in base64, after the values are put in. Paths in `/tmp` start with a slash already: write `../../../..{outside_file}`.
 
-If the attacker must know something that cannot be guessed, such as a file name, name it in `needs` with how they get it. It cannot be a login. Some claims cannot be proven here, for example without an outside service. Then judge them without a proof and say why."""
+If the attacker must know something that cannot be guessed, such as a file name, name it in `needs` with how they get it. It cannot be a login. Some claims cannot be proven here, for example without an outside service. Then judge them without a proof and say why.""")
 STEP = {"type": "object", "required": ["as", "path"], "properties": {
     "as": {"type": "string", "enum": ["visitor", "a", "b", "admin", "c", "d", "e", "f", "g", "h"], "description": "Who sends it. It adds no login"},
     "method": {"type": "string"}, "path": {"type": "string"},

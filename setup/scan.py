@@ -20,6 +20,7 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "hunter"), str(ROOT / "setup")]
@@ -261,8 +262,12 @@ def scan(options):
         known.write_text(json.dumps({"repo": combine.repo_name(url), "complete": False, "items": [], "policy": None, "policy_checked": False, "private_reports": None, "newer": None}) + "\n", encoding="utf-8")
         print("  Public reports were left out, so no model sees them.", flush=True)
     else:
-        text = must("Looking up public reports", sys.executable, CLI, "known", copy, known)
+        code, text = run(sys.executable, CLI, "known", copy, known)
+        if code and not known.is_file():
+            raise ScanError(f"Looking up public reports failed:\n{text[-1500:]}")
         print("\n".join(f"  {line}" for line in text.strip().splitlines()), flush=True)
+        if code:  # GitHub answers 60 anonymous requests an hour, and an earlier run saved its answer.
+            print(f"  The public reports saved on {time.strftime('%Y-%m-%d %H:%M', time.localtime(known.stat().st_mtime))} are used instead.", flush=True)
     name = f"{name}-{json.loads((copy / 'snapshot.json').read_text(encoding='utf-8'))['commit'][:7]}"
     configs = areas(copy, folder, options.notes.read_text(encoding="utf-8") if options.notes else NOTES)
     caps = {role: roles[role]["cap_usd"] for role in ("read_cheap", "compare", "setup", "group", "requests")}

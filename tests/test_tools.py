@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import tracemalloc
 import unittest
 from unittest import mock
 
@@ -39,6 +40,31 @@ class Base(unittest.TestCase):
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = cli.main([str(a) for a in arguments])
         return code, out.getvalue(), err.getvalue()
+
+
+class MapMemoryTests(Base):
+    def test_a_built_file_of_long_strings_stays_small(self):
+        """Six readers share 256 MB. A bundle of 1.5 MB once took 170 MB for each of them."""
+        text = "\\n" * 700_000
+        for quote in "'\"`":
+            source = f"eval({quote}{text}{quote});\napp.get('/after', show)\n"
+            tracemalloc.start()
+            try:
+                found = list(mapper.script_entries(source, "static/bundle.js"))
+                peak = tracemalloc.get_traced_memory()[1]
+            finally:
+                tracemalloc.stop()
+            self.assertEqual([entry[:4] for entry in found], [(2, "route", "GET", "/after")])
+            self.assertLess(peak, 30_000_000)
+
+    def test_the_readers_get_the_list_that_the_areas_were_made_from(self):
+        repo = self.write({"app.js": "app.get('/one', show)\n"}, "snap/source").parent
+        (repo / "snapshot.json").write_text(json.dumps({"excluded_from_search": []}))
+        (self.root / "read.json").write_text(json.dumps({"cases": {}, "role": "read_cheap", "notes": "x"}))
+        code, _, error = self.run_cli("areas", repo, self.root / "read.json", self.root / "areas")
+        self.assertEqual((code, error), (0, ""))
+        with mock.patch.object(mapper, "list_entry_points", side_effect=AssertionError("made again")):
+            self.assertEqual([entry["path"] for entry in cli.hunt.entry_points(repo)["entry_points"]], ["/one"])
 
 
 class SnapshotTests(Base):

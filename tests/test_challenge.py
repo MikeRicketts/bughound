@@ -10,6 +10,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "hunter"), str(ROOT / "setup"), str(ROOT / "tests")]
 import challenge
+import confirm
 import combine
 import llm
 import second_opinion
@@ -22,6 +23,29 @@ LINE = {"file": "app.py", "line": 2, "code": "check(user)"}
 def finding(number, **more):
     return {"id": f"f{number}", "title": f"Bug {number}", "type": "login", "state": "LEAD", "severity": "critical", "confidence": "high", "entry_point": "GET /", "attacker_needs": "a",
             "impact": "i", "trace": [LINE], "hunts": ["one"], "also": [], "model": "deepseek-flash", **more}
+
+
+
+class FormTests(unittest.TestCase):
+    ACCOUNTS = {"other": ["TOKEN_B", "COOKIES_B"], "steps": [{"path": "/login", "save": {"TOKEN_A": "json:t", "TOKEN_B": "json:t", "COOKIES_B": "cookies"}}], "plant": [], "env": {"APP_KEY": "ours"}}
+    KEY = {"value": "please-change-me", "file": "config.py", "line": 6, "setting": "APP_KEY", "claims": {"sub": "1"}}
+
+    def test_every_kind_has_a_form_that_the_real_rules_accept(self):
+        self.assertEqual(set(challenge.FORMS), set(confirm.KINDS))
+        for kind, (attacker, steps) in challenge.FORMS.items():
+            with self.subTest(kind):
+                proof = {"kind": kind, "attacker": attacker, "steps": steps, "needs": {}, **({"key": self.KEY} if kind == "default_key" else {})}
+                self.assertTrue(steps[confirm.check(proof, self.ACCOUNTS)]["decides"])
+                self.assertEqual(confirm.tidy(proof, self.ACCOUNTS), (proof, []))
+                self.assertFalse([field for step in steps for field in step if field not in challenge.STEP["properties"]])
+
+    def test_the_forms_are_in_the_instructions(self):
+        text = challenge.opening([finding(1)], {"notes": "", "names": []})[0]["content"]
+        for kind in confirm.KINDS:
+            self.assertEqual(text.count(challenge.form(kind)), 1, kind)
+        self.assertNotIn("[[", text)
+        self.assertIn("  a GET /notes/${NOTE} | login ${TOKEN_A} | hides control\n", text)
+        self.assertIn('| login ${TOKEN_A} | times 5\n', text)
 
 
 class ChallengeTests(unittest.TestCase):
