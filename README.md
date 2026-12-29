@@ -153,3 +153,7 @@ AI coding agents wrote most of the code. I set the goals, approved the plans and
 
 The project was first called `bughunter`, and its containers, folders and firewall rules still use
 that name.
+
+## License
+
+[MIT](LICENSE)
