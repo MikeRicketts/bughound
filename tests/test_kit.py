@@ -2,6 +2,7 @@
 import base64
 import contextlib
 from email.message import EmailMessage
+import hashlib
 import hmac
 import http.client
 import importlib.util
@@ -20,6 +21,7 @@ import threading
 import time
 import unittest
 from unittest import mock
+from urllib.parse import urlencode
 
 KIT = Path(__file__).resolve().parents[1] / "docker/kit"
 spec = importlib.util.spec_from_file_location("kit_start", KIT / "start.py")
@@ -299,6 +301,110 @@ class KitTests(unittest.TestCase):
         self.assertEqual((len(box.mails), box.read("a@example.com")[0]), (kit.MAX_MAILS, 404))
         self.assertIn("EMAIL 5 of 5", box.read("b@example.com")[2])
 
+    def service(self):
+        """The sign-in service on a port of its own, and a function that asks it what an app asks."""
+        port = str(free_port())
+        self.enterContext(mock.patch.dict(os.environ, {"BUGHUNTER_SIGN_IN_PORT": port}))
+        self.enterContext(mock.patch.object(kit, "SERVICE", kit.SignIn()))
+        kit.open_sign_in({"start": ["app"]})
+
+        def ask(path, body=None, headers=()):
+            connection = http.client.HTTPConnection("127.0.0.1", int(port), timeout=20)
+            with contextlib.closing(connection):
+                connection.request("GET" if body is None else "POST", path, body, dict(headers))
+                reply = connection.getresponse()
+                return reply.status, json.loads(reply.read())
+        return ask, f"http://127.0.0.1:{port}"
+
+    def enter(self, address, **body):
+        status, _, text = kit.SERVICE.enter(address, body)
+        return status, json.loads(text)
+
+    def test_the_sign_in_service_says_who_somebody_is(self):
+        ask, place = self.service()
+        status, about = ask("/.well-known/openid-configuration")
+        self.assertEqual((status, about["issuer"], about["token_endpoint"]), (200, place, f"{place}/token"))
+        asked = f"{place}/authorize?response_type=code&client_id=shop&redirect_uri=http%3A%2F%2F127.0.0.1%3A8081%2Fauth%2Fback%3Fvia%3Dsso&scope=openid+email&state=a%26b&nonce=n1&code_challenge_method=S256&code_challenge="
+        verifier = "v" * 43
+        challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+        status, back = self.enter("userb@example.com", verified=False, at=asked + challenge)
+        self.assertEqual((status, back["back"]), (200, f"auth/back?via=sso&code={back['code']}&state=a%26b"))
+        form = {"grant_type": "authorization_code", "code": back["code"], "redirect_uri": "http://127.0.0.1:8081/auth/back?via=sso", "code_verifier": verifier}
+        status, tokens = ask("/token", urlencode(form), {"Authorization": "Basic " + base64.b64encode(b"shop:any").decode()})
+        self.assertEqual((status, tokens["token_type"]), (200, "Bearer"))
+        head, claims, signature = tokens["id_token"].split(".")
+        open_part = lambda part: base64.urlsafe_b64decode(part + "=" * (-len(part) % 4))
+        said = json.loads(open_part(claims))
+        self.assertEqual((said["iss"], said["aud"], said["nonce"], said["email"], said["email_verified"]), (place, "shop", "n1", "userb@example.com", False))
+        published = ask(about["jwks_uri"].removeprefix(place))[1]["keys"][0]
+        n, e = (int.from_bytes(open_part(published[name]), "big") for name in "ne")
+        self.assertEqual((n.bit_length(), json.loads(open_part(head))), (2048, {"alg": "RS256", "typ": "JWT", "kid": published["kid"]}))
+        plain = pow(int.from_bytes(open_part(signature), "big"), e, n).to_bytes(256, "big")
+        self.assertTrue(plain.startswith(b"\x00\x01" + b"\xff" * 202 + b"\x00\x30\x31"))
+        self.assertTrue(plain.endswith(hashlib.sha256(f"{head}.{claims}".encode()).digest()))
+        status, who = ask("/userinfo", headers={"Authorization": f"Bearer {tokens['access_token']}"})
+        self.assertEqual((status, who["sub"], who["email"], who["email_verified"]), (200, said["sub"], "userb@example.com", False))
+        self.assertEqual(ask("/userinfo", headers={"Authorization": "Bearer nobody"})[0], 401)
+
+    def test_a_code_works_once_and_only_for_its_own_sign_in(self):
+        ask, place = self.service()
+        at = f"{place}/authorize?response_type=code&client_id=shop&redirect_uri=http://x/back&code_challenge=plain-text&state=s"
+        form = {"grant_type": "authorization_code", "client_id": "shop", "redirect_uri": "http://x/back", "code_verifier": "plain-text"}
+        for change, words in (({"client_id": "other"}, "client_id"), ({"redirect_uri": "http://x/there"}, "redirect_uri"), ({"code_verifier": "wrong"}, "code_challenge"), ({"code": "made-up"}, "never given out"), ({}, None)):
+            with self.subTest(change=change):
+                code = self.enter("a@example.com", verified=True, at=at)[1]["code"]
+                status, said = ask("/token", json.dumps({**form, "code": code, **change}), {"Content-Type": "application/json"})
+                self.assertEqual(status, 400 if words else 200, said)
+                self.assertIn(words or "", said.get("error_description", ""))
+        self.assertIn("used already", ask("/token", urlencode({**form, "code": code}))[1]["error_description"])
+        self.assertEqual(ask("/token", "grant_type=password&client_id=x")[1]["error"], "unsupported_grant_type")
+        self.assertEqual(ask("/token", "grant_type=authorization_code")[0], 401)
+        self.assertEqual(ask("/token", "{", {"Content-Type": "application/json"})[0], 400)
+        self.assertIn("/bughunter-signin/", ask("/authorize?x=1")[1]["error"])
+        # Two people who write the same address are still two people, and only one of them has shown that it is theirs.
+        people = [kit.SERVICE.codes[self.enter("a@example.com", verified=way)[1]["code"]]["who"] for way in (True, False, True)]
+        self.assertEqual(people[0], people[2])
+        for name in ("sub", "preferred_username", "email_verified"):
+            self.assertNotEqual(people[0][name], people[1][name])
+        for address, body, words in (("a", {"verified": True}, "write a path"), ("a@example.com", {}, "write a path"), ("a@example.com", {"verified": "yes"}, "write a path"), ("a@example.com", {"verified": True, "email": "b@example.com"}, "write a path"),
+                                     ("a@example.com", {"verified": True, "at": "https://evil.example/authorize?x=1"}, "did not send"), ("a@example.com", {"verified": True, "at": f"{place}/authorize?response_type=token&redirect_uri=x"}, "only knows")):
+            with self.subTest(address=address, body=body):
+                status, said = self.enter(address, **body)
+                self.assertEqual(status, 400)
+                self.assertIn(words, said["error"])
+
+    def test_somebody_signs_in_to_the_app_through_the_service(self):
+        """The app believes every address that the service names, checked or not. The request list shows it from start to end."""
+        text = (self.root / "app.py").read_text()
+        (self.root / "app.py").write_text(text.replace('if url.path == "/health": return self.answer(200, {})', '''if url.path == "/health": return self.answer(200, {})
+        if url.path in ("/sso", "/sso/back"):
+            import os, urllib.request
+            from urllib.parse import urlencode
+            place = os.environ["SSO"]
+            if url.path == "/sso": return self.answer(302, {}, Location=place + "/authorize?" + urlencode({"response_type": "code", "client_id": "shop", "redirect_uri": "http://127.0.0.1/sso/back", "state": "s1"}), Set_Cookie="state=s1; Path=/")
+            if query["state"] != ["s1"] or "state=s1" not in self.headers.get("Cookie", ""): return self.answer(400, {})
+            got = json.load(urllib.request.urlopen(place + "/token", urlencode({"grant_type": "authorization_code", "client_id": "shop", "code": query["code"][0], "redirect_uri": "http://127.0.0.1/sso/back"}).encode()))
+            who = json.load(urllib.request.urlopen(urllib.request.Request(place + "/userinfo", headers={"Authorization": "Bearer " + got["access_token"]})))
+            return self.answer(200, who)'''))
+        port = str(free_port())
+        self.enterContext(mock.patch.dict(os.environ, {"BUGHUNTER_SIGN_IN_PORT": port}))
+        self.config["env"] = {**self.config.get("env", {}), "SSO": f"http://127.0.0.1:{port}"}
+        requests = [{"path": "/sso", "save": {"PAGE": "header:Location", "COOKIE_E": "cookies"}}, {"path": "/bughunter-signin/UserB%40example.com", "json": {"verified": False, "at": "${PAGE}"}, "save": {"BACK": "json:back"}},
+                    {"path": "/${BACK}", "headers": {"Cookie": "${COOKIE_E}"}}, {"path": "/${BACK}"}]
+        (self.root / "requests.json").write_text(json.dumps({"mark": "MARK", "requests": requests, "values": {"mark": "bh0123456789abcdef", "number": 1}}))
+        done = subprocess.run([sys.executable, str(KIT / "start.py"), "--ask"], env={**self.environment(), "BUGHUNTER_REQUESTS": str(self.root / "requests.json")}, capture_output=True, text=True, timeout=30)
+        found = [json.loads(line[4:]) for line in done.stdout.splitlines() if line.startswith("MARK")]
+        self.assertEqual([item.get("status") for item in found], [302, 200, 200, 400], done.stdout + done.stderr)
+        who = json.loads(found[2]["body"])
+        self.assertEqual((who["email"], who["email_verified"]), ("userb@example.com", False))
+        good = json.dumps(self.config)
+        for part, step, words in (("checks", {"path": "/bughunter-signin/a@example.com", "json": {"verified": True}}, "checks cannot sign anybody in"), ("steps", {"path": "/bughunter-signin/usera", "json": {"verified": True}}, "send only a path"),
+                                  ("steps", {"path": "/bughunter-signin/a@example.com"}, "send only a path"), ("steps", {"path": "/bughunter-signin/a@example.com", "method": "GET", "json": {"verified": True}}, "send only a path")):
+            self.config = json.loads(good)
+            self.config[part][0] = step
+            with self.subTest(words=words, step=step):
+                self.assertIn(words, self.check().stderr)
+
     def test_requests_read_the_emails_of_the_app(self):
         """The app only lets people in who confirm their address, and the setup does so with the email."""
         text = (self.root / "app.py").read_text()
@@ -332,7 +438,7 @@ class KitTests(unittest.TestCase):
             self.config[part][0] = step
             self.assertIn(words, self.check().stderr)
         self.config = {**json.loads(good), "port": 1025}
-        self.assertIn("not 8080 or 1025", self.check().stderr)
+        self.assertIn("not 8080, 1025 or 1026", self.check().stderr)
 
     def test_long_answers_are_compared_without_what_is_new_every_time(self):
         page = "<p>%s</p>" % ("x" * 2000) + "<input name='csrf_token' value='%s'> MKB012Z mka003z mkb012z and mkb12z <script nonce='%s'>send('" + "ab1_" * 9 + "%s')"

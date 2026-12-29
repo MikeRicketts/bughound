@@ -56,6 +56,38 @@ class AutoSetupTests(unittest.TestCase):
         self.assertIn("`TOKEN_A`", saved["notes"])
         self.assertIn("/notes?key=${TOKEN_B}", saved["notes"])
 
+    def test_the_model_is_reminded_once_of_a_sign_in_service(self):
+        (self.root / "snap/source/login.py").write_text('import os\nplace = os.getenv("OIDC_DISCOVERY_URL")\n')
+        read = lambda name: json.loads((self.root / "out" / name).read_text())
+        answer = self.tried((0, ""), (0, ""))
+        self.assertEqual((answer["ok"], answer["kept"], answer["left"]), (False, True, 3))
+        self.assertIn("`OIDC_DISCOVERY_URL` in `login.py`, line 2", answer["text"])
+        self.assertIn('"json": {"verified": true, "at": "${PAGE_D}"}', answer["text"])
+        with_it = {**ACCOUNTS, "env": {"OIDC_DISCOVERY_URL": "http://127.0.0.1:1026/.well-known/openid-configuration"}}
+        answer = self.tried((1, "the app stopped"), accounts=with_it)
+        self.assertEqual((answer["ok"], answer["left"], "kept" in answer), (False, 2, False))
+        self.assertIn("env", read("proof/accounts.json"))
+        self.setup.finish()  # The model ends here, so what passed before counts.
+        self.assertEqual((read("proof/accounts.json"), read("tries/1.json")["ok"], read("tries/2.json")["ok"]), (ACCOUNTS, True, False))
+        auto_setup.build_app.load_config(self.root / "out/app.json")
+        answer = self.tried((0, ""), accounts=with_it)
+        self.assertEqual((answer["ok"], auto_setup.connected(with_it), auto_setup.connected(ACCOUNTS)), (True, True, False))
+        self.setup.finish()
+        self.assertEqual(read("proof/accounts.json"), with_it)
+
+    def test_no_reminder_where_there_is_nothing_to_connect(self):
+        source = self.root / "snap/source"
+        for file, text in (("a.py", 'OIDC_REDIRECT_URI = OAUTH_CALLBACK_URL = GOOGLE_OAUTH_TOKEN_URL = ""'), ("b.py", 'DATABASE_URL = "oidc"; oidc_url = CUSTOM_PROCESSOR_URL = SSO_LOGO_URL = 1'), ("tests/c.py", "OIDC_ISSUER = 1"), ("notes.txt", "OIDC_ISSUER")):
+            (source / file).parent.mkdir(exist_ok=True)
+            (source / file).write_text(text)
+        self.assertEqual(auto_setup.sign_in_settings(source), {})
+        (source / ".env.example").write_text("A=1\nKEYCLOAK_ISSUER=\nOIDC_WELLKNOWN_URL=\nOIDC_SERVER_URL=\nSSO_OIDC_AUTHORITY=\n")
+        self.assertEqual(auto_setup.sign_in_settings(source), {"KEYCLOAK_ISSUER": (".env.example", 2), "OIDC_WELLKNOWN_URL": (".env.example", 3), "OIDC_SERVER_URL": (".env.example", 4), "SSO_OIDC_AUTHORITY": (".env.example", 5)})
+        message = lambda notes, **more: {"accounts": {**ACCOUNTS, **more}, "notes": notes}
+        self.assertIn("KEYCLOAK_ISSUER", self.setup.left_out(message("Fine.")))
+        self.assertEqual(self.setup.left_out(message("OpenID Connect is left out, because it needs HTTPS.")), "")
+        self.assertEqual(self.setup.left_out(message("Fine.", start=["sh", "-c", "ISSUER=http://127.0.0.1:1026 app"])), "")
+
     def test_the_model_sees_which_build_commands_ran(self):
         self.assertIn("ran: none.", self.tried((0, ""), (1, "no dist/main.js"))["text"])
         self.assertIn("ran: make a; sh -c cd b.", self.tried((0, ""), (1, "x"), app={"build": [["make", "a"], ["sh", "-c", "cd b\nmake"]]})["text"])
@@ -145,6 +177,17 @@ class AutoSetupTests(unittest.TestCase):
         self.assertTrue(passed)
         self.assertEqual([sorted(line) for line in sent], [["accounts", "app", "notes"]] * 2 + [["summary"]])
         self.assertIn("login failed", (self.root / "run/transcript.jsonl").read_text())
+
+    def test_what_already_passed_counts_whatever_comes_after(self):
+        one, kept = call("try_setup", app={}, accounts=ACCOUNTS, notes="n"), {"ok": False, "kept": True, "text": "It passed. One thing is missing.", "left": 1}
+        for replies, answers, reason in (([call("give_up", reason="It needs HTTPS.")], [], "It needs HTTPS."), ([one], [{"ok": False, "text": "no", "left": 0}], None), ([one], [{"ok": True, "text": "It passed.", "left": 0}], None)):
+            with self.subTest(reason=reason, answers=answers):
+                passed, sent = self.talk([reply(calls=[one]), reply("Done."), *(reply(calls=[item]) for item in replies), reply("Done.")], [kept, *answers])
+                self.assertTrue(passed)
+                self.assertEqual((sent[-1]["summary"]["result"], sent[-1]["summary"].get("left_out")), ("passed", reason))
+                self.assertIn("Connect the sign-in service and call try_setup", (self.root / "run/transcript.jsonl").read_text())
+                __import__("shutil").rmtree(self.root / "run")
+                (self.root / "cost.jsonl").unlink()
 
     def test_giving_up_is_not_a_pass(self):
         passed, sent = self.talk([reply(calls=[call("give_up", reason="It needs PostgreSQL.")]), reply("Stopped.")], [])

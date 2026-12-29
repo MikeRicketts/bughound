@@ -672,6 +672,22 @@ the address that only they sign up or sign in with, or a new one that starts wit
 came in another person's email. Bugs that start with a stolen email can be tested, but not proven. The app only sends email
 if its setup says so, so an app that was set up before 2026-12-28 needs a new setup for it.
 
+**Signing in through another service.** Every copy also has a small sign-in service (OpenID Connect, in the same file) at
+`http://127.0.0.1:1026`. It stands in for the one that a company or a home server runs, takes any client ID and secret, and signs its
+answers with a new key in every copy. A POST to `/bughunter-signin/ADDRESS` with `{"verified": true}` or `false` does not go to the
+app: it stands for a person who signs in there with that address. With `"at"`, the address to which the app sent the browser, the
+answer also has the way back to the app. `false` means that nobody checked whether the address is theirs, and an app that gives them
+somebody else's account anyway has a bug. In a proof only the attacker may use an unchecked address. A checked one must be theirs
+alone, and nobody uses a code that another person got. A proof does not count if our own setup tells the app to trust every address.
+If our setup turned off the check of ordinary sign-ups, the draft asks you to compare that with what the project ships. The report
+says which kind of sign-in service the bug needs. Apps that only know fixed services such as Google cannot use it, and an app that
+was set up before 2026-12-28 needs a new setup for it.
+
+The model that sets up an app forgot this service on its first try. So once a setup works, `setup/auto_setup.py` searches the code for
+settings such as `OIDC_DISCOVERY_URL`. If there is one and the setup neither uses the service nor says why not, it shows the model the
+file and line, once. The model then connects the service and signs a third person in through it, which shows that it works, or gives a
+reason. The setup that worked before is kept in any case. The last line of `setup.log` says how it ended.
+
 A proof shows what the app did. Whether the project wants that is for you to decide. Repeat all saved proofs for free, also on a newer version of the project:
 
 ```bash

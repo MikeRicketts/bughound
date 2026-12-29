@@ -188,6 +188,8 @@ def arguments(step):
         raise Unsupported("null")  # The script takes None for "no JSON".
     if confirm.mailbox(step):
         raise Unsupported("email")  # Only our own copies have this mailbox.
+    if confirm.provider(step):
+        raise Unsupported("sign-in service")  # The same goes for this one.
     method = step.get("method", "POST" if {"json", "files", "form"} & set(step) else "GET").upper()
     out, headers = [repr(method), python(step["path"])], step.get("headers") or {}
     if step.get("other_site"):

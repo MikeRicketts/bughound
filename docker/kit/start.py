@@ -18,6 +18,9 @@ If the image has PostgreSQL or Redis in it ("postgres" or "redis": true in app.j
 A small mail server always listens on 127.0.0.1:1025. It keeps what the app sends and passes nothing on. A request
 to /bughunter-mail/ADDRESS does not go to the app: it is answered with the emails that came for that address.
 
+A sign-in service (OpenID Connect) always listens on 127.0.0.1:1026, for apps that let people sign in through another
+server. A request to /bughunter-signin/ADDRESS stands for a person who signs in there and comes back with a code.
+
 Standard library only. accounts.json is data: nothing in it is run except the start command.
 """
 import base64
@@ -27,8 +30,10 @@ import hashlib
 import hmac
 import html.parser
 import http.client
+import http.server
 import io
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -39,7 +44,7 @@ import subprocess
 import sys
 import threading
 import time
-from urllib.parse import quote, quote_plus, unquote
+from urllib.parse import parse_qsl, quote, quote_plus, unquote, urlencode, urlsplit
 from xml.sax.saxutils import escape
 import zipfile
 
@@ -58,6 +63,7 @@ BUSY_SECONDS = 10  # How long a proof watches one request that should keep the s
 PICKUP_SECONDS = 3  # How long a background worker may need to notice a new job.
 MAIL, MAIL_PORT, MAIL_SECONDS = "/bughunter-mail/", 1025, 3  # Where a request reads emails, where the app sends them, and how long an email may take.
 MAX_MAIL, MAX_MAILS, SHOWN_MAILS = 1024 * 1024, 100, 5
+SIGN_IN, SIGN_IN_PORT = "/bughunter-signin/", 1026  # Where somebody signs in at the other service, and where the app talks to it.
 ADDRESS = re.compile(r"[^\s@/?#{}$<>]+@[^\s@/?#{}$<>]+")
 
 
@@ -78,8 +84,8 @@ def load(path):
         raise SetupError(f"workers must be a list of at most {MAX_WORKERS} commands, each a list of words")
     if not isinstance(data.get("env", {}), dict) or not all(isinstance(value, str) for value in data.get("env", {}).values()):
         raise SetupError("env must map names to text")
-    if type(data.get("port", 8081)) is not int or not 1024 <= data.get("port", 8081) <= 65535 or data.get("port", 8081) in (8080, MAIL_PORT):
-        raise SetupError(f"port must be from 1024 to 65535, and not 8080 or {MAIL_PORT}")
+    if type(data.get("port", 8081)) is not int or not 1024 <= data.get("port", 8081) <= 65535 or data.get("port", 8081) in (8080, MAIL_PORT, SIGN_IN_PORT):
+        raise SetupError(f"port must be from 1024 to 65535, and not 8080, {MAIL_PORT} or {SIGN_IN_PORT}")
     if not isinstance(data["ready"], str) or not data["ready"].startswith("/"):
         raise SetupError('ready must be a path, such as "/"')
     saved = set()
@@ -93,8 +99,13 @@ def load(path):
             if step["path"].startswith(MAIL):
                 if part == "checks":
                     raise SetupError(f"{where}: checks cannot read emails. Use a page of the app")
-                if not ADDRESS.fullmatch(mail_address(step["path"])) or step.get("method", "GET") != "GET" or {"headers", "json", "form"} & set(step):
+                if not ADDRESS.fullmatch(address_in(step["path"])) or step.get("method", "GET") != "GET" or {"headers", "json", "form"} & set(step):
                     raise SetupError(f"{where}: to read emails, send only a path such as {MAIL}usera@example.com, with the address itself, and save, wait or status")
+            if step["path"].startswith(SIGN_IN):
+                if part == "checks":
+                    raise SetupError(f"{where}: checks cannot sign anybody in at the other service. Do that in steps, and use a page of the app here")
+                if not ADDRESS.fullmatch(address_in(step["path"])) or step.get("method", "POST") != "POST" or {"headers", "form"} & set(step) or not signs_in(step.get("json")):
+                    raise SetupError(f'{where}: to sign somebody in at the other service, send only a path such as {SIGN_IN}usera@example.com and json with "verified" (true or false) and "at", and save, wait or status')
             if "wait" in step and (type(step["wait"]) not in (int, float) or not 0 <= step["wait"] <= 5):
                 raise SetupError(f"{where}: wait must be a number of seconds, at most 5")
             if "wait" in step and part == "checks" and number > 1:  # Otherwise one user could look before the work is done, and the other after.
@@ -190,12 +201,34 @@ def fill(value, names):
 
 
 def signed(claims, key, algorithm="HS256"):
-    """A login token (JWT) with these claims. It is valid from now on, for an hour."""
+    """A login token (JWT) with these claims. It is valid from now on, for an hour. key is a text, or for RS256 a pair (n, d)."""
     def part(value):
         return base64.urlsafe_b64encode(value).rstrip(b"=")
-    now = int(time.time())
-    text = part(json.dumps({"alg": algorithm, "typ": "JWT"}).encode()) + b"." + part(json.dumps({"iat": now, "nbf": now, "exp": now + 3600, **claims}).encode())
-    return (text + b"." + part(hmac.digest(key.encode(), text, algorithm.replace("HS", "sha")))).decode()
+    now, head = int(time.time()), {"alg": algorithm, "typ": "JWT", **({"kid": "bughunter"} if algorithm == "RS256" else {})}
+    text = part(json.dumps(head).encode()) + b"." + part(json.dumps({"iat": now, "nbf": now, "exp": now + 3600, **claims}).encode())
+    return (text + b"." + part(rsa_signature(text, *key) if algorithm == "RS256" else hmac.digest(key.encode(), text, algorithm.replace("HS", "sha")))).decode()
+
+
+def rsa_signature(text, n, d):
+    """RSASSA-PKCS1-v1_5 with SHA-256 (RFC 8017), because Python itself has no RSA."""
+    size = (n.bit_length() + 7) // 8
+    ending = bytes.fromhex("003031300d060960864801650304020105000420") + hashlib.sha256(text).digest()
+    return pow(int.from_bytes(b"\x00\x01".ljust(size - len(ending), b"\xff") + ending, "big"), d, n).to_bytes(size, "big")
+
+
+def prime(bits):
+    """A random prime that ends in binary 11, which makes the test (Miller-Rabin) a single step."""
+    small = math.prod(n for n in range(3, 1000, 2) if all(n % d for d in range(3, int(n ** 0.5) + 1, 2)))
+    while True:
+        n = secrets.randbits(bits) | 3 << bits - 2 | 3
+        if math.gcd(n, small) == 1 and n % 65537 != 1 and all(pow(secrets.randbelow(n - 3) + 2, n // 2, n) in (1, n - 1) for _ in range(20)):
+            return n
+
+
+def rsa_key():
+    """A new RSA key of 2048 bits as (n, d). It exists only while this copy runs."""
+    p, q = prime(1024), prime(1024)
+    return p * q, pow(65537, -1, math.lcm(p - 1, q - 1))
 
 
 def tokens(key, names):
@@ -321,8 +354,13 @@ class Page(html.parser.HTMLParser):
             self.words.append(" ".join(data.split()))
 
 
-def mail_address(path):
-    return unquote(path.removeprefix(MAIL)).strip().lower()
+def address_in(path):
+    """The email address in a request to the mailbox or the sign-in service."""
+    return unquote(path.removeprefix(MAIL).removeprefix(SIGN_IN)).strip().lower()
+
+
+def signs_in(body):
+    return isinstance(body, dict) and type(body.get("verified")) is bool and not set(body) - {"verified", "at"} and isinstance(body.get("at", ""), str)
 
 
 def written(data):
@@ -416,12 +454,112 @@ class Mailbox:
         return 200, kind, "\n\n".join(f"EMAIL {number} of {len(found)}, sent {'after' if at >= self.asked else 'before'} the last request\n{written(data)}" for number, (at, data) in enumerate(found, 1))
 
 
-MAILBOX = Mailbox()
+class SignIn:
+    """A service through which people sign in to the app (OpenID Connect, with the code flow), as a company or a home server has one. Nothing leaves the copy.
+
+    As at a real one, every person has their own number (sub), and it says of each address whether that person has shown that it is theirs."""
+
+    def __init__(self):
+        self.codes, self.people, self.key, self.making, self.salt = {}, {}, None, threading.Lock(), secrets.token_hex(16)
+        self.place = f"http://127.0.0.1:{os.environ.get('BUGHUNTER_SIGN_IN_PORT', SIGN_IN_PORT)}"
+
+    def keys(self):
+        with self.making:
+            self.key = self.key or rsa_key()
+            return self.key
+
+    def enter(self, address, body):
+        """Somebody signs in here. "at" is the address to which the app sent their browser. Returns the code, and the way back to the app with it."""
+        def answer(status, **data):
+            return status, [("Content-Type", "application/json")], json.dumps(data)
+        if not ADDRESS.fullmatch(address) or not signs_in(body):
+            return answer(400, error=f'write a path such as {SIGN_IN}usera@example.com, and json with "verified": true or false and, if the app sent the browser here, "at": the whole address')
+        at = body.get("at", "")
+        if at and not at.startswith(f"{self.place}/authorize?"):
+            return answer(400, error=f"the app did not send anybody here with this address. It must start with {self.place}/authorize?", at=at[:300])
+        asked = dict(parse_qsl(urlsplit(at).query, keep_blank_values=True))
+        if at and (asked.get("response_type") != "code" or not asked.get("redirect_uri")):
+            return answer(400, error="this service only knows response_type=code, and needs a redirect_uri", at=at[:300])
+        number, name = hashlib.sha256(f"{self.salt} {address} {body['verified']}".encode()).hexdigest(), address.partition("@")[0]
+        code = secrets.token_urlsafe(24)
+        self.codes[code] = {"asked": asked, "who": {"sub": number[:24], "email": address, "email_verified": body["verified"], "name": name, "preferred_username": f"{name}-{number[-6:]}"}}
+        if not at:
+            return answer(200, code=code)
+        back = urlsplit(asked["redirect_uri"])
+        query = "&".join(filter(None, (back.query, urlencode({"code": code, **({"state": asked["state"]} if "state" in asked else {})}))))
+        return answer(200, code=code, back=f"{back.path.lstrip('/')}?{query}")
+
+    def answer(self, path, headers, body):
+        """What the app itself asks. Returns (status, answer)."""
+        if path == "/.well-known/openid-configuration":
+            return 200, {"issuer": self.place, "authorization_endpoint": f"{self.place}/authorize", "token_endpoint": f"{self.place}/token", "userinfo_endpoint": f"{self.place}/userinfo", "jwks_uri": f"{self.place}/jwks",
+                         "end_session_endpoint": f"{self.place}/logout", "response_types_supported": ["code"], "response_modes_supported": ["query"], "grant_types_supported": ["authorization_code"], "subject_types_supported": ["public"],
+                         "id_token_signing_alg_values_supported": ["RS256"], "token_endpoint_auth_methods_supported": ["client_secret_basic", "client_secret_post", "none"], "code_challenge_methods_supported": ["S256", "plain"],
+                         "scopes_supported": ["openid", "email", "profile"], "claims_supported": ["sub", "email", "email_verified", "name", "preferred_username"]}
+        if path == "/jwks":
+            n = self.keys()[0]
+            return 200, {"keys": [{"kty": "RSA", "use": "sig", "alg": "RS256", "kid": "bughunter", "e": "AQAB", "n": base64.urlsafe_b64encode(n.to_bytes(256, "big")).rstrip(b"=").decode()}]}
+        if path == "/userinfo":
+            who = self.people.get((headers.get("Authorization") or "").partition(" ")[2].strip())
+            return (200, who) if who else (401, {"error": "invalid_token"})
+        if path == "/token":
+            return self.token(headers, body)
+        return 404, {"error": f"nothing is at {path}. A browser would sign in at /authorize: send a request to {SIGN_IN}ADDRESS instead"}
+
+    def token(self, headers, body):
+        """The app changes a code into the person who signed in. Each code works once, and only for the sign-in that it belongs to."""
+        try:
+            sent = json.loads(body) if "json" in (headers.get("Content-Type") or "") else dict(parse_qsl(body, keep_blank_values=True))
+            basic = base64.b64decode(headers["Authorization"].partition(" ")[2]).decode() if (headers.get("Authorization") or "").lower().startswith("basic ") else ""
+        except ValueError:
+            return 400, {"error": "invalid_request"}
+        client = unquote(basic.partition(":")[0]) or sent.get("client_id")
+        if not client:
+            return 401, {"error": "invalid_client", "error_description": "no client_id"}
+        if sent.get("grant_type") != "authorization_code":
+            return 400, {"error": "unsupported_grant_type"}
+        given = self.codes.pop(sent.get("code"), None)
+        if not given:
+            return 400, {"error": "invalid_grant", "error_description": "this code was never given out, or it was used already"}
+        asked, proof = given["asked"], str(sent.get("code_verifier") or "")
+        if asked.get("code_challenge_method") == "S256":
+            proof = base64.urlsafe_b64encode(hashlib.sha256(proof.encode()).digest()).rstrip(b"=").decode()
+        for name, value in (("client_id", client), ("redirect_uri", sent.get("redirect_uri", asked.get("redirect_uri"))), ("code_challenge", proof)):
+            if asked.get(name) and asked[name] != value:
+                return 400, {"error": "invalid_grant", "error_description": f"{name} does not fit the start of this sign-in"}
+        access = secrets.token_urlsafe(32)
+        self.people[access] = given["who"]
+        claims = {"iss": self.place, "aud": client, "auth_time": int(time.time()), **({"nonce": asked["nonce"]} if "nonce" in asked else {}), **given["who"]}
+        return 200, {"access_token": access, "token_type": "Bearer", "expires_in": 3600, "scope": "openid email profile", "id_token": signed(claims, self.keys(), "RS256")}
+
+
+MAILBOX, SERVICE = Mailbox(), SignIn()
+
+
+class Reception(http.server.BaseHTTPRequestHandler):
+    """Takes the requests that the app sends to the sign-in service."""
+
+    def do_GET(self):
+        body = self.rfile.read(min(int(self.headers.get("Content-Length") or 0), MAX_REQUEST)).decode("utf-8", "replace")
+        status, data = SERVICE.answer(urlsplit(self.path).path, self.headers, body)
+        data = json.dumps(data).encode()
+        self.send_response(status)
+        for name, value in (("Content-Type", "application/json"), ("Cache-Control", "no-store"), ("Content-Length", str(len(data)))):
+            self.send_header(name, value)
+        self.end_headers()
+        self.wfile.write(data)
+
+    do_POST = do_GET
+
+    def log_message(self, *_):
+        pass
 
 
 def send(port, step, names):
     if step["path"].startswith(MAIL):
-        return MAILBOX.read(mail_address(fill(step["path"], names)))
+        return MAILBOX.read(address_in(fill(step["path"], names)))
+    if step["path"].startswith(SIGN_IN):
+        return SERVICE.enter(address_in(fill(step["path"], names)), fill(step.get("json"), names))
     MAILBOX.asked = time.monotonic()
     cookies = "; ".join(pair for pair, sent, _ in along(step, names) if sent) if step.get("other_site") else None
     step = {key: fill(value, names) for key, value in step.items() if key not in ("save", "note", "built_in", "look", "wait", "busy", "times", "together", "other_site")}
@@ -834,12 +972,25 @@ def open_mailbox():
     threading.Thread(target=listen, args=(server, MAILBOX.talk), daemon=True).start()
 
 
+def open_sign_in(config):
+    port = urlsplit(SERVICE.place).port
+    try:
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", port), Reception)
+    except OSError as error:
+        return print(f"There is no sign-in service: {error}", file=sys.stderr, flush=True)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    if str(port) in json.dumps([config.get("env"), config["start"], config.get("workers")]):
+        threading.Thread(target=SERVICE.keys, daemon=True).start()  # Making the key takes a moment, so it starts before the app asks.
+
+
 def main():
     checking, app, workers = sys.argv[1:] in (["--check"], ["--ask"]), None, []
     try:
         config, began = load(os.environ.get("BUGHUNTER_ACCOUNTS", FOLDER / "accounts.json")), time.monotonic()
         names = {"password_a": PASSWORD_A, "password_b": "Bb1-" + secrets.token_hex(12), "password_c": "Dd1-" + secrets.token_hex(12), "password_admin": "Cc1-" + secrets.token_hex(12)}
         open_mailbox()
+        open_sign_in(config)
         app, port = start_app(config, names)  # An app without a sign-up page creates its accounts in the start command.
         workers, working = [launch(command, config, names) for command in config.get("workers", [])], time.monotonic()  # The app is up, so its tables exist.
         run(port, config["steps"], names, "steps")

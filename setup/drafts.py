@@ -85,6 +85,9 @@ def request_lines(proof):
             told = " **The email contains that text.**" if step.get("decides") else {"shows": " The email contains that text, as it should.", "hides": " No email contains that text."}.get(step.get("expect"), "")
             lines.append(f"{number}. {people[step['as']]} opens the emails that the app sent to {code(confirm.mailbox(step))}.{told}")
             continue
+        if confirm.provider(step):
+            lines.append(f"{number}. {people[step['as']]} signs in at the other service as {code(confirm.provider(step))}. The service tells the app that this address is **{'checked' if confirm.checked(step) else 'not checked'}** (`email_verified`: `{str(confirm.checked(step)).lower()}`).")
+            continue
         who = f"{number}. {people[step['as']]} sends" if not step.get("other_site") else f"{number}. Another website makes the browser of {people[step['as']].replace('The', 'the')} send"
         line = f"{who} {code(step.get('method', 'POST' if body is not None else 'GET') + ' ' + step['path'])}"
         if body:
@@ -148,6 +151,7 @@ def draft(finding, data, has_script, name):
                        "Make sure that this version is newer than the fix, and name the case that the fix missed.")
     elif known:
         todo.append("Make sure it is not reported already. The closest public items are " + ", ".join(f"{item['kind']} {item['id']} ({report.prose(item['title'])})" for item in known[:3]) + ".")
+    todo += [f"{note[0].upper()}{note[1:]}." for note in finding["proof"].get("notes") or [] if note.startswith(confirm.OURS)]
     todo.append("Read every sentence. An AI wrote this draft.")
     lines = ["**Before you send this (delete this part):**", "", *(f"- [ ] {item}" for item in todo), "", "---", "", f"# {report.prose(finding['title'])}", ""]
     if finding.get("summary"):
@@ -160,6 +164,9 @@ def draft(finding, data, has_script, name):
         lines.append(f"- **Related:** {before['kind']} {before['id']}, {report.prose(before['title'])}. The case below still works in the tested version.")
     for name, why in (finding["proof"].get("needs") or {}).items():
         lines.append(f"- **How the attacker gets {code(name)}:** {report.prose(why)}")
+    if any(confirm.provider(step) for step in proof["steps"]):
+        lines.append("- **Sign-in service:** the app must be connected to one (OpenID Connect)" + (" that lets people use an address without showing that it is theirs" if any(confirm.provider(step) and not confirm.checked(step) for step in proof["steps"]) else "")
+                     + ". In our test a small service on the same machine played that part.")
     lines += ["", "## Impact", "", report.prose(finding["impact"]), "", "## Steps to reproduce", ""]
     words = {"{mark}": "a random test text", "{number}": "a random number", "{secret}": "a private text", "{inside_port}": "the port of a small web server on the app's own machine", "{outside_file}": "the full path of a file outside the app",
              "{made_file}": "the full path of a file that does not exist yet"}

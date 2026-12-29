@@ -325,6 +325,18 @@ class DraftTests(unittest.TestCase):
         self.assertNotIn("bughunter-mail", body)
         self.assertFalse((self.folder / "reports/export-leak.py").exists())  # Only our own copies have this mailbox.
 
+    def test_a_report_tells_who_signs_in_elsewhere(self):
+        proof = {**READ, "attacker": "a", "steps": [*READ["steps"][:1], {"as": "a", "path": "/bughunter-signin/b%40example.com", "json": {"verified": False}, "save": {"CODE": "json:code"}}, {"as": "a", "path": "/back?code=${CODE}", "expect": "shows", "decides": True}]}
+        body = self.write(finding(proof))[0].read_text()
+        self.assertIn("2. **The attacker** (user A) signs in at the other service as `b@example.com`. The service tells the app that this address is **not checked** (`email_verified`: `false`).", body)
+        self.assertIn("- **Sign-in service:** the app must be connected to one (OpenID Connect) that lets people use an address without showing that it is theirs.", body)
+        self.assertNotIn("bughunter-signin", body)
+        self.assertNotIn("Compare with what", body)
+        ours = finding(proof)
+        ours["proof"]["notes"] = [f"{confirm.OURS} CHECK_MAIL=off"]
+        self.assertIn("- [ ] Compare with what the project ships, because our own setup sets CHECK_MAIL=off.", self.write(ours, again=True)[0].read_text())
+        self.assertFalse((self.folder / "reports/export-leak.py").exists())
+
     def test_edits_survive_unless_asked(self):
         report = self.write(finding())[0]
         report.write_text("my words")

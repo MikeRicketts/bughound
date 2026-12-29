@@ -496,6 +496,7 @@ Five cases is a weak filter: even a tool with only a 20% chance of finding each 
 - Bugs needing several steps, unusual configuration or deep business knowledge will often be missed.
 - Apps that are hard to run locally are effectively out of reach. That includes apps that need MongoDB or MySQL, and packages that need system libraries.
 - The reader can still miss checks that one action has and a similar one lacks, and problems in single sign-on. Its instructions name both since 2026-12-26, but that was only tried on four areas, and the two bugs it found there were known.
+- Bugs that need an outside service, such as payments or a calendar provider, can only be judged from the code. Two kinds have a stand-in in every copy: email, and signing in through OpenID Connect.
 - Popular projects are already being searched by other people with AI tools, so duplicates are likely.
 - A clean result means "nothing found in what was checked", not "secure".
 - The replay only sees what a request with somebody else's sign-in can show, and pages that everybody may see can look like leaks.

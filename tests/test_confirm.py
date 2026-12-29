@@ -111,6 +111,16 @@ INVITE = {"kind": "read", "attacker": "a", "needs": {"NOTE_B": "it is in the lin
     {"as": "a", "method": "POST", "path": "/digest", "headers": key("A"), "json": {"note": "${NOTE_B}"}},
     {"as": "a", "path": "/bughunter-mail/usera@example.com", "decides": True, "expect": "shows"}]}
 
+# User A signs in through the other service with the address of user B, which nobody checked, and gets B's account.
+CLAIM = {"kind": "read", "attacker": "a", "needs": {}, "steps": [
+    {"as": "b", "method": "POST", "path": "/notes", "headers": key("B"), "json": {"text": "{mark}"}},
+    {"as": "a", "path": "/notes", "headers": key("A"), "control": True, "expect": "hides"},
+    {"as": "b", "path": "/notes", "headers": key("B"), "expect": "shows"},
+    {"as": "a", "path": "/sso", "save": {"PAGE": "header:Location", "STATE": "cookies"}},
+    {"as": "a", "method": "POST", "path": "/bughunter-signin/userb@example.com", "json": {"verified": False, "at": "${PAGE}"}, "save": {"BACK": "json:back"}},
+    {"as": "a", "path": "/${BACK}", "headers": {"Cookie": "${STATE}"}, "save": {"TOKEN_NEW": "json:t"}},
+    {"as": "a", "path": "/notes", "headers": {"X-Key": "${TOKEN_NEW}"}, "decides": True, "expect": "shows"}]}
+
 
 class ConfirmTests(unittest.TestCase):
     def go(self, proof, answers, second=None, visitor=ok(401)):
@@ -155,6 +165,68 @@ class ConfirmTests(unittest.TestCase):
             proof = copy.deepcopy(INVITE)
             change(proof["steps"])
             confirm.check(proof, MAILED)
+
+    def test_a_checked_address_belongs_to_one_person(self):
+        self.assertEqual(confirm.check(copy.deepcopy(CLAIM), MAILED), 6)
+        enters = lambda who, address, way, **more: {"as": who, "path": f"/bughunter-signin/{address}", "json": {"verified": way}, **more}
+
+        def told(change, accounts=MAILED):
+            proof = copy.deepcopy(CLAIM)
+            change(proof["steps"])
+            with self.assertRaises(confirm.ProofError) as found:
+                confirm.check(proof, accounts)
+            return str(found.exception)
+        for words, change in {
+            "userb@example.com is not the attacker's": lambda steps: steps[4]["json"].update(verified=True),
+            "new@example.com is not the attacker's": lambda steps: steps.insert(3, enters("a", "new@example.com", True)),
+            "attacker@example.com is not the attacker's": lambda steps: steps.__setitem__(slice(3, 3), [enters("d", "attacker@example.com", True), enters("a", "Attacker%40example.com", True)]),
+            "only the attacker may use an address that nobody checked": lambda steps: steps.insert(3, enters("b", "userb@example.com", False)),
+            "BACK2 comes from the sign-in of b": lambda steps: steps.__setitem__(slice(3, 3), [enters("b", "userb@example.com", True, save={"BACK2": "json:back"}), {"as": "a", "path": "/${BACK2}"}]),
+            "BACK2 comes from the sign-in of a": lambda steps: steps.__setitem__(slice(0, 0), [enters("a", "attacker@example.com", True, save={"BACK2": "json:back"}), {"as": "b", "path": "/${BACK2}"}]),
+            "PAGE2 was not saved by a": lambda steps: (steps.insert(3, {"as": "b", "path": "/sso", "save": {"PAGE2": "header:Location"}}), steps[5]["json"].update(at="${PAGE2}")),
+            "a visitor signs in nowhere": lambda steps: steps.insert(3, enters("visitor", "attacker@example.com", True)),
+            "takes only as": lambda steps: steps[4].update(headers=key("A")),
+            'only "verified"': lambda steps: steps[4]["json"].update(email="x@example.com"),
+            "write the address itself": lambda steps: steps[4].update(path="/bughunter-signin/${NOTE_B}"),
+            "request 8: signing in at the other service takes only as": lambda steps: (steps[6].pop("decides"), steps.append({"as": "a", "path": "/bughunter-signin/attacker@example.com", "json": {"verified": True}, "decides": True})),
+        }.items():
+            with self.subTest(words):
+                self.assertIn(words, told(change))
+        prepared = {**MAILED, "steps": [*MAILED["steps"], enters("b", "userb@example.com", True, save={"CODE_B": "json:code"})]}
+        self.assertIn("CODE_B comes from the sign-in of b", told(lambda steps: steps.insert(3, {"as": "a", "path": "/sso/back?code=${CODE_B}"}), prepared))
+        # Fair: an address of their own, and somebody whose own address is checked after the attacker wrote it into an ordinary sign-up.
+        for change in (lambda steps: steps.insert(3, enters("a", "attacker@example.com", True)), lambda steps: steps.insert(3, enters("a", "usera@example.com", True)), lambda steps: steps.insert(3, enters("d", "new@example.com", True)),
+                       lambda steps: steps.__setitem__(slice(3, 3), [{"as": "a", "path": "/join", "json": {"email": "new@example.com", "password": "Some-pass-1"}}, enters("d", "new@example.com", True)])):
+            proof = copy.deepcopy(CLAIM)
+            change(proof["steps"])
+            confirm.check(proof, MAILED)
+
+    def test_our_own_setup_must_not_trust_every_address(self):
+        for ours in ({"env": {"OIDC_TRUST_EMAIL": "true"}}, {"env": {"SKIP_OAUTH_EMAIL_VERIFICATION": "1"}}, {"env": {"SOCIALACCOUNT_EMAIL_VERIFICATION": "none"}}, {"env": {"OAUTH_ALLOW_DANGEROUS_EMAIL_ACCOUNT_LINKING": "yes"}},
+                     {"start": ["sh", "-c", "OIDC_AUTO_CONNECT='true' python app.py"]}, {"workers": [["app", "--sso-email-verified=false"]]}, {"start": ["python", "-c", "os.environ['OIDC_TRUST_EMAIL'] = 'true'"]}):
+            with self.subTest(ours), self.assertRaisesRegex(confirm.ProofError, "our own setup sets"):
+                confirm.check(copy.deepcopy(CLAIM), {**MAILED, **ours})
+        fine = {"TRUST_PROXY": "true", "AUTH_TRUST_HOST": "true", "DB_CONNECT_RETRY": "1", "FOLLOW_SYMLINKS": "yes", "OIDC_TLS_VERIFY": "false", "OIDC_TRUST_EMAIL": "false", "REQUIRE_EMAIL_VERIFICATION": "true", "CHECK_FOR_UPDATES": "false", "OIDC_DISABLE_LOCAL_LOGIN": "true", "EMAIL_USE_TLS": "false", "SSO_CONNECT_URL": "http://127.0.0.1:1026"}
+        self.assertEqual(confirm.check(copy.deepcopy(CLAIM), {**MAILED, "env": fine}), 6)
+        self.assertEqual(confirm.trusting({"env": fine}), ([], []))
+        for ordinary in ({"AUTH_REQUIRE_VERIFICATION": "False"}, {"SKIP_EMAIL_VERIFICATION": "1"}, {"ACCOUNT_EMAIL_VERIFICATION": "none"}):  # The project may ship these itself.
+            self.assertEqual(confirm.check(copy.deepcopy(CLAIM), {**MAILED, "env": ordinary}), 6)
+            self.assertEqual(len(confirm.trusting({"env": ordinary})[1]), 1)
+        self.assertEqual(confirm.check(copy.deepcopy(READ), {**ACCOUNTS, "env": {"OIDC_TRUST_EMAIL": "true"}}), 2)  # It has nothing to do with this one.
+
+    def test_a_proof_with_an_unchecked_address_says_so(self):
+        answers = [ok(201), ok(), ok(mark=True), ok(302), ok(), ok(), ok(mark=True)]
+        ours = {**MAILED, "env": {"REQUIRE_VERIFICATION_OF_EMAIL": "off"}}
+        for way, note in ((False, True), (True, False)):
+            proof = copy.deepcopy(CLAIM)
+            proof["steps"][4].update(path="/bughunter-signin/" + ("attacker" if way else "userb") + "@example.com", json={"verified": way, "at": "${PAGE}"})
+            result = confirm.run(proof, ours, lambda requests, values: {"ok": True, "text": "\n".join(json.dumps(a) for a in (answers + [ok(401)])[:len(requests)])}, second_opinion.new_mark)
+            self.assertTrue(result["proven"], result["reason"])
+            self.assertEqual((confirm.UNCHECKED in result["notes"], f"{confirm.OURS} REQUIRE_VERIFICATION_OF_EMAIL=off" in result["notes"]), (note, note))
+        slip = copy.deepcopy(CLAIM)
+        del slip["steps"][1]["headers"]
+        fixed, changed = confirm.tidy(slip, {**MAILED, "checks": [{"path": "/notes", "headers": key("A")}]})
+        self.assertEqual((fixed["steps"][1]["headers"], "headers" in fixed["steps"][4], len(changed)), (key("A"), False, 1))
 
     def test_the_deciding_request_cannot_bring_the_mark_itself(self):
         for proof, position in ((WRITE, 3), (MARKUP, 1)):

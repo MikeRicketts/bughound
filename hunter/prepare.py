@@ -19,7 +19,7 @@ MAX_TRY_BYTES = 60_000
 
 class Attempts:
     def __init__(self, send=sys.stdout, answers=sys.stdin):
-        self.send, self.answers, self.done = send, answers, None
+        self.send, self.answers, self.done, self.kept, self.reason = send, answers, None, False, None
 
     def _ask(self, message):
         line = json.dumps(message)
@@ -35,24 +35,30 @@ class Attempts:
         if self.done:
             raise ToolError("the setup has already ended")
         answer = self._ask({"app": app, "accounts": accounts, "notes": notes})
+        self.kept = self.kept or answer.get("kept", False)  # It works, but something can still be added.
         if answer["ok"] or answer["left"] <= 0:
-            self.done = "passed" if answer["ok"] else "out of tries"
+            self.done = "passed" if answer["ok"] or self.kept else "out of tries"
         return answer["text"] + ("" if answer["ok"] else f"\n\nTries left: {answer['left']}.")
 
     def give_up(self, reason):
         if self.done:
             raise ToolError("the setup has already ended")
+        if self.kept:
+            self.done, self.reason = "passed", reason[:1000]
+            return "Noted. The setup that passed stays as it is. Finish now."
         self.done = "gave up: " + reason[:1000]
         return "Noted. Finish now."
 
     def missing(self):
+        if self.kept and not self.done:
+            return "Connect the sign-in service and call try_setup, or call give_up with the reason why it cannot be connected."
         return None if self.done else "The app is not set up yet. Call try_setup, or give_up if it cannot work."
 
     def tools(self):
         return [Tool("try_setup", "Install the app, start it and send the requests. Returns what went wrong, or that it passed.", self.try_setup,
                      {"app": {"type": "object", "description": "How to install it"}, "accounts": {"type": "object", "description": "How to start it, and the requests"},
                       "notes": {"type": "string", "description": "What to tell the tester"}}, ("app", "accounts", "notes")),
-                Tool("give_up", "Stop because this app cannot be set up here.", self.give_up, {"reason": {"type": "string"}}, ("reason",))]
+                Tool("give_up", "Stop because this app, or what is still missing, cannot be set up here.", self.give_up, {"reason": {"type": "string"}}, ("reason",))]
 
 
 def language(snapshot):
@@ -75,6 +81,8 @@ def run(client, snapshot, folder, send=sys.stdout, answers=sys.stdin):
     start = [{"role": "system", "content": prompt(language(snapshot))},
              {"role": "user", "content": "Set up this project. Start with its README, then how it starts, signs people up and signs them in."}]
     summary = loop.run(client, "setup", start, [*FileTools(snapshot).tools(), *attempts.tools()], folder, max_turns=90, missing=attempts.missing)
-    summary["result"] = attempts.done or summary["stopped"]
+    summary["result"] = attempts.done or ("passed" if attempts.kept else summary["stopped"])
+    if attempts.reason:
+        summary["left_out"] = attempts.reason
     print(json.dumps({"summary": summary}), file=send, flush=True)
-    return attempts.done == "passed"
+    return summary["result"] == "passed"

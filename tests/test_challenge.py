@@ -215,6 +215,12 @@ class ChallengeTests(unittest.TestCase):
             self.assertIn("Email is not set up", known["notes"])
             (folder / "1.json").write_text(json.dumps({"ok": True, "accounts": {**accounts, "env": {"SMTP_PORT": "1025"}}, "notes": "Notes. "}))
             self.assertIn("/bughunter-mail/usera@example.com", second_opinion.about(folder.parent)[1]["notes"])
+            self.assertNotIn("bughunter-signin", second_opinion.about(folder.parent)[1]["notes"])
+            (folder / "1.json").write_text(json.dumps({"ok": True, "accounts": {**accounts, "env": {"OIDC_ISSUER": "http://127.0.0.1:1026"}}, "notes": "Notes. "}))
+            self.assertIn("/bughunter-signin/usera@example.com", second_opinion.about(folder.parent)[1]["notes"])
+            for number in range(2, 12):  # After a reminder, more than one setup can have passed. The last one counts.
+                (folder / f"{number}.json").write_text(json.dumps({"ok": number != 11, "accounts": accounts, "notes": f"Try {number}. "}))
+            self.assertTrue(second_opinion.about(folder.parent)[1]["notes"].startswith("Try 10."))
 
     def groups(self, findings, limit=None, role=None):
         """Which model got which claims, in order, without asking one."""

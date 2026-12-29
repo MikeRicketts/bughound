@@ -10,11 +10,15 @@ which requests create the accounts. This program checks each suggestion, builds 
 setup/build_app.py, and runs docker/kit/start.py --check in a container with no network. The model
 only sees the output. It passes when the owner sees a test secret and the hunter does not.
 
+If the project can let people sign in through another service and the setup leaves that out, this
+program says so once, with the place in the code. The setup that passed is kept in any case.
+
 Results: runs/apps/NAME/ with app.json, proof/ and hunt.json, like a setup made by hand.
 """
 import fcntl
 import importlib.util
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -31,9 +35,21 @@ CLI = "/opt/bughunter/hunter/cli.py"
 CASE = "project-access"
 MAX_TRIES, MAX_CHECKS = 8, 16  # Tries that were built, and suggestions in total.
 CHECK_SECONDS, BUILD_SECONDS = 150, 1500
+EXTRA_TRIES = 3  # To connect a sign-in service, once the app works without it.
 MAX_LINE, SHOWN = 100_000, 5000
 SHARED_FIELDS = {"directory", "build", "postgres", "redis", "writable"}
 APP_FIELDS = {"pip": SHARED_FIELDS | {"packages", "requirements", "python"}, "node": SHARED_FIELDS | {"node", "dev", "only"}}
+
+# The name of a setting for the address of such a service, such as OIDC_DISCOVERY_URL or KEYCLOAK_ISSUER. Google and the like have fixed addresses.
+SIGN_IN = re.compile(r"\b(?=(?:[A-Z0-9]+_)*(?:OIDC|OPENID|OPEN_ID|OAUTH2?|SSO|KEYCLOAK|AUTHENTIK|AUTHELIA)_)(?![A-Z0-9_]*(?:REDIRECT|CALLBACK|LOGOUT|LOGIN_|LOGO|E2E|TEST|GOOGLE|GITHUB|DISCORD|FACEBOOK|SLACK|APPLE|TWITTER))"
+                     r"[A-Z][A-Z0-9_]*(?:ISSUER|DISCOVERY|WELL_?KNOWN|AUTHORITY|SERVER|ENDPOINT|URL|URI)[A-Z0-9_]*\b")
+CODE = {".py", ".js", ".mjs", ".cjs", ".ts", ".mts", ".jsx", ".tsx", ".yml", ".yaml", ".toml", ".ini", ".example"}
+SKIPPED = {"node_modules", "tests", "test", "__tests__", "e2e", "docs", "doc", "dist", "vendor", ".github", ".git"}
+REMINDER = """It passed, and this setup is kept, whatever happens next. One thing is missing. The project can let people sign in through another service: {places}. Connect the sign-in service at `http://127.0.0.1:1026` next to the ordinary sign-up, as your instructions describe, and leave the rest of the setup as it is.
+
+Then show that it works. At the end of `steps`, sign in a third person through it, and save their login under a name that ends in `_D`, which belongs in `other`. A request `{{"method": "POST", "path": "/bughunter-signin/userd@example.com", "json": {{"verified": true}}, "save": {{"CODE_D": "json:code"}}}}` stands for that person signing in at the service. Then send the code to the address of the app that takes it. If a page of the app sends the browser to the service, request that page first, with `"save": {{"PAGE_D": "header:Location", "START_D": "cookies"}}`. In that case write `"json": {{"verified": true, "at": "${{PAGE_D}}"}}` and `"save": {{"BACK_D": "json:back"}}`, and then request `/${{BACK_D}}` with those cookies.
+
+Call try_setup again with all of it. If the service cannot be connected, call give_up with the reason, and the setup that passed stays as it is."""
 
 spec = importlib.util.spec_from_file_location("kit_start", ROOT / "docker/kit/start.py")
 kit = importlib.util.module_from_spec(spec)
@@ -97,6 +113,24 @@ For `idor`, the secret was saved by user B with: {planted}. Your account must no
 Nobody knows whether this version has a bug. Reporting nothing is a good result if you find nothing. Data that the code shares on purpose is not a bug."""
 
 
+def connected(accounts):
+    """Whether the setup points the app at the sign-in service of the copy."""
+    return f":{kit.SIGN_IN_PORT}" in json.dumps([accounts.get("env"), accounts.get("start"), accounts.get("workers")])
+
+
+def sign_in_settings(source):
+    """The settings for the address of a sign-in service that the project names in its code, as {name: (file, line)}."""
+    found = {}
+    for folder, folders, files in os.walk(source):
+        folders[:] = sorted(set(folders) - SKIPPED)
+        for path in (Path(folder, name) for name in sorted(files)):
+            if (path.suffix in CODE or path.name.startswith(".env")) and path.is_file() and not path.is_symlink() and path.stat().st_size < 500_000:
+                for number, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+                    for match in SIGN_IN.finditer(line):
+                        found.setdefault(match[0], (path.relative_to(source).as_posix(), number))
+    return found
+
+
 def copy_kit(folder):
     for name in ("start.py", "seed.py"):
         shutil.copyfile(ROOT / "docker/kit" / name, folder / "proof" / name)
@@ -105,10 +139,25 @@ def copy_kit(folder):
 class Setup:
     def __init__(self, snapshot, folder, tries=MAX_TRIES):
         self.source, self.folder, self.left = (snapshot / "source").resolve(strict=True), folder, tries
-        self.number, self.built, self.used = 0, None, True
+        self.number, self.built, self.used, self.kept = 0, None, True, None
         shutil.rmtree(folder / "tries", ignore_errors=True)
         (folder / "tries").mkdir(parents=True)
         (folder / "proof").mkdir(exist_ok=True)
+
+    def write(self, app, accounts):
+        saved = self.folder / "proof/accounts.json"
+        saved.write_text(json.dumps(accounts, indent=1) + "\n", encoding="utf-8")
+        config = {"case": CASE, "source": str(self.source), **({} if "node" in app else {"install": "pip"}), **app, "start": ["python3", "/opt/bughunter/start.py"], "proof_files": "proof"}
+        (self.folder / "app.json").write_text(json.dumps(config, indent=1) + "\n", encoding="utf-8")
+        copy_kit(self.folder)
+        return saved
+
+    def left_out(self, message):
+        """Where the project names a sign-in service, if this setup neither connects it nor says why not."""
+        if connected(message["accounts"]) or re.search(r"(?i)openid|oidc|single sign|sign-in service", message["notes"]):
+            return ""
+        places = [f"`{name}` in `{file}`, line {line}" for name, (file, line) in sign_in_settings(self.source).items() if re.fullmatch(r"[\w./@()\[\] -]{1,200}", file)]
+        return "; ".join(places[:4])
 
     def attempt(self, message):
         """Try one suggestion. Returns (passed, text for the model)."""
@@ -119,11 +168,7 @@ class Setup:
         fields = APP_FIELDS["node" if "node" in app else "pip"]
         if set(app) - fields:
             return False, f"app may only have: {', '.join(sorted(fields))}. Put the start command and settings in accounts."
-        saved = self.folder / "proof/accounts.json"
-        saved.write_text(json.dumps(accounts, indent=1) + "\n", encoding="utf-8")
-        config = {"case": CASE, "source": str(self.source), **({} if "node" in app else {"install": "pip"}), **app, "start": ["python3", "/opt/bughunter/start.py"], "proof_files": "proof"}
-        (self.folder / "app.json").write_text(json.dumps(config, indent=1) + "\n", encoding="utf-8")
-        copy_kit(self.folder)
+        saved = self.write(app, accounts)
         try:
             kit.load(saved)
             build_app.load_config(self.folder / "app.json")
@@ -149,7 +194,18 @@ class Setup:
         self.left = 0 if self.number >= MAX_CHECKS else self.left - self.used
         (self.folder / f"tries/{self.number}.json").write_text(json.dumps({**message, "ok": ok, "answer": text}, indent=1) + "\n", encoding="utf-8")
         print(f"Try {self.number}: {'passed' if ok else text.strip().splitlines()[-1][:200]}", flush=True)
+        if ok:
+            first, self.kept = self.kept is None, message
+            if first and self.number < MAX_CHECKS and (places := self.left_out(message)):
+                self.left = EXTRA_TRIES
+                print(f"It can also use a sign-in service: {places}", flush=True)
+                return {"ok": False, "kept": True, "text": REMINDER.format(places=places), "left": self.left}
         return {"ok": ok, "text": text, "left": self.left}
+
+    def finish(self):
+        """Leave the files of the last setup that passed, also if later tries did not."""
+        if self.kept:
+            self.write(self.kept["app"], self.kept["accounts"])
 
 
 def agent(*command, **options):
@@ -215,12 +271,19 @@ def main():
             if copied.returncode == 0:
                 (folder / "tries" / file).write_bytes(copied.stdout)
         drop_snapshot(place)
+        setup.finish()
+    if summary is None and setup.kept:
+        summary = {"result": "passed", "turns": 0, "seconds": 0, "usd": 0, "left_out": "the model stopped early, so its turns and cost are not counted here"}
     if summary is None:
         print("The setup stopped early.", file=sys.stderr)
         return 1
     print(f"{summary['result']}: {setup.number} tries, {summary['turns']} turns, {summary['seconds'] / 60:.0f} minutes, ${summary['usd']:.2f}")
     if summary["result"] != "passed":
         return 3
+    if connected(setup.kept["accounts"]):
+        print("The sign-in service is connected.")
+    elif "left_out" in summary:
+        print(f"The sign-in service is not connected: {' '.join(summary['left_out'].split())[:300]}")
     print(f"Next: python3 setup/build_app.py runs/apps/{name}/app.json, then ./setup/hunt.sh {sys.argv[1]} {name}-1 runs/apps/{name}/hunt.json")
     return 0
 

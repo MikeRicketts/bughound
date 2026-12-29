@@ -104,14 +104,17 @@ MAIL = """The app can send email, and none of it leaves the copy. A GET to `/bug
 NO_MAIL = "Email is not set up in this copy, so nobody gets what the app would send."
 
 
-def sends_mail(accounts):
-    """Whether the setup points the app at the mail server of the copy."""
-    return "1025" in json.dumps([accounts.get("env"), accounts.get("start")])
+SIGN_IN = """People can also sign in through another service (OpenID Connect), which a small stand-in plays here at `http://127.0.0.1:1026`. A POST to `/bughunter-signin/usera@example.com` does not go to the app: it stands for a person who signs in at that service with this address. `"json": {"verified": true}` means that the service tells the app the address is theirs, and `false` that somebody only wrote it down. If the app sends the browser there first, save that address and the cookies of the same answer, as in `{"PAGE": "header:Location", "COOKIE_E": "cookies"}`, and add `"at": "${PAGE}"`. The answer has `code`, and with `at` also `back`: the path with which the person returns to the app, so `"save": {"BACK": "json:back"}` and then a GET to `/${BACK}` with those cookies. Without `at`, send `code` yourself to the address of the app that takes it. In a proof the attacker may use any address with `"verified": false`, but with `true` only one that nobody else has, such as `attacker@example.com`. Let user `a` be the attacker: first refused with their own login, as the control, and then signed in through the service. An app that gives somebody an account only because of an address that was not checked has a bug, if such a service can be connected to it. If that needs a setting that the project warns about, say so in your reason."""
+
+
+def sends_mail(accounts, port="1025"):
+    """Whether the setup points the app at the mail server of the copy, or with ":1026" at the sign-in service."""
+    return port in json.dumps([accounts.get("env"), accounts.get("start")])
 
 
 def about(app):
     """What the reviewer may know about the prepared copy."""
-    tries = [json.loads(path.read_text(encoding="utf-8")) for path in (app / "tries").glob("[0-9]*.json")]
+    tries = [json.loads(path.read_text(encoding="utf-8")) for path in sorted((app / "tries").glob("[0-9]*.json"), key=lambda path: int(path.stem))]
     passed = [item for item in tries if item["ok"]]
     if not passed:
         raise ValueError(f"{app} was not set up by auto_setup.py")
@@ -119,7 +122,7 @@ def about(app):
     names = sorted({name for part in ("steps", "plant") for step in accounts[part] for name in step.get("save", {})})
     workers = "; ".join(f"`{' '.join(command)[:200]}`" for command in accounts.get("workers", []))
     jobs = f"The app's background work is done by {workers}. Give it time with `wait` before you look at the result." if workers else "No separate background worker runs in this copy, so a job that the app only puts in a queue is never done."
-    return accounts, {"notes": f"{passed[-1]['notes'].strip()}\n\n{jobs} {MAIL if sends_mail(accounts) else NO_MAIL}", "names": names}
+    return accounts, {"notes": f"{passed[-1]['notes'].strip()}\n\n{jobs} {MAIL if sends_mail(accounts) else NO_MAIL}" + (f"\n\n{SIGN_IN}" if sends_mail(accounts, ":1026") else ""), "names": names}
 
 
 def waiting(findings):

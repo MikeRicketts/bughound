@@ -50,7 +50,13 @@ ALGORITHMS = ("HS256", "HS384", "HS512")
 PARTS = ("method", "path", "json", "form", "files")
 GONE = (404, 410)
 MAIL = "/bughunter-mail/"  # A request to this address reads the emails that the app sent. docker/kit/start.py answers it, not the app.
+SIGN_IN = "/bughunter-signin/"  # The same for the other service through which people sign in to the app.
 ADDRESS = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)*")
+SETTING = re.compile(r"""([\w-]+)["'\\\]]*\s*[=:]\s*["'\\]*(\w+)""")
+ELSEWHERE = re.compile(r"(?i)oidc|oauth|openid|sso|social|idp|provider|trust|link|connect|merge|danger|unverified")
+ABOUT_PEOPLE = re.compile(r"(?i)oidc|oauth|openid|sso|social|idp|provider|unverified|mail|auth|account|sign_?(in|up)|login|user")
+OURS = "compare with what the project ships, because our own setup sets"
+UNCHECKED = "it needs a sign-in service where somebody can use an email address without showing that it is theirs"
 OWN = {"a": ("{password_a}", "Practice-pass-A1"), "b": ("{password_b}",), "c": ("{password_c}",), "admin": ("{password_admin}",)}
 
 
@@ -150,6 +156,32 @@ def mailbox(step):
     return unquote(step["path"][len(MAIL):]).strip().lower() if step["path"].startswith(MAIL) else None
 
 
+def provider(step):
+    """The address with which this request signs in at the other service, or None if it goes to the app."""
+    return unquote(step["path"][len(SIGN_IN):]).strip().lower() if step["path"].startswith(SIGN_IN) else None
+
+
+def checked(step):
+    """Whether the other service says that the address belongs to the person who signs in there."""
+    return isinstance(step.get("json"), dict) and step["json"].get("verified") is True
+
+
+def trusting(accounts):
+    """Settings of our own setup that let in people whose address nobody checked, as (those about the other service, those about the ordinary sign-up).
+
+    With the first, every app would look open. The second are often what the project ships too, so a person has to compare them."""
+    found = ([], [])
+    ours = json.dumps([[f"{name}={value}" for name, value in (accounts.get("env") or {}).items()], accounts.get("start"), accounts.get("workers")])
+    for name, value in SETTING.findall(ours):
+        if not ABOUT_PEOPLE.search(name) or re.search(r"(?i)tls|ssl|cert|proxy|host|origin", name):
+            continue
+        on, off = value.lower() in ("true", "1", "yes", "on", "always"), value.lower() in ("false", "0", "no", "off", "none", "never")
+        checks, skips = re.search(r"(?i)verif|confirm|check", name), re.search(r"(?i)skip|disable|ignore|bypass", name)
+        if on and (checks and skips or re.search(r"(?i)trust|link|connect|merge|danger|unverified", name)) or off and checks and not skips:
+            found[not ELSEWHERE.search(name)].append(f"{name}={value}")
+    return found
+
+
 def addresses(value):
     """Every email address in part of a request, also inside a link."""
     text = json.dumps(value)
@@ -167,15 +199,51 @@ def whose_mail(steps, accounts):
     for address in addresses(accounts):
         people.setdefault(address, {"?"})
     for step in steps:
-        for address in [mailbox(step)] if mailbox(step) else addresses([step.get("json"), step.get("form")]) if passwords(step) else []:
+        for address in [mailbox(step)] if mailbox(step) else [provider(step)] if provider(step) and checked(step) else addresses([step.get("json"), step.get("form")]) if passwords(step) else []:
             people.setdefault(address, set()).add(step["as"])
     return people
+
+
+def others_say(steps, attacker, accounts):
+    """whose_mail, without what the attacker claims: opening a mailbox, or signing in with an address, does not make it theirs."""
+    return whose_mail([step for step in steps if not ((mailbox(step) or provider(step)) and step["as"] in (attacker, "visitor"))], accounts)
+
+
+def check_sign_in(proof, accounts, need):
+    """At the other service anybody may write any address, but it is only checked for its owner. And nobody uses the way back to the app that somebody else got."""
+    attacker, steps = proof["attacker"], proof["steps"]
+    people, saved, claims = others_say(steps, attacker, accounts), {}, False
+    codes = {name: owner(name, accounts) or "the prepared accounts" for step in [*accounts.get("steps", []), *accounts.get("plant", [])] if provider(step) for name in step.get("save", {})}
+    for number, step in enumerate(steps, 1):
+        where, address, who, body = f"request {number}: ", provider(step), step["as"], step.get("json")
+        taken = sorted(name for name in set(USED.findall(json.dumps({key: value for key, value in step.items() if key != "save"}))) & set(codes) if codes[name] != who)
+        need(not taken, f"{where}{taken and taken[0]} comes from the sign-in of {taken and codes[taken[0]]}, so only they can use it")
+        saved.update({name: who for name in step.get("save", {})})
+        if address is None:
+            continue
+        codes.update({name: who for name in step.get("save", {})})
+        need(ADDRESS.fullmatch(address), f"{where}write the address itself after {SIGN_IN}, such as {SIGN_IN}usera@example.com")
+        need(step.get("method", "POST") == "POST" and not set(step) - {"as", "method", "path", "json", "save", "wait", "note"} and isinstance(body, dict) and type(body.get("verified")) is bool and not set(body) - {"verified", "at"},
+             f'{where}signing in at the other service takes only as, path, json, save, wait and note, and in json only "verified" (true or false) and "at"')
+        need(who != "visitor", f"{where}a visitor signs in nowhere. Use a letter for somebody who signs in")
+        strange = sorted(name for name in USED.findall(json.dumps(body)) if saved.get(name) != who)
+        need(not strange, f"{where}{strange and strange[0]} was not saved by {who}. Whoever signs in starts at the app themselves")
+        others = people.get(address, set()) - {attacker}
+        if who != attacker:
+            need(checked(step), f"{where}only the attacker may use an address that nobody checked")
+        elif checked(step):
+            need(not others and (attacker in people.get(address, set()) or address.startswith("attacker")),
+                 f'{where}{address} is not the attacker\'s, so no service would call it checked for them. Write "verified": false, or use the address with which only they sign up, or a new one that starts with attacker, such as attacker@example.com')
+        else:
+            claims = claims or bool(others)
+    weak = trusting(accounts)[0] if claims else []
+    need(not weak, f"our own setup sets {', '.join(weak)}, which lets in people whose address nobody checked, so it would say nothing about the project")
 
 
 def check_mail(proof, accounts, at, need):
     """The attacker may only read their own emails, and may not use what came in somebody else's."""
     kind, attacker, steps = proof["kind"], proof["attacker"], proof["steps"]
-    people = whose_mail([step for step in steps if not (mailbox(step) and step["as"] in (attacker, "visitor"))], accounts)  # Reading it does not make it theirs.
+    people = others_say(steps, attacker, accounts)
     secret = {name: "the prepared accounts" for step in [*accounts.get("steps", []), *accounts.get("plant", [])] if mailbox(step) for name in step.get("save", {}) if owner(name, accounts) != attacker}
     for number, step in enumerate(steps, 1):
         where, address = f"request {number}: ", mailbox(step)
@@ -231,6 +299,8 @@ def tidy(proof, accounts):
     proof, changed = copy.deepcopy(proof), []
     steps, attacker = proof["steps"], proof.get("attacker")
     signed = {name for step in steps for name, place in (step.get("save") or {}).items() if "CSRF" not in name and (LOGIN.search(name) or SIGNS_IN.search(str(place)))}
+    # Somebody who signs in through the other service is not signed in to the app yet. With a login, the app would connect the two accounts instead.
+    elsewhere_in = {name for step in steps if provider(step) is not None for name in [*USED.findall(json.dumps(step.get("json"))), *(step.get("save") or {})]}
     ways = {}
     for step in accounts.get("checks", []):
         people = {owner(name, accounts) for name in carried(step)}
@@ -238,8 +308,10 @@ def tidy(proof, accounts):
             ways.setdefault(people.pop(), step["headers"])
     for number, step in enumerate(steps, 1):
         headers = step.get("headers") or {}
-        if mailbox(step) is not None:
-            continue  # An email needs no login.
+        if mailbox(step) is not None or provider(step) is not None:
+            continue  # These do not go to the app, so they need no login.
+        if elsewhere_in & {*USED.findall(json.dumps([step["path"], step.get("json"), step.get("form")])), *(step.get("save") or {})}:
+            continue
         if step.get("other_site") and {key.lower() for key in ways.get(step["as"], {})} != {"cookie"}:
             continue  # A browser only adds cookies.
         elsewhere = signed & set(USED.findall(json.dumps([step["path"], step.get("json"), step.get("form")])))  # Such as a new token in the body.
@@ -343,6 +415,7 @@ def check(proof, accounts):
     at = deciding[0]
     last, mine = steps[at], [step for step in steps if step["as"] == attacker]
     check_mail(proof, accounts, at, need)
+    check_sign_in(proof, accounts, need)
     controls = [n for n, step in enumerate(steps) if step.get("control")]
     holders = dict(prepared)
     for step in steps:
@@ -757,6 +830,8 @@ def run(proof, accounts, ask, new_mark):
             return {**result, "reason": f"Copy {number}, {reason}"}
         result["copies"] = number
         after.append(answers[at]["status"])
+        if any(provider(step) and not checked(step) for step in proof["steps"]) and UNCHECKED not in result["notes"]:
+            result["notes"] += [UNCHECKED, *(f"{OURS} {', '.join(names)}" for names in trusting(accounts)[1:] if names)]
         if extra and number == 2:
             result["notes"].append("a visitor without an account sees it too" if seen(proof["kind"], answers[-1]) else "a visitor without an account does not see it")
     if proof["kind"] in ("removed", "other_site"):
