@@ -5,12 +5,12 @@ point it at a project it has never seen. It finds real security bugs, proves the
 on a local copy, and writes a report the developers can act on. A human reviews and
 privately submits results. `BLUEPRINT-REPO.md` is the design; current operator
 instructions take precedence and stages require approval.
-## State on 2026-12-26
-- One command, `setup/scan.py`, takes a Python web app from its GitHub address to a ranked
-  list and draft reports. `README.md` lists what works and what is new.
+## State on 2026-12-29
+- One command, `setup/scan.py`, takes a Python or Node web app from its GitHub address
+  to a ranked list and draft reports. `docs/status.md` lists what works and what is new.
 - DeepSeek reads. Kimi checks every finding rated critical, high or medium, proven or not.
   Plain code decides what is proven.
-- It has proven 55 findings on local copies of ten real projects. A person still has to
+- It has proven 91 findings on local copies of twelve real projects. A person still has to
   check them. None has been reported.
 - Container foundation is isolated and fail-closed. Targets use `runsc`; only
   manager has the Docker socket, no container has a GPU, and only agent has

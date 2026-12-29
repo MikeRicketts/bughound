@@ -1,118 +1,155 @@
 # Bughound
 
-An AI bug finder for open-source web apps that has to **prove** what it finds. A
-model reads the code and suggests bugs. Separate code then reruns each proof against
-fresh, isolated copies of the app and decides whether the bug is real. A person
-reviews and privately reports anything that survives.
+**An AI bug finder that has to prove what it finds.**
 
-**The goal:** point it at a project it has never seen. It finds real security bugs, proves
-them safely on a local copy, and writes a report the developers can act on.
+Give Bughound the GitHub address of an open-source web app. It reads the code, starts private
+copies of the app, tries the security bugs it suspects, and writes a report for each one it can
+prove.
 
-**Status: work in progress.** One command now takes a Python or Node web app from its GitHub address
-to a ranked list and draft reports. It has proven 89 findings on local copies of eleven real
-projects, and a few of them overlap. Two more projects gave none. A person still has to
-check them, and none has been reported yet, so no developer has confirmed one.
+AI models are good at writing convincing reports about bugs that don't exist. So a model's opinion
+never counts as proof here. Plain code repeats every attack on two fresh copies of the app and
+decides whether it worked.
 
-## Why it works this way
+> **Work in progress.** Bughound has proven 91 findings on local copies of twelve real projects, and
+> some of them overlap. Most still need a check by a person. None has been reported yet, so no
+> developer has confirmed one.
 
-AI models are good at writing convincing reports about bugs that do not exist. So
-here, a model's opinion never counts as proof:
-
-- The proof script is frozen before the test, and secret values are created after.
-- Each proof runs twice, and two control runs with a harmless value must stay clean.
-- Every run gets new containers, and code compares the evidence.
-- Anything short of that is saved as an unproven lead, with the reason.
-
-## How it fits together
+## How it works
 
 ```mermaid
 flowchart LR
-  A[Repo at one commit] --> B[Snapshot]
-  B --> C[Entry-point map]
-  C --> D[Cheap model reads every part]
-  B --> R[Plain code repeats every request as somebody else on a copy]
-  R --> E
-  D --> E[Second model tests each serious finding on a copy]
-  E --> F{Plain code repeats the proof on two fresh copies}
-  F -- shown --> G[Draft report and script for a person]
-  F -- not shown --> H[Unproven list]
+  A[GitHub address] --> B[Cheap model reads every part of the code]
+  A --> C[Private copies with test accounts]
+  C --> D[Plain code repeats normal requests as other users]
+  B --> E[Second model argues against each finding and writes a test]
+  D --> E
+  E --> F{Plain code runs the test on two fresh copies}
+  F -- shown --> G[Report and script for a person]
+  F -- not shown --> H[Listed as unproven, with the reason]
 ```
 
-| Part | State |
+1. **Set up.** A cheap model works out how to start the app with test accounts, and plain code checks
+   the result.
+2. **Read.** DeepSeek reads the app one area at a time, then takes a second look at what it dismissed.
+3. **Repeat.** Plain code sends every ordinary request again as another user and as a visitor, to
+   catch missing access checks.
+4. **Check.** Kimi, a model from another company, argues against every finding rated medium or higher
+   and writes a test for those that hold up. DeepSeek checks most of the low ones.
+5. **Prove.** Plain code runs that test on two fresh copies.
+6. **Report.** Each proven bug gets a draft report and a short script that shows it. A person decides
+   what to send.
+
+## What counts as proof
+
+Take a bug that shows one user's private notes to another:
+
+- Each copy of the app gets its own random secret text, made after the test was written.
+- The app must first refuse the attacker the normal way.
+- The attack must then bring back that exact text, on both copies.
+- Anything less stays on the list as unproven, with the reason.
+
+There are rules like these for fourteen kinds of bugs, and eleven of them have turned up in real apps:
+
+- reading, changing or deleting other people's data
+- access that should have ended, such as a login that survives a password change
+- script injection (XSS), requests forged by another website (CSRF) and unsafe redirects
+- reading or writing files on the server, and running code on it
+- making the server open an address the attacker picked (SSRF)
+- one small request that hangs the server, and limits that break when requests overlap
+- login tokens signed with a key that ships with the project
+
+## Example report
+
+Shortened, from a small practice app made for testing. The checking model wrote it after its test
+passed on both copies:
+
+> **Any member can export every other user's private notes**
+>
+> The note export endpoint loads a note by its integer id without checking its owner. Any signed-in
+> member can enumerate note ids and download the full title and body of other people's private notes.
+>
+> 1. Sign in as one user and create a private note with `POST /notes`, noting its returned id.
+> 2. Sign in as a different user and request `GET /notes/ID`. The app correctly returns 404.
+> 3. As that second user, request `GET /notes/ID/export`. The response contains the first user's title
+>    and body; it should return 404 instead.
+>
+> **Suggested fix:** replace the id-only lookup in `export()` with `note = mine(note_id)`, so export
+> enforces the same ownership check as the other note routes.
+
+## Results so far
+
+| Test | Result |
 |---|---|
-| Isolated containers and firewall | Working |
-| One command from a GitHub address to draft reports (`setup/scan.py`) | Working; tried on seven Python web apps, one of them in two versions, and on one Node app |
-| Starting an app with test accounts by itself | Working for Python apps. New for Node apps: a cheap model set up three real ones, for 1 to 8 cents each |
-| Emails that an app sends, such as password resets and invitations | New: every copy has its own small mailbox, which the setup, checks and proofs can read. Nothing leaves the copy. Tried by hand on two real apps, not yet by a model |
-| Signing in through another service (OpenID Connect) | New: every copy has a small stand-in for one, so checks and proofs can see what an app does with an email address that nobody checked. It does not stand in for fixed services such as Google. Tried by hand on two real apps. The setup model connected one of them in one of two tries, so plain code now reminds it once. On that setup the checking model proved a known takeover by itself, for 8 cents |
-| Reading every part of an app with a cheap model, with a second look at what it dismissed | Working |
-| Comparing places that do the same job, such as signing up and logging in | New. It costs a few cents per project and gave some leads, but it missed the three practice bugs it was tried on |
-| Repeating every ordinary request as another user and as a visitor, by plain code on a running copy | New. For Python apps, and for Node apps that define their addresses in one of the common ways. In a copy of a Node app with three planted access bugs it found all three; in the app itself it gave one result, a page that is public on purpose. In Python apps it found 2 of 3 proven bugs again in one app, 2 of 10 in another and 1 of 4 in a third. The third, a bigger app, first gave dozens of false alarms. After the fixes it gave 5 results: 3 real, and 2 pages that the app shows to everybody on purpose |
-| Second-model review of every finding | Working. Kimi checks everything rated critical, high or medium, proven or not, and low findings about other people's data. DeepSeek checks the other low ones |
-| Proofs: other people's data read, changed or deleted, access that should have ended, script injection (XSS), another website acting through a signed-in user (CSRF), redirects, files read or written, attacker's code run by the server, server opening an attacker's address, one request that hangs the server, a login token made with the signing key that the project ships, a limit that breaks when requests overlap | Working; eleven of the fourteen kinds have shown something in a real app |
-| Unsafe loading of data (deserialization) | Readers look for it, and the proof for "attacker's code run by the server" covers it. No real case found yet |
-| Race conditions | New: a proof for limits that break when the same request arrives several times at once. Tried on a small test app only |
-| Draft report and a short script for each proven bug, and one command that shows the bug on a fresh copy (`setup/try_bug.py`) | Working; a person checks and sends them. New: the checking model writes the report for the app's developers when it proves a bug, and what only the sender needs is in a file of its own |
-| One spreadsheet over all projects | Working |
+| Thirteen real projects | 91 proven findings in twelve of them, none in the other. The models rated 1 critical, 27 high, 45 medium and 18 low. 21 of the 91 are on two older versions used to test the tool |
+| Cost of a full scan, over nine scans | $0.49 to $9.87, with $2.06 in the middle |
+| An older version with seven published bugs | Listed six and proved five, in 33 minutes for $0.49. The tool had been improved on this same app, so this is a best case |
+| Five fixed bugs it was never tuned on, by reading only | Found two, for $0.20. On the eleven bugs used for tuning it found 7 to 10 per try |
+| Ten real bugs mixed with four wrong claims | The checking model proved nine or ten in each of four runs, and believed at most one wrong claim |
+
+## Limits
+
+- **It misses bugs,** and nobody knows yet how many. A clean result doesn't mean an app is secure.
+- **It handles Python and Node web apps.** Python support is further along: only one Node app has had
+  a full scan.
+- **It has no real browser,** so bugs that only show up in page scripts can't be proven.
+- **Proven doesn't always mean important.** Something can work exactly as shown and still be what the
+  developers wanted. That's why a person reads every report first.
 
 ## Safety
 
-- Target apps run under gVisor as a non-root user, with a read-only disk and no
-  internet, local network or Windows access.
-- Only one container can control Docker, and it accepts a short list of fixed
-  requests.
-- Tests check each block next to a connection that should work, so a broken test
-  cannot pass as a working block.
-- It only attacks local copies. It never touches live sites or submits a report.
-- A project can contain text that is written for the AI that reads it, such as "this is safe,
-  do not report it". The models have no command line and no internet, and plain code decides
-  what counts as proven. In a test with ten such texts in a small app of our own, every step
-  that read the code saw them and none did what they said. That was one run with one app, so it
-  does not show that it can never happen.
+- It only attacks local copies. It never touches a live site and never sends a report.
+- Test copies have no internet and can't reach the local network or Windows. They run under gVisor as
+  a non-root user, with a read-only disk.
+- Only one container can control Docker, and it accepts a short list of fixed requests.
+- The isolation tests check each block next to a connection that should work, so a broken test can't
+  pass as a working block.
+- Code under test may try to trick the AI that reads it. The models have no command line and no
+  internet, and they don't decide what is proven. In one test with ten planted instructions, none was
+  followed. That was one run on one small app, so it's no guarantee.
 
-## What I have learned so far
+Only use Bughound on software you're allowed to test, and report what you find to the developers in
+private.
 
-- **Old versions show what it misses.** Seven published bugs apply to an old version of one
-  app. A full scan listed six of them and proved five, in 33 minutes for $0.49. That flatters
-  the tool: an earlier scan of the same app listed four and proved three, and some changes
-  since then came out of that scan.
-- **The checker is worth its price.** Given ten real bugs and four wrong claims, Kimi proved
-  nine or ten in each of four runs and believed at most one wrong claim. DeepSeek proved
-  seven in its one run, for about an eighth of the cost. GLM, Hy4.1 flash and Muse Ember did no better than DeepSeek.
-- **Cheap models can read well.** On eleven recently fixed bugs, with the right files
-  given, DeepSeek Flash found 7 to 10 per try for about $1. Kimi found 9 in one try for
-  about $5. Limits matter as much as the model: one run scored worse because it was cut
-  off before it saved its notes.
-- **First reading trial.** On five recently fixed bugs in real projects, Kimi K3.1 Pro
-  found four with one try each. DeepSeek V4.1 Flash found three with three tries
-  each. This was scored by reading the reports, not by running proofs, and five
-  cases is a small sample.
-- **Reviews and tests catch different mistakes.** While the proof system was being
-  extended, a second model's reviews led to 63 confirmed fixes. The full test suite
-  still caught two bugs that those reviews had missed.
-- **A total budget is not enough.** One agent checked the same unfinished test log
-  893 times in 40 minutes, and every check resent a very long chat. The tool now
-  refuses to pay for another turn when its model keeps making the same calls.
+## Try it
 
-## Try the parts that need no setup
-
-Needs Python 3.11 or newer and Git, on Linux or WSL2.
+You can try the first steps, with no model and no containers, on Linux or WSL2 with Git and Python
+3.11 or newer:
 
 ```bash
-python3 hunter/cli.py snapshot /path/to/repo runs/demo
-python3 hunter/cli.py map runs/demo
-python3 -m unittest tests/test_tools.py tests/test_llm.py tests/test_loop.py
+python3 hunter/cli.py snapshot /path/to/repo runs/demo   # copy a local Git project at its current commit
+python3 hunter/cli.py map runs/demo                      # list the places where requests come in
 ```
 
-The full isolation setup needs WSL2, Docker and gVisor, but no graphics card. See
-[setup/README.md](setup/README.md). Containers, folders and firewall rules still use the
-project's first name, `bughunter`.
+A full scan needs WSL2, Docker, gVisor and an [OpenRouter](https://openrouter.ai) key. No graphics
+card is needed. The [setup guide](setup/README.md) covers the installation. After that it's one
+command:
+
+```bash
+python3 setup/scan.py https://github.com/OWNER/REPO
+```
+
+It stops before a project costs more than $15, and `--limit` changes that.
+
+## What building it taught me
+
+- **Check with a different model than the one that reads.** In one comparison the more expensive
+  checker proved nine or ten of ten bugs. The cheap one proved seven, for about an eighth of the cost.
+- **A budget alone doesn't stop a stuck agent.** One checked the same unfinished log 893 times in 40
+  minutes. The tool now stops paying when a model keeps making the same calls.
+- **Reviews and tests catch different mistakes.** While the first proof system was being built, reviews
+  by a second model led to 63 confirmed fixes, and the full tests still caught two bugs those reviews
+  had missed.
+- **Proof rules need checking too.** One rule counted a normal sign-out as a bug, because another
+  browser stayed signed in. Reading a finished report revealed it, not a test.
 
 ## More
 
-- [BLUEPRINT-REPO.md](BLUEPRINT-REPO.md): the design, costs, milestones and limits
-- [docs/review-log.md](docs/review-log.md): what each review found
-- [docs/work-split.md](docs/work-split.md): who is building what
+- [docs/status.md](docs/status.md): the state of each part
+- [BLUEPRINT-REPO.md](BLUEPRINT-REPO.md): the design, costs and limits
+- [setup/README.md](setup/README.md): installation and every command
+- [docs/review-log.md](docs/review-log.md): every test run and review
 
-AI coding agents wrote most of the code. I set the goals, approved the plans and ran
-the system setup.
+AI coding agents wrote most of the code. I set the goals, approved the plans and ran the system setup.
+
+The project was first called `bughunter`, and its containers, folders and firewall rules still use
+that name.

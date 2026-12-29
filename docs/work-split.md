@@ -48,11 +48,11 @@ and stop to show the operator any bug that looks real.
 
 The goal is in Section 1 of `BLUEPRINT-REPO.md`. The first version of every part is built:
 `setup/scan.py` copies a project, sets it up, reads all of it, checks and proves what it can, and
-writes draft reports. `README.md` lists the state of each part.
+writes draft reports. `docs/status.md` lists the state of each part.
 
 What the numbers say:
 
-- 89 findings proven on local copies of eleven real projects. A person has not checked them yet, and
+- 91 findings proven on local copies of twelve real projects. A person has not checked them yet, and
   none has been reported.
 - On an old version of one app, six of the seven published bugs that apply were listed and five were
   proved, for $0.49. The tool was partly tuned on that app, so this is not a hit rate.
