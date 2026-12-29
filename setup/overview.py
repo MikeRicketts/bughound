@@ -43,6 +43,8 @@ def state(finding):
     """How sure we are. What a person found out by hand counts for more than a model's opinion."""
     if combine.turned_down(finding) and not (finding.get("hand") or {}).get("verdict"):
         return "Turned down"  # Also when our code showed it: the project knows, and does not want to change it.
+    if (finding.get("hand") or {}).get("verdict") == "known":
+        return "Already public"  # Somebody else was faster, also when our code showed it.
     if combine.proven(finding):
         # Our code showed it, and the reviewer then found a place where the project describes it.
         return "Proven" if (finding.get("hand") or {}).get("verdict") or (finding.get("challenge") or {}).get("verdict") != "unsure" else "Maybe intended"
@@ -272,7 +274,7 @@ def write(apps, folder):
         place = folder / "draft-reports" / app["file"][:-3]
         for draft in (Path(finding["draft"]) for finding in app["findings"] if finding.get("draft")):
             place.mkdir(parents=True, exist_ok=True)
-            for source in (draft, draft.with_suffix(".py")):
+            for source in (draft, draft.with_suffix(".py"), draft.with_suffix(".notes.md")):
                 if source.is_file():
                     shutil.copyfile(source, place / source.name)
     detail, last = findings_sheet(apps)

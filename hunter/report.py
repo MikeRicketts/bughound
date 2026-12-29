@@ -183,11 +183,12 @@ def curl(step, payload, secrets=None):
 def _link(data, step):
     """A link to the exact line on GitHub, or just its name."""
     target = data.get("target") or {}
-    where = f"{step['file']}, line {step['line']}"
+    end = step.get("end")
+    where = f"{step['file']}, lines {step['line']} to {end}" if end else f"{step['file']}, line {step['line']}"
     repo = re.match(r"https://github\.com/[\w.-]+/[\w.-]+", str(target.get("repo") or ""))
     if not repo or not re.fullmatch(r"[a-f0-9]{40}", str(target.get("commit") or "")) or not str(step["line"]).isdigit():
         return f"`{where}`" if "`" not in where else text(where)
-    return f"[{text(where)}]({repo[0].removesuffix('.git')}/blob/{target['commit']}/{quote(str(step['file']))}#L{step['line']})"
+    return f"[{text(where)}]({repo[0].removesuffix('.git')}/blob/{target['commit']}/{quote(str(step['file']))}#L{step['line']}{f'-L{end}' if end else ''})"
 
 
 def render_bug(finding, data, about=None):

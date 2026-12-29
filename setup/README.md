@@ -1,5 +1,8 @@
 # Setup guide
 
+The project is called Bughound since 2026-12-29. Its distro, folder, containers, networks, volumes and firewall rules keep
+the first name, `bughunter`. Do not rename those: the installed firewall and its check expect them.
+
 ## What is in here
 
 - **To scan a project:** go to [One command for a whole project](#one-command-for-a-whole-project).
@@ -432,7 +435,12 @@ are missing from the areas. If the app cannot be set up, the findings are only c
 on the running copy.
 
 For every bug that was proven, and that nothing in the project's own guides explains, it writes a draft report and a script
-that shows the bug on a local copy: `runs/hunts/NAME-all/reports/ID.md` and `ID.py`. The script is short enough to read: it has
+that shows the bug on a local copy: `runs/hunts/NAME-all/reports/ID.md` and `ID.py`. The report is for the app's developers and
+answers what they ask first: what is wrong and what it leads to, why it happens, how to see it by hand, who is at risk, and how
+to fix it. The checking model writes it right after its proof, while it still knows the code. Plain code only refuses what no
+developer can use, such as names from our test setup or a line that is not in the project, and adds the version, the links and
+the script. For older lists without such a text, the parts come from the finding itself. `ID.notes.md` is for you alone: what to
+do before you send it, every request of the proof, and the lines of code. The script is short enough to read: it has
 one line for each request, and only the helpers that this bug needs. `python3 setup/drafts.py runs/hunts/NAME-all` writes missing
 ones for an older list, for free.
 
@@ -646,6 +654,11 @@ requests come one after the other breaks when they come at the same moment; this
 without the signing key that our setup normally gives it, so the app uses its own default. The key must stand in a file of the
 project that is no test or example, and the same token signed with a random key must be refused. It covers tokens of the common
 JWT kind that are sent in a header (HS256, HS384, HS512), not the signed session cookies of Flask or Django.
+
+`ended` needs a request that really ends the access: if the app refuses it, nothing has ended. A sign-out only ends the login
+that signs out, because most apps rightly keep other browsers signed in. So the owner signs out with the very login that the
+attacker has, as if it was copied from that browser, and that login must still work afterwards. A sign-out from all devices, a new
+password or a deleted account should end every login, so there the attacker may have a login of their own.
 
 `removed` shows that the attacker deletes something of somebody else. First the attacker tries the normal way and is refused, and the
 owner still sees the data, because some apps answer a refusal and a deletion alike. After that only the attacker sends requests, and

@@ -52,7 +52,7 @@ writes draft reports. `README.md` lists the state of each part.
 
 What the numbers say:
 
-- 75 findings proven on local copies of eleven real projects. A person has not checked them yet, and
+- 89 findings proven on local copies of eleven real projects. A person has not checked them yet, and
   none has been reported.
 - On an old version of one app, six of the seven published bugs that apply were listed and five were
   proved, for $0.49. The tool was partly tuned on that app, so this is not a hit rate.

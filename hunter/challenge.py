@@ -97,7 +97,7 @@ Every kind has a form below: a whole proof of an imaginary app, one request per 
 
 - `read`: somebody else saves the mark in private data, in one request only. Control: the attacker asks for it where the app protects it, and does not get it. Somebody who may see it sends that very same request and gets it, so that the comparison is about the same data. Deciding: the attacker gets it elsewhere.
 [[read]]
-- `ended`: the owner and the attacker are two letters, even on the same account, and the attacker signs in with the old password themselves, so `needs` stays empty. Control: `a` or `b`, who has no part in this, with their prepared login. For a share or a role that should end, the attacker has it first in the same way.
+- `ended`: the owner and the attacker are two letters, even on the same account, and the attacker signs in with the old password themselves, so `needs` stays empty. Control: `a` or `b`, who has no part in this, with their prepared login. For a share or a role that should end, the attacker has it first in the same way. A sign-out rightly leaves other browsers signed in, so when only a sign-out should end the access, the owner sends it with the login that the attacker saved, as if it was copied from that browser. The request that ends the access must work.
 [[ended]]
 - `write`: the same page shows the mark to the same person only after the attack, and nobody but the attacker sends the mark. Control: the app refuses this attacker for the same thing: that page, the address of the attack, or the same record. If the app lets everybody add this on purpose, it is no bug.
 [[write]]
@@ -138,7 +138,33 @@ One kind shows that a signing key which the project ships opens every account, w
 
 `{b64:TEXT:b64}` becomes TEXT in base64, after the values are put in. Paths in `/tmp` start with a slash already: write `../../../..{outside_file}`.
 
-If the attacker must know something that cannot be guessed, such as a file name, name it in `needs` with how they get it. It cannot be a login. Some claims cannot be proven here, for example without an outside service. Then judge them without a proof and say why.""")
+If the attacker must know something that cannot be guessed, such as a file name, name it in `needs` with how they get it. It cannot be a login. Some claims cannot be proven here, for example without an outside service. Then judge them without a proof and say why.
+
+## The report
+
+When a proven claim holds, give `judge` its `report` as well. It goes to the app's developers, often volunteers with little time. They know the app, but not you or your test. After the first lines they must know what is wrong and what it leads to, and after the rest how to see it themselves, who is at risk and what to change. Each report is read alone, so do not point to another one. Write it like a person who explains it to a colleague: plain sentences, every fact once, no list of possible harm. Say only what you tested or read, and be open about what the attacker needs first and cannot do. Plain code adds the version, the links and a script with your requests, so leave out the test accounts, `{mark}`, `${NAMES}` and the names of your tools. The parts:
+
+- `title`: the problem in one line.
+- `problem`: two or three sentences: what goes wrong, and what somebody can do because of it.
+- `cause`: which check is missing or wrong, and why the request gets through. Name the places with their full path, as in `app/export.py:12`.
+- `steps`: what a developer does by hand on an ordinary installation, from signing in to the result. They must show the very problem of the title, and nothing that an app may do on purpose. Name pages and buttons where the app has them, and a request where it has none. The last step says what they get, and what the app should do instead.
+- `impact`: who is affected, what the attacker needs, what they get, and where it ends.
+- `fix`: the smallest change that closes it, and other places with the same gap if you saw them.
+
+For the imaginary app:
+
+```json
+{"title": "Any signed-in user can export other people's private notes",
+ "problem": "The export page does not check who a note belongs to. Anybody with an account can download every private note by counting through the note numbers.",
+ "cause": "`export_note()` in `app/export.py:12` loads the note by its number alone. The normal page goes through `own_note()` in `app/notes.py:30`, which also compares the owner.",
+ "steps": ["Sign in as one user, save a private note and look up its number in the address.", "Sign in as another user and open `/notes/NUMBER`. The app answers 404, as it should.", "As that second user, open `/export?note=NUMBER`. The note downloads. The app should answer 404 here too."],
+ "impact": "Every private note is readable by anybody who can sign up, which is open by default. Notes cannot be changed or deleted this way.",
+ "fix": "Load the note with `own_note()` in `export_note()`. The print page in `app/export.py:40` has the same gap."}
+```""")
+REPORT = ("title", "problem", "cause", "steps", "impact", "fix")
+LONGEST_REPORT = 8_000  # Far above what one needs. It only stops a report that nobody would read.
+PLACE = re.compile(r"(?<![\w./:@-])((?:[\w./@+-]|\[[\w.]+\]|\(\w+\))+\.[A-Za-z]\w*):(\d+)(?:-(\d+))?(?!\w)")  # app/export.py:12 or app/export.py:12-15
+OURS = re.compile(r"\{(?:mark|number2?|secret|token|wrong_token|inside_port|outside_file|made_file)\}|\$\{[A-Z][A-Z0-9_]*\}|Practice-pass\S*|\S*bughunter\S*|\buser[ab]@example\.com|`?\b(?:try_requests|prove|judge)`|\b[Cc]laim \d+")
 STEP = {"type": "object", "required": ["as", "path"], "properties": {
     "as": {"type": "string", "enum": ["visitor", "a", "b", "admin", "c", "d", "e", "f", "g", "h"], "description": "Who sends it. It adds no login"},
     "method": {"type": "string"}, "path": {"type": "string"},
@@ -165,6 +191,7 @@ class Review:
     def __init__(self, files, findings, live=None):
         self.files, self.findings, self.live = files, findings, live
         self.verdicts, self.tests, self.proofs, self.tried, self.worked = {}, {}, {}, {}, []
+        self.asked = {}  # How often the report of a proven claim was missing or refused.
 
     def _number(self, claim):
         if not 1 <= claim <= len(self.findings):
@@ -216,7 +243,26 @@ class Review:
         left = PROOFS_PER_FINDING - self.tried[claim]
         return f"NOT PROVEN. {answer['reason']}\n{changed}{left} tries left for this claim.\n\nThe answers:\n{answer['answers'][-12_000:]}"
 
-    def judge(self, claim, verdict, reason, severity, trace=None, known_as=""):
+    def written(self, report):
+        """The report as it goes into the draft. The model wrote it for people, so only what a program can see is checked."""
+        if not isinstance(report, dict) or not isinstance(report.get("steps"), list) or not all(isinstance(part, str) and part.strip() for name in REPORT for part in (report["steps"] or [""] if name == "steps" else [report.get(name)])):
+            raise ToolError(f"it needs {', '.join(REPORT)}, each filled in, and steps as a list of sentences")
+        report = {name: [step.strip() for step in report[name]] if name == "steps" else report[name].strip() for name in REPORT}
+        whole = "\n".join([*(report[name] for name in REPORT if name != "steps"), *report["steps"]])
+        if len(whole) > LONGEST_REPORT:
+            raise ToolError("it is too long for somebody with little time. Say every fact once, and only what they need")
+        if ours := OURS.search(whole):
+            raise ToolError(f"the developers do not know {ours[0]}, which belongs to our test. Say it in their words")
+        for name, line, end in PLACE.findall(whole):
+            try:
+                there = len((self.files.text(self.files.resolve(name)) or "").splitlines()) >= int(end or line) >= int(line) > 0
+            except (OSError, ToolError):
+                there = False
+            if not there:
+                raise ToolError(f"{name}:{line}{end and '-' + end} is not in the project. Give the full path and the right line")
+        return report
+
+    def judge(self, claim, verdict, reason, severity, trace=None, known_as="", report=None):
         self._number(claim)
         if verdict not in VERDICTS or severity not in SEVERITIES:
             raise ToolError(f"verdict must be one of {', '.join(VERDICTS)}, and severity one of {', '.join(SEVERITIES)}")
@@ -231,9 +277,18 @@ class Review:
             raise ToolError("wrong needs a test with try_requests, or the exact line that stops it in trace. Otherwise the answer is unsure")
         if verdict == "wrong" and claim in self.proofs:
             raise ToolError("you proved this claim. If the project says that it is intended, answer unsure and give the place where it says so")
+        earlier = self.verdicts.get(claim, {}).get("report")
         self.verdicts[claim] = {"verdict": verdict, "reason": reason[:3000], "severity": severity, "trace": trace or [], "tests": self.tests.get(claim, []), "known_as": known_as, "proof": self.proofs.get(claim)}
+        said = "Saved. "
+        if verdict == "holds" and claim in self.proofs:  # The verdict counts either way. A report that is missing is asked for once.
+            try:
+                self.verdicts[claim]["report"] = self.written(report) if report or not earlier else earlier
+                self.asked[claim] = 2
+            except ToolError as error:
+                self.asked[claim] = self.asked.get(claim, 0) + 1
+                said = f"Saved, but without the report: {error}. " if report else said
         left = self.missing()
-        return "Saved. " + (left or "All claims are judged.")
+        return said + (left or "All claims are judged.")
 
     def keep_proven(self):
         """A reviewer that ran out of turns right after a proof must not take the proof with it. Whether the app intends this is still open."""
@@ -244,7 +299,8 @@ class Review:
 
     def missing(self):
         left = [str(n) for n in range(1, len(self.findings) + 1) if n not in self.verdicts]
-        return f"Still to judge: claim {', '.join(left)}." if left else None
+        unwritten = [str(claim) for claim, times in sorted(self.asked.items()) if times == 1 and self.verdicts[claim]["verdict"] == "holds"]
+        return " ".join(filter(None, (f"Still to judge: claim {', '.join(left)}." if left else "", f"Claim {', '.join(unwritten)} is proven, so its developers get a report: call `judge` for it once more, with `report`." if unwritten else ""))) or None
 
     def tools(self):
         claim = {"type": "integer", "description": "Number of the claim"}
@@ -253,7 +309,9 @@ class Review:
                        "severity": {"type": "string", "enum": list(SEVERITIES)},
                        "known_as": {"type": "string", "description": "ID from maybe_known, only if its title clearly describes this same problem"},
                        "trace": {"type": "array", "description": "The lines that decide it", "items": {"type": "object", "properties": {
-                           "file": {"type": "string"}, "line": {"type": "integer"}, "code": {"type": "string"}}, "required": ["file", "line", "code"]}}},
+                           "file": {"type": "string"}, "line": {"type": "integer"}, "code": {"type": "string"}}, "required": ["file", "line", "code"]}},
+                       **({"report": {"type": "object", "description": "For a proven claim that holds: the report for the app's developers", "required": list(REPORT), "properties": {
+                           name: {"type": "array", "items": {"type": "string"}} if name == "steps" else {"type": "string"} for name in REPORT}}} if self.live else {})},
                       ("claim", "verdict", "reason", "severity"))]
         if self.live:
             found.append(Tool("try_requests", "Send requests to a fresh copy of the app and see the answers.", self.try_requests,

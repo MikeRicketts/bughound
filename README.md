@@ -1,6 +1,6 @@
-# Bughunter
+# Bughound
 
-An AI bug hunter for open-source web apps that has to **prove** what it finds. A
+An AI bug finder for open-source web apps that has to **prove** what it finds. A
 model reads the code and suggests bugs. Separate code then reruns each proof against
 fresh, isolated copies of the app and decides whether the bug is real. A person
 reviews and privately reports anything that survives.
@@ -9,8 +9,8 @@ reviews and privately reports anything that survives.
 them safely on a local copy, and writes a report the developers can act on.
 
 **Status: work in progress.** One command now takes a Python or Node web app from its GitHub address
-to a ranked list and draft reports. It has proven 75 findings on local copies of eleven real
-projects, and a few of them overlap. A twelfth project gave none. A person still has to
+to a ranked list and draft reports. It has proven 89 findings on local copies of eleven real
+projects, and a few of them overlap. Two more projects gave none. A person still has to
 check them, and none has been reported yet, so no developer has confirmed one.
 
 ## Why it works this way
@@ -52,7 +52,7 @@ flowchart LR
 | Proofs: other people's data read, changed or deleted, access that should have ended, script injection (XSS), another website acting through a signed-in user (CSRF), redirects, files read or written, attacker's code run by the server, server opening an attacker's address, one request that hangs the server, a login token made with the signing key that the project ships, a limit that breaks when requests overlap | Working; eleven of the fourteen kinds have shown something in a real app |
 | Unsafe loading of data (deserialization) | Readers look for it, and the proof for "attacker's code run by the server" covers it. No real case found yet |
 | Race conditions | New: a proof for limits that break when the same request arrives several times at once. Tried on a small test app only |
-| Draft report and a short script for each proven bug, and one command that shows the bug on a fresh copy (`setup/try_bug.py`) | Working; a person checks and sends them |
+| Draft report and a short script for each proven bug, and one command that shows the bug on a fresh copy (`setup/try_bug.py`) | Working; a person checks and sends them. New: the checking model writes the report for the app's developers when it proves a bug, and what only the sender needs is in a file of its own |
 | One spreadsheet over all projects | Working |
 
 ## Safety
@@ -105,7 +105,8 @@ python3 -m unittest tests/test_tools.py tests/test_llm.py tests/test_loop.py
 ```
 
 The full isolation setup needs WSL2, Docker and gVisor, but no graphics card. See
-[setup/README.md](setup/README.md).
+[setup/README.md](setup/README.md). Containers, folders and firewall rules still use the
+project's first name, `bughunter`.
 
 ## More
 

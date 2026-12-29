@@ -818,6 +818,40 @@ class TidyTests(unittest.TestCase):
         with self.assertRaisesRegex(confirm.ProofError, "request 2 ends the access and is sent as c.*two letters"):
             confirm.check(proof, self.ACCOUNTS)
 
+    def test_a_sign_out_only_ends_the_login_that_signs_out(self):
+        def proof(login="A", saved=None, **out):
+            made = copy.deepcopy(ENDED)
+            made["steps"][0]["save"] = saved or {"OLD_LOGIN": "json:t"}
+            made["steps"][1] = {"as": "a", "method": "POST", "path": "/logout", "headers": key(login) if len(login) == 1 else {"X-Key": "${%s}" % login}, "ends": True, **out}
+            return made
+        with self.assertRaisesRegex(confirm.ProofError, "rightly leaves another one signed in. So request 2 must sign out the very login .* a sends it with the login that c saved"):
+            confirm.check(proof(), self.ACCOUNTS)  # Two browsers, and only one of them signs out.
+        confirm.check(proof("OLD_LOGIN"), self.ACCOUNTS)
+        both = {"OLD_COOKIE": "cookies", "OLD_LOGIN": "json:t"}
+        confirm.check(proof("OLD_COOKIE", both), self.ACCOUNTS)  # The token came with the cookie that signs out.
+        for more in ({"path": "/logout-all"}, {"path": "/users/sign_out/everywhere"}, {"path": "/logout?scope=global"}, {"json": {"scope": "global"}}, {"path": "/sessions/others/logout"}):
+            with self.subTest(more=more):  # This one should end every login.
+                confirm.check(proof(**more), self.ACCOUNTS)
+        for path in ("/allauth/logout", "/install/signout", "/api/log_off", "/auth/logoff?next=/", "/Account/LogOut"):
+            with self.subTest(path=path), self.assertRaisesRegex(confirm.ProofError, "very login"):
+                confirm.check(proof(path=path), self.ACCOUNTS)
+        changed = proof()
+        changed["steps"].insert(1, copy.deepcopy(ENDED["steps"][1]))  # A new password should end the other logins too.
+        confirm.check(changed, self.ACCOUNTS)
+        borrowed = copy.deepcopy(ENDED)
+        borrowed["steps"][1]["headers"] = {"X-Key": "${OLD_LOGIN}"}
+        with self.assertRaisesRegex(confirm.ProofError, "is a login of the attacker"):
+            confirm.check(borrowed, self.ACCOUNTS)  # Only a sign-out may use it.
+
+    def test_a_refused_change_ends_nothing(self):
+        at = confirm.check(ENDED, self.ACCOUNTS)
+        for status, words in ((200, None), (302, None), (400, "the app refused it with 400, so nothing has ended"), (405, "refused it with 405"), (500, "a crash proves nothing")):
+            with self.subTest(status=status):
+                answers = copy.deepcopy(GOOD["ended"])
+                answers[1]["status"] = status
+                reason = confirm.judge(ENDED, at, answers, self.ACCOUNTS)[0]
+                self.assertIn(words, reason) if words else self.assertIsNone(reason)
+
     def test_a_proof_that_follows_the_rules_is_not_touched(self):
         for proof in (REDIRECT, {**READ, "steps": [*READ["steps"], {"as": "a", "path": "/about"}]}):
             self.assertEqual(self.tidy(proof), (proof, []))

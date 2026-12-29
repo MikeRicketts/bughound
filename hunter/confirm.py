@@ -39,6 +39,8 @@ EXPECT = ("shows", "hides", "refused")
 PEOPLE = re.compile(r"visitor|admin|[a-h]")
 USED = re.compile(r"\$\{([^}]*)\}")
 LOGIN = re.compile(r"TOKEN|COOKIE|SESSION|CSRF|JAR|PASS|KEY|SECRET|LOGIN|AUTH|REMEMBER")
+SIGNS_OUT = re.compile(r"(?i)(?:log|sign)[-_]?(?:out|off)")
+EVERYWHERE = re.compile(r"(?i)(?:log|sign)[-_]?(?:out|off)[-_/]?(?:all|every|other|global)|(?<![a-z])(?:all|every\w*|others?|global)(?![a-z])")  # /logout-all, or {"scope": "global"}
 SIGNS_IN = re.compile(r"(?i)cookie|session|passw|api_?key|jwt|bearer|(access|refresh|id|auth)_?token")  # Where a saved value comes from.
 SHORT = re.compile(r"[A-Z][A-Z0-9_]?")  # A name that says nothing about its value, so the rules about logins cannot see it.
 FORM_TOKEN = re.compile(r"(?i)csrf|xsrf|authenticity|nonce|verification_?token")  # Only a page of the app itself can read it.
@@ -106,6 +108,11 @@ def logins(step):
     """The saved logins that a request uses. A made-up one does not count, and neither does a form token."""
     found = set(USED.findall(json.dumps(step.get("headers", {})))) | {name for name in USED.findall(json.dumps([step["path"], step.get("json"), step.get("form")])) if LOGIN.search(name)}
     return {name for name in found if "CSRF" not in name}
+
+
+def signs_out(step):
+    """Whether this only signs out the browser that sends it. Other browsers may rightly stay signed in."""
+    return bool(SIGNS_OUT.search(step["path"])) and not EVERYWHERE.search(step["path"] + json.dumps([step.get("json"), step.get("form")]))
 
 
 def still_there(steps, at, expect="shows"):
@@ -483,7 +490,8 @@ def check(proof, accounts):
     for step in steps:
         holders.update({name: step["as"] for name in step.get("save", {})})
     for number, step in enumerate(steps, 1):
-        borrowed = sorted(name for name in logins(step) if holders.get(name) == attacker) if step["as"] not in (attacker, "visitor") else []
+        copied = kind == "ended" and step.get("ends") and SIGNS_OUT.search(step["path"])  # The owner signs out of the very login that somebody copied.
+        borrowed = sorted(name for name in logins(step) if holders.get(name) == attacker) if step["as"] not in (attacker, "visitor") and not copied else []
         need(not borrowed, f"request {number} is sent as {step['as']}, but {', '.join(borrowed)} is a login of the attacker")
     if kind == "ended":
         ending = next((n for n, step in enumerate(steps, 1) if step.get("ends")), None)
@@ -577,6 +585,12 @@ def check(proof, accounts):
         ends = [n for n, step in enumerate(steps[:at]) if step.get("ends")]
         need(ends and steps[ends[0]]["as"] != attacker, 'before the deciding request, somebody else must send the request with "ends": true that should end the access')
         need(any(step["as"] == attacker for step in steps[:ends[0]]), "the attacker must have the access before it ends")
+        if all(signs_out(steps[n]) for n in ends):
+            # Values that came in one answer belong to one sign-in, such as a cookie and a token.
+            came = {name: n for n, step in enumerate(steps[:ends[0]]) if step["as"] == attacker for name in step.get("save", {})}
+            used = [{came[name] for name in USED.findall(json.dumps([step.get(part) for part in ("path", "headers", "json", "form")])) if name in came} for step in (last, *(steps[n] for n in ends))]
+            need(any(used[0] & other for other in used[1:]), f"signing out in one browser rightly leaves another one signed in. So request {ends[0] + 1} must sign out the very login that the deciding request uses: "
+                 f"{steps[ends[0]]['as']} sends it with the login that {attacker} saved, as if it was copied from that browser")
         need(planted[0] > ends[0], "the mark must be saved after the access should have ended")
         fresh = {name for step in steps[ends[0]:] if step["as"] == attacker for name in step.get("save", {})}
         need(not fresh & set(USED.findall(json.dumps(last))), "the deciding request must use what the attacker had before the access ended")
@@ -703,6 +717,8 @@ def judge(proof, at, answers, accounts):
             notes.append(f"the app answered {answer['status']} to the attack, but the change was made")
         # Without a network an ordinary address cannot be opened, so there the harmless request may fail.
         may_fail = kind == "server_opens" and step.get("control") or kind == "busy" and step.get("decides")
+        if step.get("ends") and 400 <= answer["status"] < 500:
+            return f"{where}: this should end the access, but the app refused it with {answer['status']}, so nothing has ended", needs, notes
         if answer["status"] >= 500 and (not attack or step.get("control")) and not may_fail:
             return f"{where}: the app answered {answer['status']}, and a crash proves nothing here", needs, notes
         if answer.get("not_saved"):

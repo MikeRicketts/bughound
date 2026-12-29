@@ -57,11 +57,11 @@ class OverviewTests(unittest.TestCase):
     def test_a_page_links_to_a_copy_of_its_draft_reports(self):
         reports = self.root / "one-all/reports"
         reports.mkdir()
-        for name in ("f4.md", "f4.py", "lost.md"):
+        for name in ("f4.md", "f4.py", "f4.notes.md", "lost.md"):
             (reports / name).write_text(name)
         overview.write(overview.load(self.root), self.root / "out")
         self.assertIn("- **Draft report:** [f4.md](../draft-reports/one/f4.md)", (self.root / "out/hunts/one.md").read_text())
-        self.assertEqual({path.relative_to(self.root / "out/draft-reports").as_posix() for path in (self.root / "out/draft-reports").rglob("*.*")}, {"one/f4.md", "one/f4.py"})
+        self.assertEqual({path.relative_to(self.root / "out/draft-reports").as_posix() for path in (self.root / "out/draft-reports").rglob("*.*")}, {"one/f4.md", "one/f4.py", "one/f4.notes.md"})
 
     def test_a_page_names_files_that_were_not_covered(self):
         (self.root / "one-all/unread.json").write_text(json.dumps([{"file": "app/<b>.py", "why": "SyntaxError"}]))
@@ -115,6 +115,10 @@ class OverviewTests(unittest.TestCase):
         (self.root / "one-all/notes.md").write_text("Only a note\n")
         app = next(app for app in overview.load(self.root) if app["name"] == "one")
         self.assertEqual((app["next"], app["notes"]), ("Pick a bug to report", "Only a note"))
+
+    def test_a_proven_bug_that_somebody_else_reported_first_is_public(self):
+        proven = finding(4, "high", "holds", proof={"proven": True})
+        self.assertEqual(["Proven", "Already public", "Proven"], [overview.state({**proven, "hand": hand}) for hand in (None, {"verdict": "known"}, {"verdict": "real"})])
 
     def test_a_bug_that_the_project_turned_down_is_set_aside_but_stays_visible(self):
         known = [{"kind": "issue", "id": "#7", "title": "t", "state": "closed", "turned_down": True}]

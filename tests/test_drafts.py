@@ -161,6 +161,9 @@ class DraftTests(unittest.TestCase):
         (self.folder / "all.json").write_text(json.dumps({"target": {"repo": "https://github.com/some/toy.git", "commit": "a" * 40}, "findings": findings, **more}))
         return drafts.write(self.folder, again)
 
+    def notes(self):
+        return (self.folder / "reports/export-leak.notes.md").read_text()
+
     def run_script(self, broken):
         with app(broken) as port:
             return subprocess.run([sys.executable, self.folder / "reports/export-leak.py", str(port)], capture_output=True, text=True, timeout=30)
@@ -191,7 +194,7 @@ class DraftTests(unittest.TestCase):
         self.assertEqual((False, [1, 1, 1, 1]), (gone["proven"], gone["counts"]))
         body = self.write({**finding(AT_ONCE), "proof": {**finding()["proof"], **there, "proof": AT_ONCE}}, again=True)[0].read_text()
         self.assertIn("5 times at the same moment.", body)
-        self.assertIn("5 requests one after the other never left more than 1; at the same moment they left", body)
+        self.assertIn("5 requests one after the other never left more than 1; at the same moment they left", self.notes())
 
     def test_a_deletion_is_proven_only_where_the_app_allows_it(self):
         kit, asked = auto_setup.kit, []
@@ -211,7 +214,7 @@ class DraftTests(unittest.TestCase):
         self.assertIn("the mark is in the answer, but it should not be", gone["reason"])
         body = self.write({**finding(REMOVED), "proof": {**finding()["proof"], **there, "proof": REMOVED}}, again=True)[0].read_text()
         self.assertIn("It is gone: the answer does not contain that text any more.", body)
-        self.assertIn("without the attack, it stayed", body)
+        self.assertIn("without the attack, it stayed", self.notes())
         self.assertIn("The app refuses this, as it should.", body)
 
     def test_another_website_gets_only_the_cookies_that_a_browser_sends(self):
@@ -232,12 +235,13 @@ class DraftTests(unittest.TestCase):
         for proof, words in ((CLICK, "the mark is in the answer"), (FORM, "the mark is not in the answer")):
             self.assertIn(words, confirm.run(proof, ACCOUNTS, ask(False), second_opinion.new_mark)["reason"])
         for proof, parts in ((CLICK, ('Another website makes the browser of User B send `GET /clear?all=1&really=1`.', '<a href="http://localhost:8080/clear?all=1&amp;really=1">Click me</a>')),
-                             (FORM, ('Another website makes the browser of User B send `POST /quick` with `{"text": "{mark}"}`.', '<form method="post" action="http://localhost:8080/quick">', '<input type="hidden" name="text" value="{mark}">', "**It worked", "Chrome and Edge only do so for two minutes"))):
+                             (FORM, ('Another website makes the browser of User B send `POST /quick` with `{"text": "{mark}"}`.', '<form method="post" action="http://localhost:8080/quick">', '<input type="hidden" name="text" value="{mark}">', "**It worked"))):
             done = confirm.run(proof, ACCOUNTS, ask(True), second_opinion.new_mark)
             body = self.write({**finding(proof), "proof": {**finding()["proof"], **done, "proof": proof}}, again=True)[0].read_text()
             for part in parts:
                 self.assertIn(part, body)
             self.assertNotIn("JAR_B", body)
+        self.assertIn("Chrome and Edge only do so for two minutes", self.notes())
 
     def test_a_shipped_key_is_proven_only_where_the_app_uses_it(self):
         def ask(broken):
@@ -276,25 +280,61 @@ class DraftTests(unittest.TestCase):
     def test_a_report_says_what_was_sent_and_what_is_left_to_do(self):
         known = [{"kind": "advisory", "id": "GHSA-1", "title": "Another leak"}]
         body = self.write(finding(known=known), checked={"policy": "SECURITY.md"})[0].read_text()
-        for part in ('# Anyone can read "private" notes', "**Suggested severity:** Medium", "https://github.com/some/toy, commit", "blob/" + "a" * 40 + "/app.py#L7", 'User B sends `POST /notes` with `{"text": "{mark}"}`',
-                     '{"X-Mode": "plain"}', "**The attacker** (no account) sends `GET /notes/${NOTE}`. The app refuses this", "**The answer contains that private text.**", "SECURITY.md", "GHSA-1", "export-leak.py 8080"):
+        requests = ('User B sends `POST /notes` with `{"text": "{mark}"}`', '{"X-Mode": "plain"}', "**The attacker** (no account) sends `GET /notes/${NOTE}`. The app refuses this", "**The answer contains that private text.**")
+        for part in ('# Anyone can read "private" notes', "https://github.com/some/toy, commit", "blob/" + "a" * 40 + "/app.py#L7", "export-leak.py 8080", "What an attacker needs: Nothing.", *requests):
             self.assertIn(part, body)
-        self.assertNotIn("secret-login", body)
-        self.assertNotIn("Authorization", body)
-        self.assertNotIn("TODO", body)
+        for part in ("would say **medium**", "SECURITY.md", "GHSA-1", "https://github.com/some/toy/security/advisories", *requests):
+            self.assertIn(part, self.notes())
+        for part in ("- [ ]", "SECURITY.md", "GHSA-1", "everity", "try_bug"):  # What only the sender needs.
+            self.assertNotIn(part, body)
+        for text in (body, self.notes()):
+            for part in ("secret-login", "Authorization", "TODO"):
+                self.assertNotIn(part, text)
+
+    def test_a_report_uses_the_words_of_the_model_that_proved_it(self):
+        written = {"title": "Anybody can export notes", "problem": "The export never asks who you are. <b>", "cause": "`export()` in `app.py:7` skips `own_note()`, see also app/other.py:12 and `app/other.py:20-24`.", "steps": ["Save a note.", "Open `/export/1` signed out. It downloads."],
+                   "impact": "All notes are readable.", "fix": "Use `own_note()`."}
+        body = self.write(finding(challenge={"verdict": "holds", "severity": "high", "report": written}))[0].read_text()
+        link = "https://github.com/some/toy/blob/" + "a" * 40
+        for part in ("# Anybody can export notes\n\nThe export never asks who you are. \\<b\\>\n\nTested on", f"`export()` in [app.py, line 7]({link}/app.py#L7) skips `own_note()`, see also [app/other.py, line 12]({link}/app/other.py#L12) and [app/other.py, lines 20 to 24]({link}/app/other.py#L20-L24).",
+                     "1. Save a note.\n2. Open `/export/1` signed out. It downloads.\n", "## Impact\n\nAll notes are readable.\n\n## Suggested fix\n\nUse `own_note()`.", "export-leak.py 8080"):
+            self.assertIn(part, body)
+        for part in ("${NOTE}", "{mark}", "The attacker", "The export has no check."):
+            self.assertNotIn(part, body)
+        self.assertIn("**The attacker** (no account) sends `GET /export/${NOTE}`", self.notes())
+
+    def test_a_report_leaves_out_signing_in_but_the_notes_do_not(self):
+        steps = [{"as": "b", "method": "POST", "path": "/login", "json": {"name": "b"}, "save": {"OWN": "json:token"}}, *READ["steps"]]
+        body = self.write(finding({**READ, "steps": steps}))[0].read_text()
+        self.assertIn("\n1. User B sends `POST /notes`", body)
+        self.assertIn("The script does all of it.", body)
+        self.assertNotIn("/login", body)
+        self.assertIn("1. User B sends `POST /login`", self.notes())
+        self.write(finding(REMOVED), again=True)
+        self.assertIn("**The attacker** (user A) sends `GET /tidy`.", (self.folder / "reports/export-leak.md").read_text())  # The attack has no mark in it.
+        ended = {"kind": "ended", "attacker": "e", "needs": {}, "steps": [{"as": "d", "method": "POST", "path": "/login", "json": {}}, {"as": "e", "method": "POST", "path": "/login", "json": {}, "save": {"OLD": "cookies"}},
+                 {"as": "d", "method": "POST", "path": "/password", "json": {}, "ends": True}, {"as": "e", "path": "/mine", "expect": "shows", "decides": True}]}
+        body = self.write(finding(ended), again=True)[0].read_text()
+        self.assertIn("\n1. **The attacker** sends `POST /login`.\n2. User D sends `POST /password`. This should end the old access.\n3. ", body)
+
+    def test_a_sign_out_says_whose_login_it_ends(self):
+        steps = [{"as": "e", "path": "/login", "json": {"name": "d"}, "save": {"OLD_LOGIN": "json:t"}}, {"as": "d", "method": "POST", "path": "/logout", "headers": {"Authorization": "Bearer ${OLD_LOGIN}"}, "ends": True}]
+        self.assertEqual(drafts.request_lines({"kind": "ended", "attacker": "e", "steps": steps})[1],
+                         "2. User D sends `POST /logout`. This signs out the very login that the attacker has, so it should stop working.")
 
     def test_a_report_starts_with_the_command_that_shows_the_bug(self):
         for distro, words in (("", "first: `python3 setup/try_bug.py "), ("some-linux", f"first: `wsl -d some-linux --cd {ROOT} -- python3 setup/try_bug.py ")):
             with self.subTest(distro=distro), mock.patch.dict(os.environ, {"WSL_DISTRO_NAME": distro}):
-                top = self.write(finding(), again=True)[0].read_text().partition("---")[0]
-                self.assertIn(f"{words}{self.folder.name}/export-leak`", top)
+                self.write(finding(), again=True)
+                self.assertIn(f"{words}{self.folder.name}/export-leak`", self.notes().partition("## Everything")[0])
 
     def test_a_report_names_the_version_that_the_proof_ran_on(self):
         body = self.write(finding(proof={**finding()["proof"], "commit": "b" * 40}))[0].read_text()
-        self.assertIn(f"commit `{'b' * 40}`. The code lines below are from commit `{'a' * 12}`", body)
+        self.assertIn(f"commit `{'b' * 40}`.", body)
+        self.assertIn(f"These lines are from commit `{'a' * 12}`, and the proof ran on `{'b' * 12}`", self.notes())
         self.assertIn("blob/" + "a" * 40 + "/app.py#L7", body)  # The lines were read there.
-        same = self.write(finding(proof={**finding()["proof"], "commit": "a" * 40}), again=True)[0].read_text()
-        self.assertNotIn("The code lines below", same)
+        self.write(finding(proof={**finding()["proof"], "commit": "a" * 40}), again=True)
+        self.assertNotIn("These lines are from", self.notes())
 
     def test_only_proven_bugs_that_nobody_doubts_get_a_report(self):
         for changes in ({"proof": {"proven": False}}, {"proof": None}, {"challenge": {"verdict": "unsure"}}, {"challenge": {"verdict": "holds", "known_as": "GHSA-1"}}, {"id": "../outside"}):
@@ -307,8 +347,8 @@ class DraftTests(unittest.TestCase):
     def test_a_bug_that_an_earlier_fix_missed_gets_a_report_that_says_so(self):
         known = [{"kind": "advisory", "id": "GHSA-1", "title": "Notes leak", "state": "published", "fixed_in": "1.2"}, {"kind": "issue", "id": "#4", "title": "Other", "state": "open"}]
         body = self.write(finding(known=known, challenge={"verdict": "holds", "known_as": "GHSA-1", "severity": "high"}))[0].read_text()
-        self.assertIn("Read advisory GHSA-1 first (Notes leak, fixed in 1.2)", body)
-        self.assertIn("- **Related:** advisory GHSA-1, Notes leak. The case below still works in the tested version.", body)
+        self.assertIn("Read advisory GHSA-1 first (Notes leak, fixed in 1.2)", self.notes())
+        self.assertIn("This is related to advisory GHSA-1 (Notes leak), but the case below still works in the tested version.", body)
         self.assertNotIn("#4", body)
         self.assertEqual([], self.write(finding(known=known, challenge={"verdict": "holds", "known_as": "#4"}), again=True))
 
@@ -329,12 +369,13 @@ class DraftTests(unittest.TestCase):
         proof = {**READ, "attacker": "a", "steps": [*READ["steps"][:1], {"as": "a", "path": "/bughunter-signin/b%40example.com", "json": {"verified": False}, "save": {"CODE": "json:code"}}, {"as": "a", "path": "/back?code=${CODE}", "expect": "shows", "decides": True}]}
         body = self.write(finding(proof))[0].read_text()
         self.assertIn("2. **The attacker** (user A) signs in at the other service as `b@example.com`. The service tells the app that this address is **not checked** (`email_verified`: `false`).", body)
-        self.assertIn("- **Sign-in service:** the app must be connected to one (OpenID Connect) that lets people use an address without showing that it is theirs.", body)
-        self.assertNotIn("bughunter-signin", body)
-        self.assertNotIn("Compare with what", body)
+        self.assertIn("The app must be connected to a sign-in service (OpenID Connect) that lets people use an address without showing that it is theirs.", body)
+        self.assertNotIn("bughunter-signin", body + self.notes())
+        self.assertNotIn("Compare with what", self.notes())
         ours = finding(proof)
         ours["proof"]["notes"] = [f"{confirm.OURS} CHECK_MAIL=off"]
-        self.assertIn("- [ ] Compare with what the project ships, because our own setup sets CHECK_MAIL=off.", self.write(ours, again=True)[0].read_text())
+        self.write(ours, again=True)
+        self.assertIn("- [ ] Compare with what the project ships, because our own setup sets CHECK_MAIL=off.", self.notes())
         self.assertFalse((self.folder / "reports/export-leak.py").exists())
 
     def test_edits_survive_unless_asked(self):

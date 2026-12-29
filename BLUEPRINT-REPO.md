@@ -1,10 +1,10 @@
-# Repo-First AI Bug Hunter: Blueprint
+# Bughound, a Repo-First AI Bug Hunter: Blueprint
 
 **Status:** draft 8, 2026-12-27 (brought in line with what is built). This is a separate design from `BLUEPRINT.md` and `BLUEPRINT-v1.6.md`.
 **[VERIFY]** marks a fact to check before relying on it.
 
 **Current status:** One command takes a Python or Node web app from its GitHub address to a ranked list
-and draft reports. It has proven 75 findings on local copies of eleven real projects, and a few of
+and draft reports. It has proven 89 findings on local copies of eleven real projects, and a few of
 them overlap. A person still has to check them, and none has been reported, so no developer has
 confirmed one. One Node app has had a full scan so far: 24 findings, one of them proven, for $1.01.
 Nobody knows yet how many bugs the tool misses. `docs/work-split.md` has the next steps, and `docs/review-log.md` the test results.
@@ -264,7 +264,7 @@ The table above is for hunts with proofs. A scan uses `hunter/confirm.py`, which
 | Kind | Proven when, on two fresh copies |
 |---|---|
 | `read` | the attacker sees a random mark in somebody else's private data |
-| `ended` | a login or a share that should have ended still works |
+| `ended` | a login or a share that should have ended still works. After a plain sign-out, that is the very login that signed out |
 | `write` | the attacker changes or adds something that others see |
 | `removed` | the attacker deletes something of somebody else, after the app refused them the normal way. On a third copy, without the attack, it stays |
 | `other_site` | another website changes something through the browser of a signed-in person, with only the cookies that a browser would send along. On a third copy, without the login, nothing changes |

@@ -2,6 +2,7 @@
 import io
 import json
 from pathlib import Path
+import re
 import sys
 import tempfile
 import unittest
@@ -24,6 +25,66 @@ def finding(number, **more):
     return {"id": f"f{number}", "title": f"Bug {number}", "type": "login", "state": "LEAD", "severity": "critical", "confidence": "high", "entry_point": "GET /", "attacker_needs": "a",
             "impact": "i", "trace": [LINE], "hunts": ["one"], "also": [], "model": "deepseek-flash", **more}
 
+
+
+class ReportTests(unittest.TestCase):
+    """What the reviewer writes for the app's developers when it has proven a claim."""
+    GOOD = {"title": "Anybody can export notes", "problem": "The export never asks who you are.", "cause": "`export()` in `app.py:1` has no check.", "steps": ["Save a note.", "Open `/export/1` signed out. It downloads, and should not."],
+            "impact": "All notes are readable.", "fix": "Check the owner."}
+
+    def review(self, proven=(1,), claims=2):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        repo = Path(folder.name) / "repo"
+        (repo / "app/[id]").mkdir(parents=True)
+        (repo / "app.py").write_text("return note\n")
+        (repo / "app/[id]/page.tsx").write_text("a\nb\n")
+        snapshot.create(repo, repo.with_name("snap"))
+        review = challenge.Review(challenge.FileTools(repo.with_name("snap")), [finding(n) for n in range(1, claims + 1)], live=lambda message: None)
+        review.proofs = {claim: claim for claim in proven}
+        return review
+
+    def test_the_example_in_the_instructions_is_a_good_report(self):
+        example = json.loads(challenge.PROOF.split("```json")[1].split("```")[0])
+        review = self.review()
+        with mock.patch.object(challenge, "PLACE", re.compile("(never)(x)(y)")):  # The imaginary app is not on disk.
+            self.assertEqual(example, review.written(example))
+        self.assertIn(example["problem"], challenge.opening([finding(1)], {"notes": "n", "names": []})[0]["content"])
+
+    def test_a_proven_claim_is_asked_for_its_report_once(self):
+        review = self.review()
+        self.assertIn("Still to judge: claim 2. Claim 1 is proven, so its developers get a report", review.judge(1, "holds", "r", "high"))
+        self.assertIn("All claims are judged", self.review(claims=1).judge(1, "holds", "r", "high", report=self.GOOD))
+        said = review.judge(1, "holds", "r", "high")  # It did not write one. The verdict counts all the same.
+        self.assertEqual("Saved. Still to judge: claim 2.", said)
+        self.assertNotIn("report", review.verdicts[1])
+
+    def test_only_a_proven_claim_that_holds_needs_one(self):
+        for proven, verdict in (((), "holds"), ((1,), "unsure")):
+            with self.subTest(verdict=verdict):
+                review = self.review(proven, claims=1)
+                self.assertEqual("Saved. All claims are judged.", review.judge(1, verdict, "r", "high", report=self.GOOD))
+                self.assertNotIn("report", review.verdicts[1])
+        self.assertNotIn("report", challenge.Review(None, [], None).tools()[0].schema()["function"]["parameters"]["properties"])
+
+    def test_a_report_survives_a_second_verdict(self):
+        review = self.review(claims=1)
+        review.judge(1, "holds", "r", "high", report=self.GOOD)
+        review.judge(1, "holds", "better reason", "medium")
+        self.assertEqual((self.GOOD, "medium"), (review.verdicts[1]["report"], review.verdicts[1]["severity"]))
+
+    def test_a_report_that_strangers_cannot_use_is_refused_but_not_the_verdict(self):
+        for change, words in (({"fix": " "}, "each filled in"), ({"steps": "Open it."}, "steps as a list"), ({"steps": []}, "each filled in"), ({"problem": "x" * 9000}, "too long"), ({"steps": ["Save {mark}."]}, "{mark}"), ({"cause": "See ${NOTE_ID}."}, "${NOTE_ID}"),
+                              ({"steps": ["Sign in with Practice-pass-A1."]}, "Practice-pass-A1"), ({"problem": "As claim 2 says."}, "claim 2"), ({"cause": "In `app.py:2`."}, "app.py:2 is not in the project"), ({"cause": "In other/app.py:1."}, "other/app.py:1 is not"), ({"cause": "In `app.py:1-9`."}, "app.py:1-9 is not in the project")):
+            with self.subTest(change=str(change)[:60]):
+                review = self.review(claims=1)
+                said = review.judge(1, "holds", "r", "high", report={**self.GOOD, **change})
+                self.assertIn("Saved, but without the report", said)
+                self.assertIn(words, said)
+                self.assertEqual("holds", review.verdicts[1]["verdict"])
+        for cause in ("It is open (app.py:1).", "Next.js page `app/[id]/page.tsx:2`.", "Both lines, app/[id]/page.tsx:1-2.", "Send it to http://localhost:8080 or 127.0.0.1:8000.", "The template says ${note.text}."):
+            with self.subTest(cause=cause):
+                self.assertEqual(cause, self.review().written({**self.GOOD, "cause": cause})["cause"])
 
 
 class FormTests(unittest.TestCase):
