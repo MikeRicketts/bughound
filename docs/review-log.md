@@ -1,5 +1,8 @@
 # Review log
 
+On 2026-12-29 the first 295 commits were merged into 31, with the same files at the end. Commit ids in this log from before that
+are in the tag `full-history-2026-12-29`, which only the author's own copy has.
+
 One row per reviewed stage. "Confirmed" means the author reproduced the problem or
 proved it from the code. If reviews stop finding confirmed problems over several
 stages, or most findings are rejected, change the reviewer or its instructions.

@@ -47,7 +47,7 @@ For owned practice-app tests only, the agent may run `./setup/stop.sh` and
 `./setup/start.sh` when tests need fresh proof state, including start.sh's existing
 read-only `sudo -n /usr/local/sbin/bughunter-firewall-verify`. No other sudo is
 allowed. This exception applies only while `setup/start.sh`, `setup/stop.sh` and the
-firewall files are unchanged from commit `f184f99`; any needed change requires an
+firewall files are unchanged from commit `f184f99` (tag `full-history-2026-12-29`); any needed change requires an
 operator stop. If start.sh reports `FIREWALL MISSING`, stop and report it without a
 workaround. Never use resets in a real hunt or raise/bypass draft limits to save
 resets.
