@@ -1,0 +1,144 @@
+#!/usr/bin/env python3
+"""Find security bugs in an open-source web app, prove them on local copies, and look at the results.
+
+    bughound scan https://github.com/OWNER/REPO    read a project, prove what it can and write draft reports
+    bughound show                                  every project, in the browser
+    bughound show PROJECT                          the bugs of one project next to its code. PROJECT/BUG opens one bug
+    bughound try                                   list the bugs that can be shown
+    bughound try PROJECT/BUG                       show one on a fresh copy
+
+Only a scan costs money. It stops before a project has cost more than $15, and it takes the options of setup/scan.py, such as
+--limit 5. It starts the containers if they are not running, and stops them again afterwards.
+"""
+from __future__ import annotations
+
+import html
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+from urllib.parse import quote
+
+ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT / "setup"))
+import try_bug
+import viewer
+
+import combine  # This one comes from hunter/, which viewer puts on the path.
+
+RUNS = ROOT / "runs"
+CONTAINERS = [f"bughunter-{name}" for name in ("agent", "egress", "manager", "verifier", "fetch", "builder")]
+
+
+class Wrong(Exception):
+    pass
+
+
+def call(*command):
+    """Run a part of the tool and return its exit code. Ctrl+C reaches that part too, and it must end by itself: a scan
+    still has to put the fake key back. subprocess.run would kill it after a moment."""
+    process = subprocess.Popen([str(part) for part in command], cwd=ROOT)
+    while True:
+        try:
+            return process.wait()
+        except KeyboardInterrupt:
+            continue
+
+
+def up():
+    """Whether the containers that a scan needs are running."""
+    done = subprocess.run(["docker", "inspect", "-f", "{{.State.Running}}", *CONTAINERS], stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    return done.returncode == 0 and set(done.stdout.split()) == {"true"}
+
+
+def scan(words):
+    if not {"-h", "--help"} & set(words) and not any(combine.REPO.match(word) for word in words):
+        raise Wrong("Give the address of a project: bughound scan https://github.com/OWNER/REPO")
+    started = False
+    if not {"-h", "--help"} & set(words) and not up():
+        if busy := try_bug.others():
+            raise Wrong(f"{busy} is running and uses the same containers. Try again when it is done.")
+        print("Starting the containers.", flush=True)
+        if code := call(ROOT / "setup/start.sh"):
+            print("The containers did not start, so nothing was scanned and nothing was spent.", file=sys.stderr)
+            return code
+        started = True
+    try:
+        return call(sys.executable, ROOT / "setup/scan.py", *words)
+    finally:
+        if started:
+            print("Stopping the containers.", flush=True)
+            call(ROOT / "setup/stop.sh")
+
+
+def choose(rows, wanted):
+    """The project that a person means: by its name, the name of its page or the name of its list, or how one of them starts."""
+    wanted = wanted.lower().removesuffix(".html").removesuffix("-all")
+    names = [(row, {row["name"].lower(), Path(row["file"]).stem, row["list"]}) for row in rows]
+    fits = [row for row, own in names if wanted in own] or [row for row, own in names if wanted and any(name.startswith(wanted) for name in own)]
+    fits = [row for row in fits if not row["test"]] or fits  # A test on an older version only counts if nothing else fits.
+    if len(fits) != 1:
+        raise Wrong(f"{len(fits)} projects fit {wanted}: {', '.join(row['list'] for row in fits)}" if fits else f"There is no project called {wanted}. These are there: {', '.join(row['list'] for row in rows)}")
+    return fits[0]
+
+
+def show(words):
+    """Write the pages again, and one that leads to what was asked for. On Windows, setup/bughound.ps1 opens that one."""
+    if len(words) > 1:
+        raise Wrong("Give one name: bughound show PROJECT/BUG")
+    pages = RUNS / "overview/viewer"
+    rows, place = viewer.write(RUNS / "hunts", pages), "index.html"
+    if words:
+        project, _, bug = words[0].partition("/")
+        row = choose(rows, project)
+        place = row["file"]
+        if bug:
+            known = [finding["id"] for finding in json.loads((RUNS / "hunts" / f"{row['list']}-all/all.json").read_text(encoding="utf-8"))["findings"]]
+            if bug not in known:
+                raise Wrong(f"{row['name']} has no bug called {bug}. Open the whole project with: bughound show {project}")
+            place += "#" + quote(bug, safe="")
+    (pages / "open.html").write_text(f'<!doctype html><meta charset="utf-8"><title>Bughound</title><meta http-equiv="refresh" content="0;url={html.escape(place)}">\n', encoding="utf-8")
+    distro = os.environ.get("WSL_DISTRO_NAME")
+    print("Page: " + (f"\\\\wsl.localhost\\{distro}{str(pages / 'open.html').replace('/', chr(92))}" if distro else str(pages / "open.html")))
+    if not distro:
+        import webbrowser
+        webbrowser.open((pages / "open.html").as_uri())
+    return 0
+
+
+def attempt(words):
+    """A proven bug on a fresh copy, or a check that somebody wrote by hand: a folder in runs/repro with a run.sh."""
+    if words and re.fullmatch(r"[a-z0-9-]+", words[0]) and (RUNS / "repro" / words[0] / "run.sh").is_file():
+        script = RUNS / "repro" / words[0] / ("run-fixed.sh" if words[1:] == ["fixed"] else "run.sh")
+        if len(words) > 1 and words[1:] != ["fixed"] or not script.is_file():
+            raise Wrong(f"{words[0]} is a check made by hand. It takes no other words" + (", except fixed" if script.with_name("run-fixed.sh").is_file() else ""))
+        return call(script)
+    if words and "/" in words[0]:
+        project, _, bug = words[0].partition("/")
+        try:
+            words = [f"{choose(viewer.write(RUNS / 'hunts', RUNS / 'overview/viewer'), project)['list']}/{bug}", *words[1:]]
+        except Wrong:
+            pass  # try_bug.py says what is there.
+    return call(sys.executable, ROOT / "setup/try_bug.py", *words)
+
+
+def main(words=None):
+    words = sys.argv[1:] if words is None else words
+    commands = {"scan": scan, "show": show, "try": attempt}
+    if not words or words[0] in ("-h", "--help", "help"):
+        print(__doc__.strip())
+        return 0
+    if words[0] not in commands:
+        print(f"There is no command called {words[0]}.\n\n{__doc__.strip()}", file=sys.stderr)
+        return 2
+    try:
+        return commands[words[0]](words[1:])
+    except Wrong as error:
+        print(error, file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

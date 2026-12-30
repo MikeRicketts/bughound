@@ -2,7 +2,9 @@
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
+import signal
 import sys
 import tempfile
 import time
@@ -259,6 +261,25 @@ class ScanTests(unittest.TestCase):
     def test_names_fit_every_part(self):
         for repo in ("My.App", "x" * 60, "UPPER_case", "---", "a-very-long-name--here"):
             self.assertRegex(scan.short(f"https://github.com/o/{repo}") + "-abcdef1", r"^[a-z0-9][a-z0-9-]{0,24}$")
+
+
+class StopTests(unittest.TestCase):
+    """On its own, because the other tests replace signal.signal."""
+    def test_a_closed_window_ends_a_scan_like_a_stop(self):
+        for sign in (signal.SIGHUP, signal.SIGTERM):  # Both must run the part that puts the fake keys back.
+            self.addCleanup(signal.signal, sign, signal.getsignal(sign))
+            cleaned = []
+
+            def stopped(options):
+                try:
+                    os.kill(os.getpid(), sign)
+                    time.sleep(5)
+                finally:
+                    cleaned.append(sign)
+            with self.subTest(sign=sign), mock.patch.object(scan, "scan", stopped):
+                with self.assertRaises(SystemExit) as ended:
+                    scan.main([URL])
+                self.assertEqual((ended.exception.code, cleaned), (143, [sign]))
 
 
 if __name__ == "__main__":

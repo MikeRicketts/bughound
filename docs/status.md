@@ -8,7 +8,7 @@ Brought up to date on 2026-12-29. The [README](../README.md) has the short versi
 | Part | State |
 |---|---|
 | Isolated containers and firewall | Working |
-| One command from a GitHub address to draft reports (`setup/scan.py`) | Working; tried on seven Python web apps, one of them in two versions, and on one Node app |
+| One command from a GitHub address to draft reports (`bughound scan`, which runs `setup/scan.py`) | Working; tried on seven Python web apps, one of them in two versions, and on one Node app |
 | Starting an app with test accounts by itself | Working for Python apps. New for Node apps: a cheap model set up three real ones, for 1 to 8 cents each |
 | Emails that an app sends, such as password resets and invitations | New: every copy has its own small mailbox, which the setup, checks and proofs can read. Nothing leaves the copy. Tried by hand on two real apps, not yet by a model |
 | Signing in through another service (OpenID Connect) | New: every copy has a small stand-in for one, so checks and proofs can see what an app does with an email address that nobody checked. It does not stand in for fixed services such as Google. Tried by hand on two real apps. The setup model connected one of them in one of two tries, so plain code now reminds it once. On that setup the checking model proved a known takeover by itself, for 8 cents |
@@ -19,9 +19,9 @@ Brought up to date on 2026-12-29. The [README](../README.md) has the short versi
 | Proofs: other people's data read, changed or deleted, access that should have ended, script injection (XSS), another website acting through a signed-in user (CSRF), redirects, files read or written, attacker's code run by the server, server opening an attacker's address, one request that hangs the server, a login token made with the signing key that the project ships, a limit that breaks when requests overlap | Working; eleven of the fourteen kinds have shown something in a real app |
 | Unsafe loading of data (deserialization) | Readers look for it, and the proof for "attacker's code run by the server" covers it. No real case found yet |
 | Race conditions | New: a proof for limits that break when the same request arrives several times at once. Tried on a small test app only |
-| Draft report and a short script for each proven bug, and one command that shows the bug on a fresh copy (`setup/try_bug.py`) | Working; a person checks and sends them. New: the checking model writes the report for the app's developers when it proves a bug, and what only the sender needs is in a file of its own |
+| Draft report and a short script for each proven bug, and one command that shows the bug on a fresh copy (`bughound try`) | Working; a person checks and sends them. New: the checking model writes the report for the app's developers when it proves a bug, and what only the sender needs is in a file of its own |
 | One spreadsheet over all projects | Working |
-| A page for every project that shows each finding next to its code (`setup/viewer.py`) | New. All 3,100 lines that the saved findings name were opened in a browser: two were not in the saved code, both in the oldest list, and the page says so |
+| A page for every project that shows each finding next to its code (`bughound show`) | New. All 3,100 lines that the saved findings name were opened in a browser: two were not in the saved code, both in the oldest list, and the page says so |
 
 ## What the tests showed
 

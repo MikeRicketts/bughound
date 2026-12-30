@@ -5,8 +5,8 @@ point it at a project it has never seen. It finds real security bugs, proves the
 on a local copy, and writes a report the developers can act on. A human reviews and
 privately submits results. `BLUEPRINT-REPO.md` is the design; current operator
 instructions take precedence and stages require approval.
-## State on 2026-12-29
-- One command, `setup/scan.py`, takes a Python or Node web app from its GitHub address
+## State on 2026-12-30
+- One command, `bughound scan` (`setup/scan.py`), takes a Python or Node web app from its GitHub address
   to a ranked list and draft reports. `docs/status.md` lists what works and what is new.
 - DeepSeek reads. Kimi checks every finding rated critical, high or medium, proven or not.
   Plain code decides what is proven.

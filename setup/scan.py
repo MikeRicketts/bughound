@@ -332,7 +332,7 @@ def scan(options):
     code, _ = run(sys.executable, ROOT / "setup/overview.py")
     print(f"List: {(combined / 'all.md').relative_to(ROOT)}\n" + ("The spreadsheet could not be written." if code else "Spreadsheet: runs/overview/overview.xlsx"), flush=True)
     code, _ = run(sys.executable, ROOT / "setup/viewer.py")
-    print("The pages with the code could not be written." if code else "To see each finding next to its code: runs/overview/viewer/index.html", flush=True)
+    print("The pages with the code could not be written." if code else f"To see each finding next to its code: bughound show {name}", flush=True)
     return 0
 
 
@@ -344,7 +344,8 @@ def main(arguments=None):
     parser.add_argument("--version", help="a tag of the project instead of its newest code")
     parser.add_argument("--blind", action="store_true", help="to test the tool on an old version: do not look up public reports, and stay out of the spreadsheet")
     parser.add_argument("--no-setup", action="store_true", help="only read, without a running copy")
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # So that the fake keys come back.
+    for sign in (signal.SIGTERM, signal.SIGHUP):  # So that the fake keys come back, also when somebody closes the window.
+        signal.signal(sign, lambda *_: sys.exit(143))
     try:
         return scan(parser.parse_args(arguments))
     except (ScanError, report.ReportError, llm.LLMError, OSError, ValueError, subprocess.TimeoutExpired) as error:

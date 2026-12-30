@@ -102,7 +102,7 @@ In `hunter/`:
 | `report.py` | Reports from saved results |
 | `manager.py`, `verify.py`, `sandbox.py`, `prove.py`, `verdict.py`, `final_check.py` and others | The manager and verifier containers, and the hunter's client for them |
 
-In `setup/`: `scan.py` runs all stages. `auto_setup.py`, `build_app.py`, `replay.py`, `second_opinion.py`, `drafts.py` and `overview.py` are the stages, and each can run by itself. `poc.py` writes the short script of a draft, `viewer.py` shows every finding next to its code in a browser, and `try_bug.py` shows a proven bug to a person on a fresh copy. `known_answers.py` measures the second opinion on findings with known answers.
+`bughound` is the command for a person: `scan`, `show` and `try`. In `setup/`: `scan.py` runs all stages. `auto_setup.py`, `build_app.py`, `replay.py`, `second_opinion.py`, `drafts.py` and `overview.py` are the stages, and each can run by itself. `poc.py` writes the short script of a draft, `viewer.py` shows every finding next to its code in a browser, and `try_bug.py` shows a proven bug to a person on a fresh copy. `known_answers.py` measures the second opinion on findings with known answers.
 
 ### 3.1 Snapshot
 

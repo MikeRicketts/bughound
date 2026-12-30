@@ -12,7 +12,6 @@ Nothing is sent to anyone. Bugs that the project's own guides may describe as in
 import argparse
 import html
 import json
-import os
 from pathlib import Path
 import re
 import sys
@@ -135,9 +134,8 @@ def outside_page(proof):
 
 
 def see_it(name):
-    """The command that shows this bug on a fresh copy, for PowerShell if the tool runs in WSL."""
-    command, distro = f"python3 setup/try_bug.py {name}", os.environ.get("WSL_DISTRO_NAME")
-    return f"wsl -d {distro} --cd {ROOT} -- {command}" if distro else command
+    """The command that shows this bug on a fresh copy."""
+    return f"bughound try {name}"
 
 
 def linked(data, value):

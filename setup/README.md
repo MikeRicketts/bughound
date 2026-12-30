@@ -421,10 +421,20 @@ suite refuses to run while the real one is loaded.
 ## One command for a whole project
 
 ```bash
-python3 setup/scan.py https://github.com/OWNER/REPO
+./bughound scan https://github.com/OWNER/REPO    # read a project, prove what it can and write draft reports
+./bughound show                                  # every project, in the browser
+./bughound show PROJECT/BUG                      # one bug next to its code
+./bughound try PROJECT/BUG                       # show a proven bug on a fresh copy
 ```
 
-It copies the newest code, looks up public reports, sets the app up, reads all of it with DeepSeek, lets Kimi check
+To write only `bughound` in PowerShell, from any folder, copy `setup/bughound.ps1` to a folder on your Windows PATH. On Linux,
+make a link to `bughound` in a folder on your PATH.
+
+`bughound scan` starts the containers with `setup/start.sh` if they are not running, runs `setup/scan.py`, and stops the
+containers again. If the firewall is missing, nothing starts. Containers that were running already stay up. `PROJECT` is the name
+in the list of `bughound show`, or the start of it.
+
+A scan copies the newest code, looks up public reports, sets the app up, reads all of it with DeepSeek, lets Kimi check
 and prove what it can, and updates the spreadsheet. The app only runs in containers, and nothing is sent to the project.
 It loads the real keys itself and puts the fake ones back at the end, also after a failure or Ctrl+C.
 
@@ -447,13 +457,14 @@ ones for an older list, for free.
 A person still has to see each bug, check that it is new, and send it. To see one:
 
 ```bash
-python3 setup/try_bug.py
-python3 setup/try_bug.py PROJECT/ID
+./bughound try
+./bughound try PROJECT/ID
 ```
 
 The first line lists every proven bug. The second makes a fresh copy of the app without a network, runs the script of the draft
 against it and says whether the bug is there. That takes about a minute, or several if the app must be built first. It costs nothing and uses no model. It refuses to start
 while a scan or the test suite runs, because they use the same container.
+A check that you wrote by hand works too: `./bughound try NAME` runs `runs/repro/NAME/run.sh`, and `./bughound try NAME fixed` runs `run-fixed.sh` there.
 
 `--version TAG` scans an older version, and `--blind` leaves public reports out and keeps the result out of the spreadsheet. Together they
 show which known bugs the tool finds by itself.
@@ -730,11 +741,11 @@ The model answers a little differently every time, so a difference of one findin
 ### Seeing a finding in the code
 
 ```bash
-python3 setup/viewer.py
+./bughound show
 ```
 
-This writes a page for every project to `runs/overview/viewer/`, without a model or a cost. A scan does it too. Open
-`index.html` in a browser and pick a project. The findings are on the left, the worst first. Next to them is what the bug is,
+This writes a page for every project to `runs/overview/viewer/` with `setup/viewer.py`, without a model or a cost, and opens the
+list of projects. The findings are on the left, the worst first. Next to them is what the bug is,
 how it was proven and the draft report, and on the right the whole file with the lines that matter marked and numbered. The
 keys `j` and `k` go to the next and the previous finding, `n` and `p` through the lines. An address that ends in `#ID` opens
 that finding.

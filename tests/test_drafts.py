@@ -5,7 +5,6 @@ import hmac
 import http.server
 import io
 import json
-import os
 from pathlib import Path
 import secrets
 import subprocess
@@ -323,10 +322,8 @@ class DraftTests(unittest.TestCase):
                          "2. User D sends `POST /logout`. This signs out the very login that the attacker has, so it should stop working.")
 
     def test_a_report_starts_with_the_command_that_shows_the_bug(self):
-        for distro, words in (("", "first: `python3 setup/try_bug.py "), ("some-linux", f"first: `wsl -d some-linux --cd {ROOT} -- python3 setup/try_bug.py ")):
-            with self.subTest(distro=distro), mock.patch.dict(os.environ, {"WSL_DISTRO_NAME": distro}):
-                self.write(finding(), again=True)
-                self.assertIn(f"{words}{self.folder.name}/export-leak`", self.notes().partition("## Everything")[0])
+        self.write(finding(), again=True)
+        self.assertIn(f"first: `bughound try {self.folder.name}/export-leak`", self.notes().partition("## Everything")[0])
 
     def test_a_report_names_the_version_that_the_proof_ran_on(self):
         body = self.write(finding(proof={**finding()["proof"], "commit": "b" * 40}))[0].read_text()

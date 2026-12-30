@@ -139,7 +139,7 @@ def main():
     if not options.bug:
         for name, (folder, finding) in found.items():
             print(f"{name}\n    {(finding.get('challenge') or {}).get('severity') or finding.get('severity')}: {finding['title'][:150]}")
-        print(f"\n{len(found)} proven bugs. Show one with: python3 setup/try_bug.py PROJECT/ID")
+        print(f"\n{len(found)} proven bugs. Show one with: bughound try PROJECT/ID")
         return 0
     try:
         name = choose(options.bug, found)

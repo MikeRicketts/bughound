@@ -132,13 +132,15 @@ python3 hunter/cli.py map runs/demo                      # list the places where
 
 A full scan needs WSL2, Docker, gVisor and an [OpenRouter](https://openrouter.ai) key. No graphics
 card is needed. The [setup guide](setup/README.md) covers the installation. After that it's one
-command:
+command, and two more to look at the results:
 
 ```bash
-python3 setup/scan.py https://github.com/OWNER/REPO
+./bughound scan https://github.com/OWNER/REPO
+./bughound show PROJECT        # every finding next to its code, in the browser
+./bughound try PROJECT/BUG     # a proven bug, shown again on a fresh copy
 ```
 
-It stops before a project costs more than $15, and `--limit` changes that.
+A scan stops before a project costs more than $15, and `--limit` changes that.
 
 ## What building it taught me
 

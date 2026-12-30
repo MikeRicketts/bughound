@@ -175,7 +175,7 @@ def write(hunts, folder):
         app = {"test": False, **app}
         name = Path(app["file"]).with_suffix(".html").name
         (folder / name).write_text(render(f"{app['name']} - Bughound", project(app, code.get(app["full_commit"]))), encoding="utf-8")
-        rows.append({"name": clean(app["name"]), "file": name, "test": app["test"], "next": clean(app["next"]), "day": str(app["day"]), "levels": overview.counts(app)[:4], "check": sum(overview.counts(app, overview.GROUPS[1])),
+        rows.append({"name": clean(app["name"]), "file": name, "list": app["folder"].name.removesuffix("-all"), "test": app["test"], "next": clean(app["next"]), "day": str(app["day"]), "levels": overview.counts(app)[:4], "check": sum(overview.counts(app, overview.GROUPS[1])),
                      "seen": sum(overview.state(finding) in overview.SHOWN for finding in app["findings"])})
     (folder / "index.html").write_text(render("Bughound", {"projects": rows}), encoding="utf-8")
     return rows
