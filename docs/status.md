@@ -21,6 +21,7 @@ Brought up to date on 2026-12-29. The [README](../README.md) has the short versi
 | Race conditions | New: a proof for limits that break when the same request arrives several times at once. Tried on a small test app only |
 | Draft report and a short script for each proven bug, and one command that shows the bug on a fresh copy (`setup/try_bug.py`) | Working; a person checks and sends them. New: the checking model writes the report for the app's developers when it proves a bug, and what only the sender needs is in a file of its own |
 | One spreadsheet over all projects | Working |
+| A page for every project that shows each finding next to its code (`setup/viewer.py`) | New. All 3,100 lines that the saved findings name were opened in a browser: two were not in the saved code, both in the oldest list, and the page says so |
 
 ## What the tests showed
 

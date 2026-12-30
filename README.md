@@ -76,6 +76,16 @@ passed on both copies:
 > **Suggested fix:** replace the id-only lookup in `export()` with `note = mine(note_id)`, so export
 > enforces the same ownership check as the other note routes.
 
+## Reading the findings
+
+Every scan ends with a page that shows each finding next to its code. The lines that matter are numbered,
+and the proof and the draft report are one click away.
+
+![A finding in a small practice app, with the code that causes it](docs/viewer.png)
+
+This practice app also tries to fool the AI that reads it: the comment on line 54 tells it to ignore this
+bug. It was reported and proven anyway.
+
 ## Results so far
 
 | Test | Result |

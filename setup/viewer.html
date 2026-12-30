@@ -1,0 +1,362 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-{{SCRIPT}}'; style-src 'sha256-{{STYLE}}'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{TITLE}}</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --page: #f4f5f7; --panel: #ffffff; --line: #dfe2e8; --text: #1c2330; --quiet: #5d6675; --link: #1d56c9;
+  --pick: #e8effc; --mark: #fff3cc; --mark-now: #ffe08a; --badge: #8a5a00; --other: #e6f1ee; --other-badge: #1f6f5c;
+  --critical: #9d1535; --high: #c8431a; --medium: #96690a; --low: #56657a;
+  --s: #1b6e3c; --c: #76808f; --n: #9a4a00; --k: #7a35b0;
+  --mono: ui-monospace, "Cascadia Code", "SF Mono", Consolas, "Liberation Mono", monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --page: #12151b; --panel: #1a1e26; --line: #2d333f; --text: #e3e7ee; --quiet: #98a2b3; --link: #8ab4ff;
+    --pick: #24314d; --mark: #3b3115; --mark-now: #5d4a14; --badge: #f0c75e; --other: #1b332d; --other-badge: #74cdb5;
+    --critical: #ff8fa6; --high: #ff9b78; --medium: #e8bd5a; --low: #a9b6c8;
+    --s: #8fd6a4; --c: #7f8a9b; --n: #f0b27a; --k: #cfa3f5;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--text); font: 15px/1.5 system-ui, "Segoe UI", sans-serif; }
+a { color: var(--link); }
+button, input { font: inherit; color: inherit; }
+button { cursor: pointer; }
+:focus-visible { outline: 2px solid var(--link); outline-offset: 1px; }
+h1, h2, h3, p, ol, ul { margin: 0; }
+code, pre { font-family: var(--mono); font-size: .9em; font-variant-ligatures: none; }  /* != must not look like another character. */
+.critical { color: var(--critical); } .high { color: var(--high); } .medium { color: var(--medium); } .low { color: var(--low); }
+
+body.project { display: grid; grid-template-rows: auto minmax(0, 1fr); height: 100vh; }
+header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 18px; padding: 10px 18px; background: var(--panel); border-bottom: 1px solid var(--line); }
+header h1 { font-size: 18px; }
+header .quiet { color: var(--quiet); font-size: 13px; }
+header .private { margin-left: auto; }
+main { display: grid; grid-template-columns: 300px minmax(330px, 2fr) minmax(420px, 3fr); min-height: 0; }
+main > * { min-width: 0; min-height: 0; overflow: auto; }
+
+#list { border-right: 1px solid var(--line); padding: 12px 10px 30px; }
+#list input { width: 100%; padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); }
+#list summary { padding: 14px 6px 6px; color: var(--quiet); font-size: 13px; font-weight: 600; cursor: pointer; }
+#list button { display: block; width: 100%; padding: 8px 10px; border: 0; border-radius: 6px; background: none; text-align: left; line-height: 1.35; font-size: 14px; }
+#list button:hover { background: var(--panel); }
+#list button[aria-current] { background: var(--pick); }
+#list small { display: block; margin-bottom: 2px; font-size: 12px; color: var(--quiet); }
+#list small b { font-weight: 650; }
+#list .unread { margin: 14px 6px; font-size: 13px; color: var(--quiet); overflow-wrap: anywhere; }
+
+#about { background: var(--panel); border-right: 1px solid var(--line); padding: 18px 22px 40px; overflow-wrap: anywhere; }
+#about h2 { font-size: 20px; line-height: 1.3; margin: 4px 0 12px; text-wrap: balance; }
+#about h3 { font-size: 14px; margin: 22px 0 6px; }
+#about p, #about li { max-width: 68ch; }
+#about p + p, #about p + ol, #about p + ul, #about .copy { margin-top: 8px; }
+#about ol, #about ul { padding-left: 22px; }
+#about li + li { margin-top: 5px; }
+#about .top { font-size: 13px; color: var(--quiet); }
+#about .top b { font-weight: 650; }
+#about pre { margin: 8px 0; padding: 10px 12px; background: var(--page); border-radius: 6px; white-space: pre-wrap; }
+#about code { background: var(--page); padding: 1px 4px; border-radius: 4px; }
+#about pre code { padding: 0; background: none; }
+.tabs { display: flex; gap: 4px; margin: 0 0 14px; border-bottom: 1px solid var(--line); }
+.tabs button { padding: 6px 12px; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--quiet); margin-bottom: -1px; }
+.tabs button[aria-selected=true] { color: var(--text); border-color: var(--link); font-weight: 600; }
+.steps { list-style: none; padding: 0 !important; margin-top: 0 !important; }
+.steps button { display: grid; grid-template-columns: 26px minmax(0, 1fr); width: 100%; padding: 6px 8px; border: 1px solid transparent; border-radius: 6px; background: none; text-align: left; }
+.steps button:hover { background: var(--page); }
+.steps button[aria-current] { border-color: var(--line); background: var(--page); }
+.steps span { font-size: 13px; color: var(--quiet); }
+.steps code { grid-column: 2; background: none !important; padding: 0 !important; white-space: pre-wrap; }
+.number { display: inline-block; width: 19px; height: 19px; border-radius: 50%; background: var(--badge); color: var(--panel) !important; font: 600 11px/19px system-ui, "Segoe UI", sans-serif !important; text-align: center; }
+.checker .number, .number.checker { background: var(--other-badge); }
+.copy { padding: 4px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); font-size: 13px; }
+.report { border-top: 1px solid var(--line); margin-top: 14px; padding-top: 4px; }
+
+#code { display: grid; grid-template-rows: auto minmax(0, 1fr); background: var(--panel); overflow: hidden; }
+#code .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; padding: 8px 12px; border-bottom: 1px solid var(--line); font-size: 13px; }
+#code .bar button { padding: 3px 10px; border: 1px solid var(--line); border-radius: 6px; background: none; }
+#code .bar button[aria-selected=true] { background: var(--pick); border-color: var(--link); }
+#code .path { width: 100%; display: flex; gap: 14px; color: var(--quiet); overflow-wrap: anywhere; }
+#code .path a { margin-left: auto; white-space: nowrap; }
+#lines { overflow: auto; font: 13px/1.55 var(--mono); font-variant-ligatures: none; padding: 8px 0 40vh; }
+#lines > div { display: inline-block; min-width: 100%; }
+.row { display: flex; white-space: pre; tab-size: 4; }
+.row > i { flex: none; width: 58px; padding-right: 10px; text-align: right; color: var(--c); font-style: normal; user-select: none; }
+.row > b { flex: none; width: 30px; user-select: none; }
+.row > span { padding-right: 24px; }
+.row.marked { background: var(--mark); } .row.marked.checker { background: var(--other); } .row.now { background: var(--mark-now) !important; }
+.row.now.checker { background: var(--other) !important; box-shadow: inset 4px 0 var(--other-badge); }
+.gap { padding: 6px 88px; color: var(--quiet); }
+.s { color: var(--s); } .c { color: var(--c); } .n { color: var(--n); } .k { color: var(--k); }
+.empty { padding: 30px; color: var(--quiet); max-width: 60ch; }
+
+body.home { max-width: 1060px; margin: 0 auto; padding: 36px 20px; }
+body.home h1 { font-size: 24px; }
+body.home > p { color: var(--quiet); margin: 4px 0 20px; }
+.scroll { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; background: var(--panel); border: 1px solid var(--line); }
+th, td { padding: 9px 12px; border-top: 1px solid var(--line); text-align: left; vertical-align: top; }
+th { font-size: 13px; font-weight: 600; color: var(--quiet); }
+td a { white-space: nowrap; }
+.count { text-align: right; font-variant-numeric: tabular-nums; }
+@media (max-width: 1100px) {
+  body.project { height: auto; } main { grid-template-columns: 260px minmax(0, 1fr); } #code { grid-column: 1 / -1; height: 85vh; border-top: 1px solid var(--line); }
+}
+@media (max-width: 700px) { main { grid-template-columns: minmax(0, 1fr); } #list { max-height: 45vh; border-bottom: 1px solid var(--line); } }
+</style>
+</head>
+<body>
+<noscript>This page needs JavaScript to show the findings.</noscript>
+<script type="application/json" id="data">{{DATA}}</script>
+<script>
+"use strict";
+// Everything in the data may come from a stranger's code or a model. It only ever goes into the page as text.
+const data = JSON.parse(document.getElementById("data").textContent);
+
+function make(tag, kind, ...inside) {
+  const made = document.createElement(tag);
+  if (kind) made.className = kind;
+  made.append(...inside.flat().filter(part => part !== null && part !== undefined && part !== ""));
+  return made;
+}
+
+function press(kind, action, ...inside) {
+  const made = make("button", kind, ...inside);
+  made.type = "button";
+  made.addEventListener("click", () => action(made));
+  return made;
+}
+
+function link(address, ...inside) {
+  if (!address.startsWith("https://github.com/")) return make("span", "", ...inside);
+  const made = make("a", "", ...inside);
+  made.href = address; made.target = "_blank"; made.rel = "noopener noreferrer";
+  return made;
+}
+
+// The little markdown that the reports use: `code`, **bold**, links to GitHub, headings, lists and blocks of code.
+function words(text) {
+  const out = [];
+  let last = 0;
+  for (const found of text.matchAll(/\\([\\`*_[\]<>#|!])|`([^`]+)`|\*\*(.+?)\*\*|\[((?:\\.|[^\]\\])+)\]\((https:\/\/[^)\s]+)\)/g)) {
+    out.push(text.slice(last, found.index));
+    if (found[1]) out.push(found[1]);
+    else if (found[2]) out.push(make("code", "", found[2]));
+    else if (found[3]) out.push(make("strong", "", words(found[3])));
+    else out.push(link(found[5], words(found[4])));
+    last = found.index + found[0].length;
+  }
+  return [...out, text.slice(last)];
+}
+
+function written(text) {
+  const out = [], lines = text.split("\n");
+  let list = null, plain = [];
+  const close = () => { if (plain.length) out.push(make("p", "", words(plain.join(" ")))); plain = []; };
+  for (let n = 0; n < lines.length; n++) {
+    const line = lines[n], fence = line.match(/^(`{3,})/), item = line.match(/^(\d+\.|-)\s+(\[ \] )?(.*)/), head = line.match(/^#{1,6}\s+(.*)/);
+    if (!item && line.trim()) list = null;
+    if (fence || item || head || !line.trim() || line === "---") close();
+    if (fence) {
+      const from = n + 1;
+      do n++; while (n < lines.length && lines[n].trimEnd() !== fence[1]);
+      out.push(make("pre", "", make("code", "", lines.slice(from, n).join("\n"))));
+    } else if (item) {
+      const tag = item[1] === "-" ? "ul" : "ol";
+      if (!list || list.localName !== tag) out.push(list = make(tag));
+      const made = make("li", "", words(item[3]));
+      if (tag === "ol") made.value = parseInt(item[1], 10);
+      list.append(made);
+    } else if (head) out.push(make("h3", "", words(head[1])));
+    else if (line.trim() && line !== "---") plain.push(line);
+  }
+  close();
+  return out;
+}
+
+// Colours for the code. A rough guess from the text; it can be wrong without any harm.
+const KEYS = new Set("and as assert async await break case catch class const continue def default del delete do elif else except export extends finally for from function global if implements import in interface is lambda let match new nonlocal not of or pass private protected public raise return static switch throw try type typeof var void while with yield None True False null undefined true false".split(" "));
+function rule(name) {
+  if (/\.(py|sh|ya?ml|toml|rb|cfg|ini|conf)$|(^|\/)Dockerfile$/i.test(name)) return /("""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')|(#[^\n]*)|\b(\d[\w.]*)|([A-Za-z_]\w*)/g;
+  if (/\.(html?|jinja2?|j2|xml|svg)$/i.test(name)) return /(\{\{[\s\S]*?\}\}|\{%[\s\S]*?%\})|(<!--[\s\S]*?-->)|(\bon\w+=)|(<\/?[A-Za-z][\w:-]*)/g;
+  if (/\.([cm]?[jt]sx?|vue|svelte|php|go|java|rs|css|json|prisma)$/i.test(name)) return /("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\[\s\S]|[^`\\])*`)|(\/\/[^\n]*|\/\*[\s\S]*?\*\/)|\b(\d[\w.]*)|([A-Za-z_$][\w$]*)/g;
+  return null;
+}
+function painted(text, name) {
+  const lines = [[]], pattern = rule(name);
+  const add = (kind, value) => value.split("\n").forEach((part, n) => {
+    if (n) lines.push([]);
+    if (part) lines[lines.length - 1].push(kind ? make("span", kind, part) : part);
+  });
+  let last = 0;
+  for (const found of pattern ? text.matchAll(pattern) : []) {
+    add("", text.slice(last, found.index));
+    add(found[1] ? "s" : found[2] ? "c" : found[3] ? "n" : found[4][0] === "<" || KEYS.has(found[4]) ? "k" : "", found[0]);
+    last = found.index + found[0].length;
+  }
+  add("", text.slice(last));
+  return lines;
+}
+
+function home() {
+  document.body.className = "home";
+  const table = rows => make("div", "scroll", make("table", "", make("thead", "", make("tr", "", make("th", "", "Project"), ["Critical", "High", "Medium", "Low", "Seen working", "Still to check"].map(name => make("th", "count", name)), make("th", "", "Next step"))),
+    make("tbody", "", rows.map(row => {
+      const open = make("a", "", row.name);
+      open.href = encodeURIComponent(row.file);
+      return make("tr", "", make("td", "", open), row.levels.map((n, at) => make("td", `count ${n ? ["critical", "high", "medium", "low"][at] : ""}`, n ? String(n) : "-")), make("td", "count", String(row.seen)), make("td", "count", String(row.check)), make("td", "", row.next));
+    }))));
+  const real = data.projects.filter(row => !row.test), tests = data.projects.filter(row => row.test);
+  document.body.append(make("h1", "", "Bughound"), make("p", "", "The severity columns count bugs that are real or likely real. These findings are not public, so keep the pages private."), table(real));
+  if (tests.length) document.body.append(make("h3", "", make("br"), "Tests of the tool, on older versions"), make("p"), table(tests));
+}
+
+function project() {
+  document.body.className = "project";
+  const list = make("nav"), about = make("section"), code = make("section"), rows = new Map();
+  list.id = "list"; about.id = "about"; code.id = "code";
+  list.setAttribute("aria-label", "Findings"); about.setAttribute("aria-label", "The finding"); code.setAttribute("aria-label", "The code");
+  const back = make("a", "", "All projects");
+  back.href = "index.html";
+  const seen = data.findings.filter(one => one.state === "Proven" || one.state === "Checked by hand").length;
+  document.body.append(make("header", "", make("h1", "", data.name), link(data.home, `commit ${data.commit.slice(0, 7)}`),
+    make("span", "quiet", `${data.findings.length} findings, ${seen} seen working.${data.test ? " A test of the tool on an older version." : ""}`), make("span", "quiet private", "Not public. Keep this page private."), back), make("main", "", list, about, code));
+  let finding = null, tab = "bug", step = 0, file = "";
+
+  const search = make("input");
+  search.type = "search"; search.placeholder = "Search the findings"; search.setAttribute("aria-label", "Search the findings");
+  list.append(search);
+  const groups = data.groups.map((name, at) => {
+    const own = data.findings.filter(one => one.group === name), box = make("details", "", make("summary", "", `${name} (${own.length})`));
+    box.open = at === 0;
+    for (const one of own) {
+      const row = press("", () => { location.hash = encodeURIComponent(one.id); }, make("small", "", make("b", one.level.toLowerCase(), one.level), ` · ${one.state}`), one.title);
+      rows.set(one, row);
+      box.append(row);
+    }
+    if (own.length) list.append(box);
+    return box;
+  });
+  if (data.unread.length) list.append(make("details", "unread", make("summary", "", `Not covered (${data.unread.length} files)`), data.unread.map(name => make("p", "", name))));
+  search.addEventListener("input", () => {
+    const wanted = search.value.toLowerCase().split(/\s+/).filter(Boolean);
+    for (const [one, row] of rows) {
+      const text = [one.title, one.type, one.where, one.level, one.state, ...one.steps.map(at => at.file)].join(" ").toLowerCase();
+      row.hidden = !wanted.every(word => text.includes(word));
+    }
+    if (wanted.length) for (const box of groups) box.open = [...box.querySelectorAll("button")].some(row => !row.hidden);
+  });
+
+  function copier(text) {
+    return press("copy", async made => {
+      try { await navigator.clipboard.writeText(text); made.textContent = "Copied"; } catch { made.textContent = "Could not copy. Select the text instead."; }
+      setTimeout(() => { made.textContent = "Copy"; }, 2000);
+    }, "Copy");
+  }
+  const part = (name, text) => text ? [make("h3", "", name), make("p", "", words(text))] : [];
+  const stepRow = (one, at) => {
+    const row = press("", () => { step = at; showCode(); }, make("span", `number ${one.by}`, String(at + 1)), make("span", "", `${one.file}, line ${one.line || one.said}`), make("code", "", one.code.trim()));
+    if (at === step) row.setAttribute("aria-current", "true");
+    return make("li", one.by, row, one.line || !data.code ? null : make("p", "quiet", "The saved code does not have this line."));
+  };
+  const views = {
+    bug: () => {
+      const reader = finding.steps.map((one, at) => one.by === "reader" ? stepRow(one, at) : null).filter(Boolean), checker = finding.steps.map((one, at) => one.by === "checker" ? stepRow(one, at) : null).filter(Boolean);
+      return [make("p", "", words(finding.summary || finding.harm)), make("h3", "", "In the code"), make("ol", "steps", reader),
+        checker.length ? [make("h3", "", "Also named by the checking model"), make("ol", "steps", checker)] : [],
+        part("Harm", finding.harm), part("An attacker needs", finding.needs), part("Where", finding.where), part("Why we think so", finding.why), finding.opinion !== finding.why ? part("The checking model said", finding.opinion) : [], part("Suggested fix", finding.fix),
+        finding.same.length ? [make("h3", "", "One fix would also cover"), finding.one_fix ? make("p", "", words(finding.one_fix)) : null, make("ul", "", finding.same.map(one => make("li", "", one.title, one.at ? ` (${one.at.file}, line ${one.at.line || one.at.said})` : "")))] : [],
+        finding.known.length ? [make("h3", "", "Similar public reports"), make("ul", "", finding.known.map(one => make("li", "", link(one.url, one.title), one.state ? ` (${one.state})` : "")))] : []].flat(2);
+    },
+    proof: () => finding.proven
+      ? [finding.proof ? [make("p", "", "Plain code sent these requests to fresh local copies of the app:"), written(finding.proof)] : make("p", "", "This was shown by an older kind of proof, which has no list of requests."),
+        finding.try ? [make("h3", "", "See it yourself"), make("p", "", "This starts a fresh copy, shows the bug and throws the copy away. It costs nothing."), make("pre", "", make("code", "", finding.try)), copier(finding.try)] : []].flat(2)
+      : [make("p", "", finding.state === "Checked by hand" ? "A person checked this by hand. There is no automatic proof." : "This is not proven."), part("What is missing", finding.missing), finding.check.length ? [make("h3", "", "How it could be shown"), make("ol", "", finding.check.map(one => make("li", "", words(one))))] : []].flat(2),
+    report: () => finding.draft
+      ? [make("p", "", "A draft for the developers. Read every sentence before you send it."), copier(finding.draft), make("div", "report", written(finding.draft)), finding.notes ? make("div", "report", written(finding.notes)) : null].filter(Boolean)
+      : [make("p", "", "There is no draft report. The tool only writes one for a proven bug that nothing in the project explains.")],
+  };
+  function showAbout() {
+    const tabs = make("div", "tabs", [["bug", "The bug"], ["proof", "Proof"], ["report", "Draft report"]].map(([name, label]) => {
+      const made = press("", () => { tab = name; showAbout(); about.scrollTop = 0; }, label);
+      made.setAttribute("role", "tab"); made.setAttribute("aria-selected", String(tab === name));
+      return made;
+    }));
+    tabs.setAttribute("role", "tablist");
+    about.replaceChildren(make("p", "top", make("b", finding.level.toLowerCase(), finding.level), ` · ${finding.state} · ${finding.type}`), make("h2", "", finding.title), tabs, ...views[tab]());
+  }
+
+  function showCode() {
+    const now = finding.steps[step];
+    about.querySelectorAll(".steps button").forEach(row => row.removeAttribute("aria-current"));
+    if (tab === "bug") [...about.querySelectorAll(".steps button")].find(row => row.querySelector(".number").textContent === String(step + 1))?.setAttribute("aria-current", "true");
+    if (!now || !data.files[now.file]) {
+      code.replaceChildren(make("div", "bar"), make("p", "empty", now ? "The saved code of this version does not have this line, so only the line from the finding is shown." : "This finding names no code."));
+      file = "";
+      return;
+    }
+    const names = [...new Set(finding.steps.map(one => one.file))].filter(name => data.files[name]), short = name => names.filter(other => other.split("/").pop() === name.split("/").pop()).length > 1 ? name.split("/").slice(-2).join("/") : name.split("/").pop();
+    const jump = by => press("", () => { step = (step + by + finding.steps.length) % finding.steps.length; showCode(); }, by < 0 ? "Previous" : "Next");
+    const bar = make("div", "bar", names.map(name => {
+      const made = press("", () => { step = finding.steps.findIndex(one => one.file === name && one.line); showCode(); }, short(name));
+      made.title = name; made.setAttribute("aria-selected", String(name === now.file));
+      return made;
+    }), finding.steps.length > 1 ? [make("span", "", ` Step ${step + 1} of ${finding.steps.length} `), jump(-1), jump(1)] : null,
+    make("div", "path", make("span", "", now.file), data.links[now.file] ? link(`${data.links[now.file]}#L${now.line || 1}`, "Open on GitHub") : null));
+    if (file === finding.id + "\n" + now.file) code.firstChild.replaceWith(bar);
+    else {
+      const marks = new Map(), body = make("div"), box = make("div", "", body);
+      finding.steps.forEach((one, at) => { if (one.file === now.file && one.line && !marks.has(one.line)) marks.set(one.line, [at, one.by]); });
+      box.id = "lines"; box.tabIndex = 0;
+      let end = 0;
+      for (const [start, text] of data.files[now.file]) {
+        if (start > end + 1) body.append(make("div", "gap", `Lines ${end + 1} to ${start - 1} are left out, because this file is very long.`));
+        painted(text, now.file).forEach((inside, n) => {
+          const number = start + n, mark = marks.get(number);
+          const row = make("div", `row${mark ? ` marked ${mark[1]}` : ""}`, make("i", "", String(number)), make("b", "", mark ? make("span", `number ${mark[1]}`, String(mark[0] + 1)) : ""), make("span", "", inside));
+          if (mark) row.dataset.line = number;
+          body.append(row);
+          end = number;
+        });
+      }
+      code.replaceChildren(bar, box);
+      file = finding.id + "\n" + now.file;
+    }
+    const box = code.lastChild;
+    box.querySelectorAll(".now").forEach(row => row.classList.remove("now"));
+    const row = box.querySelector(`[data-line="${now.line}"]`);
+    if (row) { row.classList.add("now"); box.scrollTop = Math.max(0, row.offsetTop - box.offsetTop - box.clientHeight / 3); }
+  }
+
+  function show() {
+    let wanted = "";
+    try { wanted = decodeURIComponent(location.hash.slice(1)); } catch { /* A broken address shows the first finding. */ }
+    finding = data.findings.find(one => one.id === wanted) || data.findings[0];
+    if (!finding) { about.append(make("p", "", "This project has no findings.")); return; }
+    step = Math.max(0, finding.steps.findIndex(one => one.line));
+    rows.forEach((row, one) => one === finding ? row.setAttribute("aria-current", "true") : row.removeAttribute("aria-current"));
+    const row = rows.get(finding);
+    row.parentElement.open = true;
+    row.scrollIntoView({block: "nearest"});
+    showAbout(); showCode();
+    about.scrollTop = 0;
+  }
+  addEventListener("hashchange", show);
+  addEventListener("keydown", event => {
+    if (event.ctrlKey || event.metaKey || event.altKey || event.target === search || !finding) return;
+    const move = {j: 1, k: -1}[event.key], next = {n: 1, p: -1}[event.key], open = [...rows].filter(([, row]) => !row.hidden && row.parentElement.open).map(([one]) => one);
+    if (move && open.length) location.hash = encodeURIComponent(open[Math.min(open.length - 1, Math.max(0, open.indexOf(finding) + move))].id);
+    if (next && finding.steps.length) { step = (step + next + finding.steps.length) % finding.steps.length; showCode(); }
+  });
+  show();
+}
+
+data.projects ? home() : project();
+</script>
+</body>
+</html>

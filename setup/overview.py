@@ -77,12 +77,17 @@ def spent(path):
     return sum(event.get("usd", 0) for event in events if event.get("event") == "settle")
 
 
-def load(hunts):
-    """Every app with its findings. When there are several lists of one version, the longest counts."""
+def file_name(label):
+    return re.sub(r"[^a-z0-9]+", "-", label.lower()).strip("-") + ".md"
+
+
+def load(hunts, blind=False):
+    """Every app with its findings. When there are several lists of one version, the longest counts. With blind, only the tests
+    of the tool on an older version, see scan.py --blind. Those stay out of the spreadsheet."""
     lists, costs = {}, {}
     for folder in sorted(path for path in Path(hunts).iterdir() if path.is_dir()):
         source = next((folder / name for name in ("all.json", "findings.json") if (folder / name).is_file()), None)
-        if source is None or (folder / "blind").exists():  # A test of the tool on an old version, see scan.py --blind.
+        if source is None or (folder / "blind").exists() != blind:
             continue
         data = json.loads(source.read_text(encoding="utf-8"))
         target = data.get("target") or {}
@@ -108,7 +113,7 @@ def load(hunts):
         first, _, rest = (note.read_text(encoding="utf-8") if note.is_file() else "").partition("\n")
         if not first.startswith("Next:"):
             first, rest = "", f"{first}\n{rest}"
-        app = {"name": label, "file": re.sub(r"[^a-z0-9]+", "-", label.lower()).strip("-") + ".md", "repo": repo, "commit": commit[:10], "day": day, "usd": costs[repo, commit], "findings": sorted(findings, key=order), "notes": rest.strip(),
+        app = {"name": label, "file": file_name(label), "folder": source.parent, "repo": repo, "commit": commit[:10], "full_commit": commit, "day": day, "usd": costs[repo, commit], "findings": sorted(findings, key=order), "notes": rest.strip(),
                "unread": json.loads(gaps.read_text(encoding="utf-8")) if gaps.is_file() else []}
         apps.append({**app, "next": first[5:].strip() or advice(app)})
     return sorted(apps, key=lambda app: ([-n for n in counts(app)], app["name"].lower()))

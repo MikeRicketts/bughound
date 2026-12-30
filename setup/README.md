@@ -727,6 +727,24 @@ Add `--role challenge` to give DeepSeek the same test.
 
 The model answers a little differently every time, so a difference of one finding means nothing.
 
+### Seeing a finding in the code
+
+```bash
+python3 setup/viewer.py
+```
+
+This writes a page for every project to `runs/overview/viewer/`, without a model or a cost. A scan does it too. Open
+`index.html` in a browser and pick a project. The findings are on the left, the worst first. Next to them is what the bug is,
+how it was proven and the draft report, and on the right the whole file with the lines that matter marked and numbered. The
+keys `j` and `k` go to the next and the previous finding, `n` and `p` through the lines. An address that ends in `#ID` opens
+that finding.
+
+The yellow lines come from the model that read the code, and the green ones were added by the one that checked it. A line that
+the saved code does not have is named as such.
+
+The code and the findings come from strangers and from models, so a page shows them only as text. It runs no script but its own
+and loads nothing from anywhere. The pages show bugs that are not public, so keep them private.
+
 ### Which hunt to look at first
 
 ```bash

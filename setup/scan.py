@@ -6,7 +6,7 @@
 It loads the real keys itself and always puts the fake ones back. It never spends more than the limit
 on one project ($15 if you do not say). Run the same command again to go on after a stop or with a
 higher limit: finished steps are kept. Nothing is sent to the project. The app only runs in containers.
-Results: runs/overview/overview.xlsx, with a page for every hunt.
+Results: runs/overview/viewer/index.html shows every finding next to its code, and runs/overview/overview.xlsx lists them all.
 """
 from __future__ import annotations
 
@@ -331,6 +331,8 @@ def scan(options):
         print(f"Draft reports: {len(written)} in {(combined / 'reports').relative_to(ROOT)}. Read and try each one before you send it.", flush=True)
     code, _ = run(sys.executable, ROOT / "setup/overview.py")
     print(f"List: {(combined / 'all.md').relative_to(ROOT)}\n" + ("The spreadsheet could not be written." if code else "Spreadsheet: runs/overview/overview.xlsx"), flush=True)
+    code, _ = run(sys.executable, ROOT / "setup/viewer.py")
+    print("The pages with the code could not be written." if code else "To see each finding next to its code: runs/overview/viewer/index.html", flush=True)
     return 0
 
 
