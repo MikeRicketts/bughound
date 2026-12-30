@@ -19,6 +19,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parent
@@ -36,15 +37,21 @@ class Wrong(Exception):
     pass
 
 
-def call(*command):
+def call(*command, quiet=False):
     """Run a part of the tool and return its exit code. Ctrl+C reaches that part too, and it must end by itself: a scan
-    still has to put the fake key back. subprocess.run would kill it after a moment."""
-    process = subprocess.Popen([str(part) for part in command], cwd=ROOT)
-    while True:
-        try:
-            return process.wait()
-        except KeyboardInterrupt:
-            continue
+    still has to put the fake key back. subprocess.run would kill it after a moment. With quiet, its output only shows when it fails."""
+    with tempfile.TemporaryFile() as kept:
+        process = subprocess.Popen([str(part) for part in command], cwd=ROOT, **({"stdout": kept, "stderr": subprocess.STDOUT} if quiet else {}))
+        while True:
+            try:
+                code = process.wait()
+                break
+            except KeyboardInterrupt:
+                continue
+        if quiet and code:
+            kept.seek(0)
+            print(kept.read().decode("utf-8", "replace").strip(), file=sys.stderr)
+        return code
 
 
 def up():
@@ -61,7 +68,7 @@ def scan(words):
         if busy := try_bug.others():
             raise Wrong(f"{busy} is running and uses the same containers. Try again when it is done.")
         print("Starting the containers.", flush=True)
-        if code := call(ROOT / "setup/start.sh"):
+        if code := call(ROOT / "setup/start.sh", quiet=True):
             print("The containers did not start, so nothing was scanned and nothing was spent.", file=sys.stderr)
             return code
         started = True
@@ -70,7 +77,8 @@ def scan(words):
     finally:
         if started:
             print("Stopping the containers.", flush=True)
-            call(ROOT / "setup/stop.sh")
+            if call(ROOT / "setup/stop.sh", quiet=True):
+                print("Some containers may still be running. Stop them with setup/stop.sh.", file=sys.stderr)
 
 
 def choose(rows, wanted):

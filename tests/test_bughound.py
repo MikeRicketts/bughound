@@ -50,7 +50,7 @@ class BughoundTests(unittest.TestCase):
             if blind:
                 (place / "blind").touch()
 
-    def call(self, *command):
+    def call(self, *command, quiet=False):
         self.calls.append(" ".join(str(part).replace(str(ROOT) + "/", "").replace(str(self.runs) + "/", "") for part in command if part != sys.executable))
         return next((code for name, code in self.codes.items() if name in self.calls[-1]), 0)
 
@@ -100,6 +100,12 @@ class BughoundTests(unittest.TestCase):
         os.kill(process.pid, signal.SIGINT)  # Somebody who does not want to wait.
         self.assertEqual(process.wait(15), 7)
         self.assertEqual(mark.read_text(), "cleaned up")
+
+    def test_quiet_output_only_shows_when_something_fails(self):
+        for code, shown in ((0, ""), (3, "FIREWALL MISSING")):
+            driver = f"import importlib.machinery as m; b = m.SourceFileLoader('bughound', {str(ROOT / 'bughound')!r}).load_module(); import sys; sys.exit(b.call('sh', '-c', 'echo FIREWALL MISSING; exit {code}', quiet=True))"
+            done = subprocess.run([sys.executable, "-W", "ignore", "-c", driver], capture_output=True, text=True)
+            self.assertEqual((done.returncode, done.stdout, done.stderr.strip()), (code, "", shown))
 
     def test_show_leads_to_the_page_and_the_bug(self):
         for word, place in (((), "index.html"), (("toy",), "toy.html"), (("toy/note-leak",), "toy.html#note-leak"), (("shop/note-leak",), "web-shop.html#note-leak"), (("toy-2222222",), "toy-2222222.html"), (("WEB",), "web-shop.html")):
