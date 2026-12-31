@@ -10,6 +10,7 @@ with any changes you made to it. The few bugs that need something on the server 
 the saved proof runs again.
 """
 import argparse
+import datetime
 import http.client
 import json
 import os
@@ -32,6 +33,7 @@ import confirm
 
 RUNS = auto_setup.ROOT / "runs"
 SECONDS = 180
+DATE = re.compile(r"(?<![\d-])20\d\d-[01]\d-[0-3]\d(?![\d-])")
 NO_NETWORK = 75  # The exit code of a build that has to download something while the containers are not running.
 BUSY = ("tests/run.sh", "full-run.sh", "hunt.sh", "setup/scan.py", "setup/auto_setup.py", "setup/second_opinion.py", "setup/replay.py", "setup/known_answers.py", "setup/try_bug.py")
 OUR_OWN = {  # What our own test files and server saw, which the answer of the app does not always say.
@@ -154,16 +156,35 @@ def build(path):
         raise TryError(f"the copy could not be built, which says nothing about the bug. The last line was: {plain(why)[:300]}\nThe whole output is in {address(log)}")
 
 
+def moved(steps, made, today):
+    """New dates for a test that was made for that day or later, once one of them has passed: {old: new}.
+    Each is as far from today as it was then. A date that had passed already stays, because the test may need that."""
+    days = {}
+    for text in DATE.findall(json.dumps(steps)):
+        try:
+            days[text] = datetime.date.fromisoformat(text)
+        except ValueError:
+            continue  # Such as 2026-02-31, which may be there on purpose.
+    days = {text: day for text, day in days.items() if day >= made}
+    return {text: (day + (today - made)).isoformat() for text, day in days.items()} if any(day < today for day in days.values()) else {}
+
+
 def show(folder, finding, build=build):
     """Returns (exit code or None, what happened)."""
     proof = finding["proof"]
+    utc = datetime.timezone.utc  # The copy has the same clock.
+    made = datetime.date.fromisoformat(proof["day"]) if proof.get("day") else datetime.datetime.fromtimestamp((folder / "all.json").stat().st_mtime, utc).date()
+    dates = moved(proof["proof"]["steps"], made, datetime.datetime.now(utc).date())
+    current = lambda text: DATE.sub(lambda date: dates.get(date[0], date[0]), text)
     app = RUNS / "apps" / proof["app"]
     accounts, _ = second_opinion.about(app)
     auto_setup.copy_kit(app)
     build(app / "app.json")
     own = folder / "reports" / f"{finding['id']}.py"
     script = own.read_text(encoding="utf-8") if own.is_file() else poc.script(finding, drafts.account_steps(proof["proof"], accounts), own.name)
-    return run_script(confirm.on_its_own_key(proof["proof"], accounts), script) if script else run_proof(accounts, proof["proof"])
+    if dates:
+        print(f"\nThis test is from {made} and has dates that have passed, so this run uses {', '.join(f'{new} instead of {old}' for old, new in sorted(dates.items()))}.", flush=True)
+    return run_script(confirm.on_its_own_key(proof["proof"], accounts), current(script)) if script else run_proof(accounts, json.loads(current(json.dumps(proof["proof"]))))
 
 
 def plain(value):

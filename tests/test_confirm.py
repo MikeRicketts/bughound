@@ -716,6 +716,7 @@ class ConfirmTests(unittest.TestCase):
         result = proofs.run(READ)
         self.assertTrue(result["proven"])
         saved = proofs.saved(result["number"], "app-1")
+        self.assertRegex(saved["day"], r"^20\d\d-\d\d-\d\d$")  # For the dates in it, when somebody tries it later.
         self.assertEqual((saved["proof"], saved["app"], "answers" in saved), (READ, "app-1", False))
 
 

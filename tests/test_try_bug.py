@@ -1,5 +1,6 @@
 """Seeing a proven bug with one command: which bug is meant, that nothing else is disturbed, and what the copy prints."""
 import contextlib
+import datetime
 import io
 import json
 import os
@@ -187,6 +188,31 @@ class TryBug(unittest.TestCase):
             self.assertEqual("\\\\wsl.localhost\\some-linux\\home\\x\\a.md", try_bug.address(Path("/home/x/a.md")))
         with mock.patch.dict(os.environ, clear=True):
             self.assertEqual("/home/x/a.md", try_bug.address(Path("/home/x/a.md")))
+
+    def test_dates_that_have_passed_move_as_far_as_the_day_did(self):
+        day = datetime.date.fromisoformat
+        new = lambda text, today="2027-01-09": try_bug.moved([{"path": text}], day("2026-12-30"), day(today))
+        self.assertEqual({"2026-12-30": "2027-01-09", "2027-01-02": "2027-01-12"}, new("/a?from=2026-12-30&next=%2Fb%3Fto%3D2027-01-02"))
+        self.assertEqual({"2026-12-31": "2027-01-10"}, new("2026-12-31T10:00:00Z 2026-01-01 2026-02-31 2026-12-311 id-2026-12-30"))  # The rest was past already, or is no date.
+        for text, today in (("2027-12-25", "2027-01-09"), ("2026-12-30", "2026-12-30"), ("2026-01-01", "2027-01-09"), ("no date", "2027-01-09")):
+            self.assertEqual({}, new(text, today), text)
+
+    def test_a_test_with_a_date_works_later_too(self):
+        today = datetime.datetime.now(datetime.timezone.utc).date()
+        at = lambda days: str(today + datetime.timedelta(days=days))
+        steps = [{**PROOF["steps"][0], "json": {"text": "{mark}", "on": at(-2), "next": at(5)}}, PROOF["steps"][1]]
+        dated = {"proven": True, "app": "toy", "proof": {**PROOF, "steps": steps}}
+        self.add("dated-all", [finding("new", proof={**dated, "day": at(-7)}), finding("old", proof=dated), finding("past", proof={**dated, "day": at(-1)})])
+        then = datetime.datetime.now().timestamp() - 7 * 86400
+        os.utime(self.runs / "hunts/dated-all/all.json", (then, then))
+        for name in ("new", "old"):  # An old proof does not say its day, so the day of its list counts.
+            code, out, wrong = self.main(name)
+            self.assertEqual(0, code, out + wrong)
+            self.assertIn(f"This test is from {at(-7)} and has dates that have passed, so this run uses {at(5)} instead of {at(-2)}, {at(12)} instead of {at(5)}.\n", out)
+            self.assertIn(f"'on': '{at(5)}', 'next': '{at(12)}'", out)
+        code, out, _ = self.main("past")  # It was two days ago on purpose.
+        self.assertNotIn("have passed", out)
+        self.assertIn(f"'on': '{at(-2)}', 'next': '{at(5)}'", out)
 
     def test_the_name_must_fit_one_bug(self):
         for name, words in (("open-door", "toy/open-door"), ("missing", "no proven bug"), ("not-proven", "no proven bug"), ("by-hand", "no proven bug")):

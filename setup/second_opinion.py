@@ -25,6 +25,7 @@ The list is sorted again: what the reviewer showed to be wrong goes last, with t
 is deleted, and the transcripts are kept in LIST_FOLDER/opinions.
 """
 import argparse
+import datetime
 import json
 from pathlib import Path
 import secrets
@@ -83,7 +84,7 @@ class Proofs:
         return {**result, "number": len(self.done) - 1, "changed": changed}
 
     def saved(self, number, app, commit=None):
-        return {**self.done[number], "app": app, **({"commit": commit} if commit else {})}
+        return {**self.done[number], "app": app, "day": str(datetime.datetime.now(datetime.timezone.utc).date()), **({"commit": commit} if commit else {})}
 
 
 def rerun(data, folder, app, accounts):
