@@ -75,6 +75,10 @@ class BuildError(Exception):
     """The app cannot be built as configured."""
 
 
+class NoNetwork(BuildError):
+    """Packages have to be downloaded, but the containers are not running."""
+
+
 def strings(value, name):
     if not isinstance(value, list) or not value or not all(isinstance(v, str) and v for v in value):
         raise BuildError(f"{name} must be a list of words, such as [\"node\", \"server.js\"]")
@@ -438,9 +442,11 @@ def stop_neighbours():
     stopped = [name for name in ("bughunter-fetch", "bughunter-builder") if name in names]
     if stopped:
         docker("stop", *stopped, stdout=subprocess.DEVNULL)
-    left = docker("network", "inspect", "-f", "{{len .Containers}}", "bughunter_build_egress",
-                  capture_output=True, text=True).stdout.strip()
-    if left != "0":
+    network = docker("network", "inspect", "-f", "{{len .Containers}}", "bughunter_build_egress",
+                     check=False, capture_output=True, text=True)
+    if network.returncode:
+        raise NoNetwork("the download network is not there. Start the containers first: setup/start.sh")
+    if network.stdout.strip() != "0":
         raise BuildError("another container is using the download network")
     return stopped
 

@@ -464,7 +464,8 @@ A person still has to see each bug, check that it is new, and send it. To see on
 ```
 
 The first line lists the projects. The second lists the proven bugs of one, the worst first, each with the command to copy. The third makes a fresh copy of the app without a network, runs the script of the draft
-against it and says whether the bug is there. That takes about a minute, or several if the app must be built first. It costs nothing and uses no model. It refuses to start
+against it and says whether the bug is there. That takes about a minute, or several if the app must be built first. If its packages
+must be downloaded for that, it starts the containers and stops them again when they are there. It costs nothing and uses no model. It refuses to start
 while a scan or the test suite runs, because they use the same container.
 
 A check that you wrote by hand works too: `./bughound try NAME` runs `runs/repro/NAME/run.sh`, and `./bughound try NAME fixed` runs

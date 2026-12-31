@@ -19,6 +19,7 @@ import sys
 
 import auto_setup
 import build_app
+import containers
 import drafts
 import poc
 import second_opinion
@@ -28,6 +29,7 @@ import confirm
 
 RUNS = auto_setup.ROOT / "runs"
 SECONDS = 180
+NO_NETWORK = 75  # The exit code of a build that has to download something while the containers are not running.
 BUSY = ("tests/run.sh", "full-run.sh", "hunt.sh", "setup/scan.py", "setup/auto_setup.py", "setup/second_opinion.py", "setup/replay.py", "setup/known_answers.py", "setup/try_bug.py")
 INSIDE = '''
 import importlib.util, json, subprocess, sys
@@ -106,17 +108,35 @@ def run_proof(accounts, proof, image=build_app.TRY_IMAGE):
     return 0 if done.get("proven") else 1, "\n".join([*drafts.request_lines(proof), "", "The bug is there." if done.get("proven") else f"The bug was not shown: {done.get('refused') or done['reason']}"])
 
 
-def build(path):
-    """Make the image of the copy. Its pages of output only matter if it fails."""
-    code = "import sys; sys.path.insert(0, sys.argv[1]); import build_app; build_app.build(sys.argv[2], trying=True)"
+def make(path):
+    """Make the image of the copy. Returns the exit code and pages of output, which only matter if it fails."""
+    code = f"""import sys; sys.path.insert(0, sys.argv[1]); import build_app
+try: build_app.build(sys.argv[2], trying=True)
+except build_app.NoNetwork: sys.exit({NO_NETWORK})"""
     process = subprocess.Popen([sys.executable, "-c", code, str(auto_setup.ROOT / "setup"), str(path)], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     try:
         text, _ = process.communicate()
     except KeyboardInterrupt:  # A download pauses two other containers. Give it the time to start them again.
         process.communicate()
         raise
-    if process.returncode:
-        raise TryError(f"the copy could not be built. The end of the output:\n{text[-2000:]}")
+    return process.returncode, text
+
+
+def build(path):
+    """Make the image of the copy. Only a download needs the containers, so they run just for that."""
+    code, text = make(path)
+    if code == NO_NETWORK:
+        print("The packages of this app are not here yet. Downloading them can take a few minutes.", flush=True)
+        try:
+            with containers.running():
+                code, text = make(path)
+        except containers.NotStarted as error:
+            raise TryError(f"{error}, so the app could not be built. This says nothing about the bug") from error
+    if code:
+        log = RUNS / "try-build.log"
+        log.write_text(text, encoding="utf-8")
+        why = next((line for line in reversed(text.splitlines()) if line.strip()), "no output").strip().removeprefix("build_app.BuildError: ")
+        raise TryError(f"the copy could not be built, which says nothing about the bug. The last line was: {why[:300]}\nThe whole output is in {log}")
 
 
 def show(folder, finding, build=build):

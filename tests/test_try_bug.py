@@ -114,6 +114,47 @@ class TryBug(unittest.TestCase):
         with self.assertRaisesRegex(try_bug.TryError, "could not be built(?s:.*)missing.json"):
             try_bug.build(self.runs / "missing.json")
 
+    def building(self, results, start=0):
+        """Returns what went wrong and which parts of the tool were called. results holds what each build returns."""
+        calls, out, results = [], io.StringIO(), iter(results)
+
+        def make(path):
+            calls.append("build")
+            return next(results)
+
+        def call(script, quiet=False):
+            calls.append(script.name)
+            return start if script.name == "start.sh" else 0
+        with mock.patch.object(try_bug, "make", make), mock.patch.object(try_bug.containers, "call", call), mock.patch.object(try_bug.containers, "up", return_value=False), contextlib.redirect_stdout(out):
+            try:
+                try_bug.build(self.runs / "app.json")
+            except try_bug.TryError as error:
+                return str(error), calls
+        return None, calls
+
+    def test_the_containers_run_only_for_a_download(self):
+        self.assertEqual((None, ["build"]), self.building([(0, "")]))
+        self.assertEqual((None, ["build", "start.sh", "build", "stop.sh"]), self.building([(75, ""), (0, "")]))
+        wrong, calls = self.building([(75, ""), (1, "Traceback\n  a lot\nbuild_app.BuildError: pip failed\n")])
+        self.assertEqual(["build", "start.sh", "build", "stop.sh"], calls)
+        self.assertIn("The last line was: pip failed", wrong)
+        self.assertNotIn("a lot", wrong)
+        self.assertIn("a lot", (self.runs / "try-build.log").read_text())
+
+    def test_nothing_is_downloaded_when_the_containers_do_not_start(self):
+        wrong, calls = self.building([(75, "")], start=1)  # Such as FIREWALL MISSING.
+        self.assertEqual(["build", "start.sh"], calls)
+        self.assertIn("says nothing about the bug", wrong)
+
+    def test_a_download_without_its_network_is_told_apart(self):
+        answers = {"ps": mock.Mock(returncode=0, stdout=""), "network": mock.Mock(returncode=1, stdout="")}
+        with mock.patch.object(try_bug.build_app, "docker", lambda *args, **more: answers[args[0]]), self.assertRaises(try_bug.build_app.NoNetwork):
+            try_bug.build_app.stop_neighbours()
+        code = "import sys; sys.path.insert(0, sys.argv[1]); import build_app; build_app.build = lambda *a, **k: (_ for _ in ()).throw(build_app.NoNetwork('x'))\n"
+        real = subprocess.Popen
+        with mock.patch.object(subprocess, "Popen", lambda command, **more: real([*command[:2], code + command[2].partition("import build_app")[2], *command[3:]], **more)):
+            self.assertEqual(try_bug.NO_NETWORK, try_bug.make(self.runs / "app.json")[0])
+
     def test_ctrl_c_waits_until_the_build_has_cleaned_up(self):
         process = mock.Mock(**{"communicate.side_effect": [KeyboardInterrupt, ("", None)]})
         with mock.patch.object(subprocess, "Popen", return_value=process), self.assertRaises(KeyboardInterrupt):

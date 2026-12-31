@@ -38,8 +38,8 @@ class BughoundTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.runs = Path(folder.name) / "runs"
         self.calls, self.codes = [], {}
-        for name, value in (("RUNS", self.runs), ("call", self.call)):
-            patch = mock.patch.object(bughound, name, value)
+        for place, name, value in ((bughound, "RUNS", self.runs), (bughound.containers, "call", self.call)):
+            patch = mock.patch.object(place, name, value)
             patch.start()
             self.addCleanup(patch.stop)
         for folder, repo, commit, blind in (("toy-1111111-all", "toy", "1" * 40, False), ("toy-2222222-all", "toy", "2" * 40, True), ("shop-all", "web-shop", "3" * 40, False), ("shopper-all", "shopper", "4" * 40, False)):
@@ -60,7 +60,7 @@ class BughoundTests(unittest.TestCase):
     def run_it(self, *words, up=True, busy=None):
         """Returns (exit code, what it printed)."""
         out = io.StringIO()
-        with mock.patch.object(bughound, "up", return_value=up), mock.patch.object(bughound.try_bug, "others", return_value=busy), mock.patch.dict(os.environ, {"WSL_DISTRO_NAME": "some-linux"}), contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+        with mock.patch.object(bughound.containers, "up", return_value=up), mock.patch.object(bughound.try_bug, "others", return_value=busy), mock.patch.dict(os.environ, {"WSL_DISTRO_NAME": "some-linux"}), contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
             return bughound.main(list(words)), out.getvalue()
 
     def test_a_scan_starts_the_containers_and_stops_them_again(self):
@@ -83,9 +83,10 @@ class BughoundTests(unittest.TestCase):
         self.assertEqual(self.calls[-1], "setup/stop.sh")
 
     def test_a_start_never_disturbs_something_that_runs(self):
-        code, text = self.run_it("scan", ADDRESS, up=False, busy="tests/run.sh")
-        self.assertEqual((code, self.calls), (2, []))
-        self.assertIn("tests/run.sh is running", text)
+        for up in (False, True):  # What runs now may stop the containers when it is done.
+            code, text = self.run_it("scan", ADDRESS, up=up, busy="tests/run.sh")
+            self.assertEqual((code, self.calls), (2, []))
+            self.assertIn("tests/run.sh is running", text)
 
     def test_a_wrong_address_starts_nothing(self):
         for words in ((), ("https://example.test/x/y",), ("--limit", "5")):
@@ -94,7 +95,7 @@ class BughoundTests(unittest.TestCase):
 
     def test_ctrl_c_lets_the_part_that_runs_clean_up(self):
         mark = self.runs / "mark"
-        driver = f"import importlib.machinery as m; b = m.SourceFileLoader('bughound', {str(ROOT / 'bughound')!r}).load_module(); import sys; sys.exit(b.call(sys.executable, '-c', {CHILD!r}, {str(mark)!r}))"
+        driver = f"import importlib.machinery as m; b = m.SourceFileLoader('bughound', {str(ROOT / 'bughound')!r}).load_module(); import sys; sys.exit(b.containers.call(sys.executable, '-c', {CHILD!r}, {str(mark)!r}))"
         process = subprocess.Popen([sys.executable, "-W", "ignore", "-c", driver], stdout=subprocess.PIPE, text=True, start_new_session=True)
         self.addCleanup(process.stdout.close)
         self.assertEqual(process.stdout.readline().strip(), "ready")
@@ -106,7 +107,7 @@ class BughoundTests(unittest.TestCase):
 
     def test_quiet_output_only_shows_when_something_fails(self):
         for code, shown in ((0, ""), (3, "FIREWALL MISSING")):
-            driver = f"import importlib.machinery as m; b = m.SourceFileLoader('bughound', {str(ROOT / 'bughound')!r}).load_module(); import sys; sys.exit(b.call('sh', '-c', 'echo FIREWALL MISSING; exit {code}', quiet=True))"
+            driver = f"import importlib.machinery as m; b = m.SourceFileLoader('bughound', {str(ROOT / 'bughound')!r}).load_module(); import sys; sys.exit(b.containers.call('sh', '-c', 'echo FIREWALL MISSING; exit {code}', quiet=True))"
             done = subprocess.run([sys.executable, "-W", "ignore", "-c", driver], capture_output=True, text=True)
             self.assertEqual((done.returncode, done.stdout, done.stderr.strip()), (code, "", shown))
 

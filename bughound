@@ -18,14 +18,13 @@ import json
 import os
 from pathlib import Path
 import re
-import subprocess
 import sys
-import tempfile
 import textwrap
 from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / "setup"))
+import containers
 import overview
 import try_bug
 import viewer
@@ -33,55 +32,26 @@ import viewer
 import combine  # This one comes from hunter/, which viewer puts on the path.
 
 RUNS = ROOT / "runs"
-CONTAINERS = [f"bughunter-{name}" for name in ("agent", "egress", "manager", "verifier", "fetch", "builder")]
 
 
 class Wrong(Exception):
     pass
 
 
-def call(*command, quiet=False):
-    """Run a part of the tool and return its exit code. Ctrl+C reaches that part too, and it must end by itself: a scan
-    still has to put the fake key back. subprocess.run would kill it after a moment. With quiet, its output only shows when it fails."""
-    with tempfile.TemporaryFile() as kept:
-        process = subprocess.Popen([str(part) for part in command], cwd=ROOT, **({"stdout": kept, "stderr": subprocess.STDOUT} if quiet else {}))
-        while True:
-            try:
-                code = process.wait()
-                break
-            except KeyboardInterrupt:
-                continue
-        if quiet and code:
-            kept.seek(0)
-            print(kept.read().decode("utf-8", "replace").strip(), file=sys.stderr)
-        return code
-
-
-def up():
-    """Whether the containers that a scan needs are running."""
-    done = subprocess.run(["docker", "inspect", "-f", "{{.State.Running}}", *CONTAINERS], stdin=subprocess.DEVNULL, capture_output=True, text=True)
-    return done.returncode == 0 and set(done.stdout.split()) == {"true"}
-
-
 def scan(words):
-    if not {"-h", "--help"} & set(words) and not any(combine.REPO.match(word) for word in words):
+    script = ROOT / "setup/scan.py"
+    if {"-h", "--help"} & set(words):
+        return containers.call(sys.executable, script, *words)
+    if not any(combine.REPO.match(word) for word in words):
         raise Wrong("Give the address of a project: bughound scan https://github.com/OWNER/REPO")
-    started = False
-    if not {"-h", "--help"} & set(words) and not up():
-        if busy := try_bug.others():
-            raise Wrong(f"{busy} is running and uses the same containers. Try again when it is done.")
-        print("Starting the containers.", flush=True)
-        if code := call(ROOT / "setup/start.sh", quiet=True):
-            print("The containers did not start, so nothing was scanned and nothing was spent.", file=sys.stderr)
-            return code
-        started = True
+    if busy := try_bug.others():
+        raise Wrong(f"{busy} is running and uses the same containers. Try again when it is done.")
     try:
-        return call(sys.executable, ROOT / "setup/scan.py", *words)
-    finally:
-        if started:
-            print("Stopping the containers.", flush=True)
-            if call(ROOT / "setup/stop.sh", quiet=True):
-                print("Some containers may still be running. Stop them with setup/stop.sh.", file=sys.stderr)
+        with containers.running():
+            return containers.call(sys.executable, script, *words)
+    except containers.NotStarted as error:
+        print("The containers did not start, so nothing was scanned and nothing was spent.", file=sys.stderr)
+        return error.code
 
 
 def choose(rows, wanted):
@@ -192,7 +162,7 @@ def attempt(words):
         script = RUNS / "repro" / words[0] / ("run-fixed.sh" if words[1:] == ["fixed"] else "run.sh")
         if len(words) > 1 and words[1:] != ["fixed"] or not script.is_file():
             raise Wrong(f"{words[0]} is a check made by hand. It takes no other words" + (", except fixed" if script.with_name("run-fixed.sh").is_file() else ""))
-        return call(script)
+        return containers.call(script)
     if len(words) > 1:
         raise Wrong("Give one name: bughound try PROJECT/BUG")
     found, lost = to_try()
@@ -201,7 +171,7 @@ def attempt(words):
         return 0
     project, _, bug = words[0].partition("/")
     if not bug and any(finding["id"] == project for _, bugs, _ in found for finding in bugs):  # A bug without its project.
-        return call(sys.executable, ROOT / "setup/try_bug.py", project)
+        return containers.call(sys.executable, ROOT / "setup/try_bug.py", project)
     app = choose([app for app, _, _ in found], project)
     bugs, own = next((bugs, own) for one, bugs, own in found if one is app)
     if not bug:
@@ -210,7 +180,7 @@ def attempt(words):
     bug = bug.removesuffix(".py").removesuffix(".md")
     if bug not in [finding["id"] for finding in bugs]:
         raise Wrong(f"{viewer.clean(app['name'])} has no bug called {bug} that can be tried. See the ones that can with: bughound try {page(app)}")
-    return call(sys.executable, ROOT / "setup/try_bug.py", f"{app['list']}/{bug}")
+    return containers.call(sys.executable, ROOT / "setup/try_bug.py", f"{app['list']}/{bug}")
 
 
 def main(words=None):
