@@ -137,7 +137,8 @@ command, and two more to look at the results:
 ```bash
 ./bughound scan https://github.com/OWNER/REPO
 ./bughound show PROJECT        # every finding next to its code, in the browser
-./bughound try PROJECT/BUG     # a proven bug, shown again on a fresh copy
+./bughound try PROJECT         # its proven bugs, each with the command for the next line
+./bughound try PROJECT/BUG     # one of them, shown again on a fresh copy
 ```
 
 A scan stops before a project costs more than $15, and `--limit` changes that.

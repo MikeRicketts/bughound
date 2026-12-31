@@ -424,7 +424,8 @@ suite refuses to run while the real one is loaded.
 ./bughound scan https://github.com/OWNER/REPO    # read a project, prove what it can and write draft reports
 ./bughound show                                  # every project, in the browser
 ./bughound show PROJECT/BUG                      # one bug next to its code
-./bughound try PROJECT/BUG                       # show a proven bug on a fresh copy
+./bughound try PROJECT                           # the proven bugs of one project, each with its command
+./bughound try PROJECT/BUG                       # show one on a fresh copy
 ```
 
 To write only `bughound` in PowerShell, from any folder, copy `setup/bughound.ps1` to a folder on your Windows PATH. On Linux,
@@ -458,13 +459,17 @@ A person still has to see each bug, check that it is new, and send it. To see on
 
 ```bash
 ./bughound try
-./bughound try PROJECT/ID
+./bughound try PROJECT
+./bughound try PROJECT/BUG
 ```
 
-The first line lists every proven bug. The second makes a fresh copy of the app without a network, runs the script of the draft
+The first line lists the projects. The second lists the proven bugs of one, the worst first, each with the command to copy. The third makes a fresh copy of the app without a network, runs the script of the draft
 against it and says whether the bug is there. That takes about a minute, or several if the app must be built first. It costs nothing and uses no model. It refuses to start
 while a scan or the test suite runs, because they use the same container.
-A check that you wrote by hand works too: `./bughound try NAME` runs `runs/repro/NAME/run.sh`, and `./bughound try NAME fixed` runs `run-fixed.sh` there.
+
+A check that you wrote by hand works too: `./bughound try NAME` runs `runs/repro/NAME/run.sh`, and `./bughound try NAME fixed` runs
+`run-fixed.sh` there. To see it in the list of its project, put an `about.json` next to it:
+`{"project": "PROJECT", "what": "What it shows, in one sentence"}`.
 
 `--version TAG` scans an older version, and `--blind` leaves public reports out and keeps the result out of the spreadsheet. Together they
 show which known bugs the tool finds by itself.

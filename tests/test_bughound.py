@@ -45,8 +45,11 @@ class BughoundTests(unittest.TestCase):
         for folder, repo, commit, blind in (("toy-1111111-all", "toy", "1" * 40, False), ("toy-2222222-all", "toy", "2" * 40, True), ("shop-all", "web-shop", "3" * 40, False), ("shopper-all", "shopper", "4" * 40, False)):
             place = self.runs / "hunts" / folder
             place.mkdir(parents=True)
+            proof = {} if repo == "shopper" else {"proof": {"proven": True, "app": repo, "proof": {"kind": "read", "attacker": "a", "needs": {}, "steps": []}}}
             (place / "all.json").write_text(json.dumps({"target": {"repo": f"https://github.com/example/{repo}", "commit": commit}, "findings": [
-                {"id": "note-leak", "title": "Notes leak", "type": "idor", "severity": "high", "state": "LEAD", "trace": []}]}))
+                {"id": "old-link", "title": "An old\x1b[2J link", "type": "login", "severity": "low", "state": "LEAD", "trace": [], **proof},
+                {"id": "note-leak", "title": "Notes leak", "type": "idor", "severity": "high", "state": "LEAD", "trace": [], **proof},
+                {"id": "guess", "title": "Not shown", "type": "idor", "severity": "high", "state": "LEAD", "trace": []}]}))
             if blind:
                 (place / "blind").touch()
 
@@ -123,19 +126,65 @@ class BughoundTests(unittest.TestCase):
         code, text = self.run_it("show", "sho")
         self.assertEqual((code, "2 projects fit sho: " in text), (2, True))
 
-    def test_try_takes_the_same_names(self):
-        self.run_it("try")
-        self.run_it("try", "toy/note-leak")
-        self.run_it("try", "gone/note-leak")
-        self.run_it("try", "note-leak")
-        self.assertEqual(self.calls, ["setup/try_bug.py", "setup/try_bug.py toy-1111111/note-leak", "setup/try_bug.py gone/note-leak", "setup/try_bug.py note-leak"])
-
-    def test_try_runs_a_check_that_was_made_by_hand(self):
-        place = self.runs / "repro/old-login"
+    def by_hand(self, name, about=None, fixed=False):
+        place = self.runs / "repro" / name
         place.mkdir(parents=True)
         (place / "run.sh").touch()
+        if fixed:
+            (place / "run-fixed.sh").touch()
+        if about is not None:
+            (place / "about.json").write_text(about)
+
+    def test_try_takes_the_same_names(self):
+        for word in ("toy/note-leak", "web-shop/note-leak", "shop/note-leak.py", "toy-2222222/old-link", "note-leak"):
+            self.assertEqual(self.run_it("try", word)[0], 0)
+        self.assertEqual(self.calls, [f"setup/try_bug.py {name}" for name in ("toy-1111111/note-leak", "shop/note-leak", "shop/note-leak", "toy-2222222/old-link", "note-leak")])
+
+    def test_try_without_a_name_lists_the_projects(self):
+        self.by_hand("old-login", '{"project": "toy", "what": "An old login works"}')
+        code, text = self.run_it("try")
+        self.assertEqual((code, self.calls), (0, []))
+        real, _, tests = text.partition("Older versions, from tests of the tool:")
+        self.assertRegex(real, r"(?m)^  toy +2 bugs, 1 check made by hand$")
+        self.assertRegex(real, r"(?m)^  web-shop +2 bugs$")
+        self.assertRegex(tests, r"(?m)^  toy-2222222 +2 bugs$")
+        self.assertNotIn("shopper", text)  # Nothing to try there.
+        self.assertIn("bughound try PROJECT", text)
+
+    def test_try_with_a_project_lists_its_bugs_the_worst_first(self):
+        self.by_hand("old-login", '{"project": "toy", "what": "An old login works"}', fixed=True)
+        code, text = self.run_it("try", "toy")
+        self.assertEqual((code, self.calls), (0, []))
+        self.assertEqual(re.findall(r"bughound try \S+(?: fixed)?", text), ["bughound try toy/note-leak", "bughound try toy/old-link", "bughound try old-login", "bughound try old-login fixed"])
+        self.assertIn("High      Notes leak\n          bughound try toy/note-leak", text)
+        self.assertIn("By hand   An old login works", text)
+        self.assertNotIn("\x1b", text)  # Text of a model must not steer the terminal.
+        self.assertNotIn("Not shown", text)
+
+    def test_every_command_in_a_list_works(self):
+        self.by_hand("old-login", '{"project": "web-shop", "what": "An old login works"}', fixed=True)
+        for project in ("toy", "web-shop", "toy-2222222"):
+            for command in re.findall(r"bughound (try \S+(?: fixed)?)", self.run_it("try", project)[1]):
+                self.calls.clear()
+                self.assertEqual((self.run_it(*command.split())[0], len(self.calls)), (0, 1), command)
+
+    def test_try_says_what_to_do_when_a_name_is_wrong(self):
+        for word, words in (("gone", "no project called gone. These are there: toy, "), ("gone/note-leak", "no project called gone"), ("toy/gone", "See the ones that can with: bughound try toy"), ("toy/guess", "no bug called guess that can be tried")):
+            code, text = self.run_it("try", word)
+            self.assertEqual((code, words in text, self.calls), (2, True, []), text)
+        self.assertEqual(self.run_it("try", "toy/note-leak", "more")[0], 2)
+        self.assertIn("bughound show shopper", self.run_it("try", "shopper")[1])
+
+    def test_a_check_that_names_no_project_is_listed_apart(self):
+        for name, about in (("one", None), ("two", "not json"), ("three", "[]"), ("four", '{"project": "gone", "what": "Something"}')):
+            self.by_hand(name, about)
+        text = self.run_it("try")[1].partition("Checks made by hand that name no project:")[2]
+        self.assertEqual(re.findall(r"bughound try (\w+)$", text, re.M), ["four", "one", "three", "two", "PROJECT"])
+
+    def test_try_runs_a_check_that_was_made_by_hand(self):
+        self.by_hand("old-login")
         self.assertEqual(self.run_it("try", "old-login", "fixed")[0], 2)
-        (place / "run-fixed.sh").touch()
+        (self.runs / "repro/old-login/run-fixed.sh").touch()
         self.run_it("try", "old-login")
         self.run_it("try", "old-login", "fixed")
         self.assertEqual(self.run_it("try", "old-login", "other")[0], 2)

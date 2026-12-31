@@ -161,21 +161,25 @@ def render(title, data):
     return re.sub(r"\{\{(SCRIPT|STYLE|TITLE|DATA)\}\}", lambda found: parts[found[1]], page)
 
 
-def write(hunts, folder):
-    """A page for every project, and one that lists them. Returns their names and files."""
-    apps, code = overview.load(hunts), copies(hunts.parent)
+def projects(hunts):
+    """Every project with its findings, the tests of the tool on older versions last."""
+    apps = [{**app, "test": False} for app in overview.load(hunts)]
     names = {app["name"] for app in apps}
     for app in overview.load(hunts, blind=True):  # A test of the tool on an older version. It always shows which one.
         label = app["name"] if app["name"].endswith(app["commit"][:7]) else f"{app['name']} {app['commit'][:7]}"
         if label not in names:
             apps.append({**app, "name": label, "file": overview.file_name(label), "test": True})
+    return [{**app, "list": app["folder"].name.removesuffix("-all")} for app in apps]
+
+
+def write(hunts, folder):
+    """A page for every project, and one that lists them. Returns their names and files."""
+    code, rows = copies(hunts.parent), []
     folder.mkdir(parents=True, exist_ok=True)
-    rows = []
-    for app in apps:
-        app = {"test": False, **app}
+    for app in projects(hunts):
         name = Path(app["file"]).with_suffix(".html").name
         (folder / name).write_text(render(f"{app['name']} - Bughound", project(app, code.get(app["full_commit"]))), encoding="utf-8")
-        rows.append({"name": clean(app["name"]), "file": name, "list": app["folder"].name.removesuffix("-all"), "test": app["test"], "next": clean(app["next"]), "day": str(app["day"]), "levels": overview.counts(app)[:4], "check": sum(overview.counts(app, overview.GROUPS[1])),
+        rows.append({"name": clean(app["name"]), "file": name, "list": app["list"], "test": app["test"], "next": clean(app["next"]), "day": str(app["day"]), "levels": overview.counts(app)[:4], "check": sum(overview.counts(app, overview.GROUPS[1])),
                      "seen": sum(overview.state(finding) in overview.SHOWN for finding in app["findings"])})
     (folder / "index.html").write_text(render("Bughound", {"projects": rows}), encoding="utf-8")
     return rows

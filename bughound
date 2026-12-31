@@ -4,7 +4,8 @@
     bughound scan https://github.com/OWNER/REPO    read a project, prove what it can and write draft reports
     bughound show                                  every project, in the browser
     bughound show PROJECT                          the bugs of one project next to its code. PROJECT/BUG opens one bug
-    bughound try                                   list the bugs that can be shown
+    bughound try                                   the projects with bugs that can be shown
+    bughound try PROJECT                           the bugs of one project, each with its command
     bughound try PROJECT/BUG                       show one on a fresh copy
 
 Only a scan costs money. It stops before a project has cost more than $15, and it takes the options of setup/scan.py, such as
@@ -20,10 +21,12 @@ import re
 import subprocess
 import sys
 import tempfile
+import textwrap
 from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / "setup"))
+import overview
 import try_bug
 import viewer
 
@@ -88,7 +91,7 @@ def choose(rows, wanted):
     fits = [row for row, own in names if wanted in own] or [row for row, own in names if wanted and any(name.startswith(wanted) for name in own)]
     fits = [row for row in fits if not row["test"]] or fits  # A test on an older version only counts if nothing else fits.
     if len(fits) != 1:
-        raise Wrong(f"{len(fits)} projects fit {wanted}: {', '.join(row['list'] for row in fits)}" if fits else f"There is no project called {wanted}. These are there: {', '.join(row['list'] for row in rows)}")
+        raise Wrong(f"{len(fits)} projects fit {wanted}: {', '.join(Path(row['file']).stem for row in fits)}" if fits else f"There is no project called {wanted}. These are there: {', '.join(Path(row['file']).stem for row in rows)}")
     return fits[0]
 
 
@@ -116,20 +119,98 @@ def show(words):
     return 0
 
 
+def page(app):
+    """The short name of a project, as in the address of its page."""
+    return Path(app["file"]).stem
+
+
+def checks():
+    """The checks that somebody wrote by hand, as {name: (project, what it shows)}. Each is a folder in runs/repro with a run.sh,
+    and an about.json that says both: {"project": "shop", "what": "An old login still works"}."""
+    found = {}
+    for script in sorted((RUNS / "repro").glob("*/run.sh")):
+        try:
+            about = json.loads((script.parent / "about.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            about = None
+        about = about if isinstance(about, dict) else {}
+        found[script.parent.name] = (str(about.get("project") or ""), viewer.clean(about.get("what") or "It has no about.json that says what it shows."))
+    return found
+
+
+def to_try():
+    """What can be tried: [(project, its bugs with the worst first, its checks made by hand)], and the checks that name no project."""
+    apps, able, own = viewer.projects(RUNS / "hunts"), try_bug.bugs(RUNS), {}
+    for name, (project, what) in checks().items():
+        try:
+            of = choose(apps, project)["list"]
+        except Wrong:
+            of = None
+        own.setdefault(of, []).append((name, what))
+    return [(app, [finding for finding in app["findings"] if f"{app['list']}/{finding['id']}" in able], own.get(app["list"], [])) for app in apps], own.get(None, [])
+
+
+def lines(label, text, *commands):
+    """One entry of a list: what it is, and the commands to copy below it."""
+    return [textwrap.fill(" ".join(text.split()), 110, initial_indent=f"{label:10}", subsequent_indent=" " * 10), *(" " * 10 + command for command in commands), ""]
+
+
+def check_lines(own):
+    return [line for name, what in own for line in lines("By hand", what, f"bughound try {name}", *([f"bughound try {name} fixed    (the same with the bug fixed)"] if (RUNS / "repro" / name / "run-fixed.sh").is_file() else []))]
+
+
+def list_projects(found, lost):
+    def counted(number, word):
+        return f"{number} {word}{'' if number == 1 else 's'}"
+    for title, test in (("Projects with bugs to try:", False), ("Older versions, from tests of the tool:", True)):
+        rows = [(page(app), ", ".join([counted(len(bugs), "bug")] * bool(bugs) + [counted(len(own), "check") + " made by hand"] * bool(own))) for app, bugs, own in found if app["test"] == test and (bugs or own)]
+        if rows:
+            print("\n".join([title, "", *(f"  {name:24}{what}" for name, what in rows), ""]))
+    if lost:
+        print("\n".join(["Checks made by hand that name no project:", "", *check_lines(lost)]))
+    print("See the bugs of one with: bughound try PROJECT")
+
+
+def list_bugs(app, bugs, own):
+    if not bugs and not own:
+        print(f"{viewer.clean(app['name'])} has nothing to try. See its findings with: bughound show {page(app)}")
+        return
+    print(f"{viewer.clean(app['name'])}, the worst first. Trying one costs nothing.\n")
+    out = []
+    for finding in bugs:
+        state = overview.state(finding)
+        out += lines(overview.level(finding), viewer.clean(finding["title"]) + ("" if state == "Proven" else f" ({state.lower()})"), f"bughound try {page(app)}/{finding['id']}")
+    print("\n".join(out + check_lines(own)).rstrip())
+
+
 def attempt(words):
-    """A proven bug on a fresh copy, or a check that somebody wrote by hand: a folder in runs/repro with a run.sh."""
-    if words and re.fullmatch(r"[a-z0-9-]+", words[0]) and (RUNS / "repro" / words[0] / "run.sh").is_file():
+    """A proven bug on a fresh copy, or a check made by hand. Without a bug, the list of what is there."""
+    if words[:1] in (["-h"], ["--help"]):
+        print(__doc__.strip())
+        return 0
+    if words and words[0] in checks():
         script = RUNS / "repro" / words[0] / ("run-fixed.sh" if words[1:] == ["fixed"] else "run.sh")
         if len(words) > 1 and words[1:] != ["fixed"] or not script.is_file():
             raise Wrong(f"{words[0]} is a check made by hand. It takes no other words" + (", except fixed" if script.with_name("run-fixed.sh").is_file() else ""))
         return call(script)
-    if words and "/" in words[0]:
-        project, _, bug = words[0].partition("/")
-        try:
-            words = [f"{choose(viewer.write(RUNS / 'hunts', RUNS / 'overview/viewer'), project)['list']}/{bug}", *words[1:]]
-        except Wrong:
-            pass  # try_bug.py says what is there.
-    return call(sys.executable, ROOT / "setup/try_bug.py", *words)
+    if len(words) > 1:
+        raise Wrong("Give one name: bughound try PROJECT/BUG")
+    found, lost = to_try()
+    if not words:
+        list_projects(found, lost)
+        return 0
+    project, _, bug = words[0].partition("/")
+    if not bug and any(finding["id"] == project for _, bugs, _ in found for finding in bugs):  # A bug without its project.
+        return call(sys.executable, ROOT / "setup/try_bug.py", project)
+    app = choose([app for app, _, _ in found], project)
+    bugs, own = next((bugs, own) for one, bugs, own in found if one is app)
+    if not bug:
+        list_bugs(app, bugs, own)
+        return 0
+    bug = bug.removesuffix(".py").removesuffix(".md")
+    if bug not in [finding["id"] for finding in bugs]:
+        raise Wrong(f"{viewer.clean(app['name'])} has no bug called {bug} that can be tried. See the ones that can with: bughound try {page(app)}")
+    return call(sys.executable, ROOT / "setup/try_bug.py", f"{app['list']}/{bug}")
 
 
 def main(words=None):
