@@ -7,6 +7,8 @@ A person runs it on their own computer, and a model that read a stranger's code 
 goes in as a quoted text or a number, and none can become code.
 """
 import ast
+import inspect
+import json
 from pathlib import Path
 import re
 import sys
@@ -27,6 +29,21 @@ WIDE, WIDEST = 110, 150
 MODULES = ("base64", "hmac", "html.parser", "http.client", "io", "json", "re", "secrets", "sys", "threading", "time", "zipfile")
 NAMES = {"ThreadPoolExecutor": "concurrent.futures", "urlencode": "urllib.parse", "urlsplit": "urllib.parse", "escape": "xml.sax.saxutils"}
 KIT = auto_setup.ROOT / "docker/kit/start.py"
+
+
+def look(answer, *words):
+    """What there is to see in an answer: the text around one of these words, where it sends the browser, or how it starts."""
+    status, headers, text = answer
+    line = lambda text: " ".join("".join(letter if letter.isprintable() else " " for letter in text).split())
+    if word := next((word for word in words if word in text), None):
+        at = text.index(word)
+        return line(("... " if at > 70 else "") + text[max(0, at - 70):at + len(word) + 50] + (" ..." if len(text) > at + len(word) + 50 else ""))
+    if 300 <= status < 400 and headers.get("Location"):
+        return "it sends the browser to " + line(headers["Location"])[:150]
+    text = line(re.sub(r"(?s)<(script|style)\b.*?</\1>|<[^>]*>", " ", text))
+    return text[:150] + (" ..." if len(text) > 150 else "") or "(empty)"
+
+
 HELPERS = {
     "need": '''def need(answer, value, name):
     if value in (None, ""):
@@ -88,6 +105,7 @@ HELPERS = {
     headers = {"Accept": "text/html", "Referer": "https://evil.example/", "Sec-Fetch-Site": "cross-site",
                "Sec-Fetch-Mode": "navigate", "Sec-Fetch-User": "?1", "Sec-Fetch-Dest": "document"}
     return {**headers, **({"Origin": "https://evil.example"} if post else {}), **({"Cookie": "; ".join(kept)} if kept else {})}''',
+    "look": inspect.getsource(look).rstrip(),
     "there": '''def there(text):
     """Whether the random number is in an answer, and not as a part of a longer number."""
     return bool(re.search(rf"(?<!\\d){NUMBER}(?!\\d)", text))''',
@@ -101,7 +119,7 @@ HELPERS = {
     return 300 <= status < 400 and any((leads_to(headers.get("Location"), scheme) or "").endswith("%s") for scheme in ("https", "http"))''' % confirm.OUTSIDE,
 }
 HELPERS_USE = {"field": ("need",), "match": ("need",), "cookies": ("need",), "cookie": ("need",), "header": ("need",), "live": ("Tags",), "leaves": ("leads_to",), "sheet": ("pack",)}
-ORDER = ("need", "field", "match", "cookies", "cookie", "header", "b64", "signed", "pack", "sheet", "multipart", "outside", "there", "Tags", "live", "leads_to", "leaves", "together")
+ORDER = ("need", "field", "match", "cookies", "cookie", "header", "b64", "signed", "pack", "sheet", "multipart", "outside", "look", "there", "Tags", "live", "leads_to", "leaves", "together")
 BUG = {  # What the last answer shows, in a few words.
     "read": "the attacker sees the private text", "ended": "the old access still works", "write": "the attacker's text is there", "removed": "the text is gone", "other_site": "the other website changed it",
     "markup": "the tag is live on this page", "redirect": "this goes to the other website", "busy": "the server keeps working on it", "at_once": "the text is there more often than allowed",
@@ -245,6 +263,7 @@ def rules(kind, steps, limit):
     codes = "(400, 401, 403, 404, 422)" if kind == "default_key" else "(401, 403, 404)"
     it = {"redirect": "it stays on this website", "busy": "answered quickly"}.get(kind, "the text is not there")
     return {
+        "ends": ("True", "this should end the old access"),
         "shows": (shown, "the text is there, as it should be"),
         "hides": (hidden, it),
         "refused": (f"{hidden} and (300 <= status < 400 or status in {codes})", "refused, as it should be"),
@@ -258,7 +277,13 @@ def expected(step, kind):
     expect = step.get("expect") or ("shows" if step.get("decides") else "hides" if step.get("control") and kind in ("redirect", "busy") else None)
     if step.get("decides"):
         return "gone" if expect == "hides" else "bug"
-    return expect
+    return expect or ("ends" if step.get("ends") else None)
+
+
+def matters(step):
+    """Whether a request is part of showing the bug. What comes before the first of these only prepares it."""
+    return bool(any(step.get(word) for word in ("expect", "decides", "control", "ends", "times", "other_site")) or confirm.provider(step) or confirm.mailbox(step)
+                or any(word in json.dumps(step) for word in ("{mark}", "{number", "{made_file}", "{outside_file}", "{inside_port}")))
 
 
 def script(finding, setup, name):
@@ -274,7 +299,10 @@ def script(finding, setup, name):
             body += [f"time.sleep({step['wait']!r})"] if step.get("wait") else []
             body += [("answer = " if step.get("save") else "") + call("send", arguments(step)), *saving(step)]
         body += ["", "# The requests of the report."] if setup else ["# The requests of the report."]
+        first = next((number for number, step in enumerate(steps, 1) if matters(step)), 1)
+        body += ['print("Getting ready:")'] if first > 1 else []
         for number, step in enumerate(steps, 1):
+            body += ['print("\\nWhat shows the bug:")'] if number == first > 1 else []
             if key and not claimed and "token}" in str(step):
                 body += [f"CLAIMS = {python(key['claims'])}  # What the token says. Times are added."]
                 claimed = True
@@ -282,8 +310,6 @@ def script(finding, setup, name):
             sent, expect = arguments(step), expected(step, kind)
             if kind == "busy" and step.get("control"):
                 body += ["# The first use of a page can be slow, so this comes twice.", call("send", sent)]
-            if step.get("ends"):
-                body.append("# This should end the old access.")
             parts = [str(number), repr(person(step, proof["attacker"])), *sent[:2], *([repr(expect)] if expect else []), *sent[2:], *([f"times={step['times']!r}"] if step.get("times") else [])]
             body += [("answer = " if step.get("save") else "") + call("step", parts), *saving(step)]
     except (Unsupported, StopIteration):
@@ -293,6 +319,10 @@ def script(finding, setup, name):
 
 def assemble(finding, name, kind, key, body, steps, limit):
     asked = {expect for step in steps if (expect := expected(step, kind))}
+    words = ["MARK"] * ("{mark}" in str(steps)) + ["str(NUMBER)"] * ("{number}" in str(steps))  # What to look for in an answer.
+    told = [f"test {what} of this run is {{{name}}}" for what, name in (("text", "MARK"), ("number", "NUMBER")) if name in " ".join(words)]
+    if kind == "server_runs":
+        words, told = ["str(NUMBER * NUMBER2)", 'f"{NUMBER * NUMBER2:,}"'], ["server is asked for {NUMBER} * {NUMBER2}, which is {NUMBER * NUMBER2}"]
     known = {expect: rule for expect, rule in rules(kind, steps, limit).items() if expect in asked}
     outside, busy, times = "outside(" in body, kind == "busy", "times=" in body
     sends = "send(method, path, **more)"
@@ -300,8 +330,17 @@ def assemble(finding, name, kind, key, body, steps, limit):
     judge += ["    began = time.monotonic()", "    try:", f"        answer = {sends}", "    except TimeoutError:", '        answer = 0, {}, ""  # No answer within 15 seconds.', "    seconds = time.monotonic() - began"] if busy else [
         f"    answer = together(times, method, path, **more) if times > 1 else {sends}" if times else f"    answer = {sends}"]
     judge += ["    status, headers, text = answer", "    right, words = {", '        None: (True, ""),', *(f"        {expect!r}: ({check}, {', ' + words!r})," for expect, (check, words) in known.items()), "    }[expect]", "    good = good and right",
-              '    print(f"{number}. {who}: {method} {path[:120]} -> {status%s}" + (words if right else "  <- not as in the report"))' % (" or 'no answer'" if busy or times else ""), "    return answer"]
+              '    said = f"{status} {http.client.responses.get(status, \'\')}".strip()' + (' if status else "no answer"' if busy or times else ""),
+              '    print(f"{number}. {who}: {method} {path[:120]} -> {said}" + (words if right else "  <- not as in the report"))']
     files, form, as_json = "files={" in body, "as_form=" in body or "files={" in body, "as_json=" in body
+    parts = [name for name, there in (("as_json", as_json), ("as_form", form), ("files", files)) if there]
+    if parts:
+        inside = " or ".join(f"{word} in sent" for word in words if kind != "server_runs")  # Around the test text, if it is there.
+        judge += [f"    sent = str([more[part] for part in {tuple(parts)!r} if part in more])[1:-1]", r'    sent = re.sub(r"[\w.+/=-]{40,}", lambda long: long[0][:6] + "...", sent)  # Long tokens say nothing to a person.', "    if sent:",
+                  '        print("      sent:   " + ' + (f'(look((0, {{}}, sent), {", ".join(words)}) if {inside} else sent[:250]))' if inside else "sent[:250])")]
+    judge += ["    if expect:"] + (['        print(f"      it took {seconds:.1f} seconds")'] if busy else [f'        print(f"      the text is there {{text.count(MARK)}} times")'] if kind == "at_once" else []) + [
+              f'        print("      answer: " + look({", ".join(["answer", *words])}))', "    return answer"]
+    told = [f'print(f"The {" and the ".join(told)}.\\n")'] if told else []
     sender = [f"def send(method, path, headers={{}}{', as_json=None' if as_json else ''}{', as_form=None' if form else ''}{', files=None' if files else ''}):",
               '    """Send one request to the copy. Returns the status, the headers and the text of the answer."""', '    body, headers = None, {"Accept": "*/*", **headers}']
     choices = [("as_json", 'body, headers["Content-Type"] = json.dumps(as_json).encode(), "application/json"')] if as_json else []
@@ -343,7 +382,7 @@ def assemble(finding, name, kind, key, body, steps, limit):
     title = report.text(finding["title"]).replace("\\", "")
     top = [textwrap.fill(title, WIDE), "", f"Shows it on a test copy of the app on this computer: python3 {name} PORT", "Use a fresh copy without real data, because this creates accounts and records. Needs only Python 3.", *note]
     top = ['"""' + re.sub(r'["\\]', "'", "\n".join(top)), '"""']  # Nothing in it can end the introduction.
-    whole = "\n".join([*top, *imports, "", "if len(sys.argv) != 2 or not sys.argv[1].isdigit():", "    sys.exit(__doc__)", *values, "", "", *"\n\n\n".join([*helpers, main]).split("\n"), "", "", *body.split("\n"), "", 'print("\\nThe bug is there." if good else "\\nThe bug was not shown.")', "sys.exit(not good)", ""])
+    whole = "\n".join([*top, *imports, "", "if len(sys.argv) != 2 or not sys.argv[1].isdigit():", "    sys.exit(__doc__)", *values, "", "", *"\n\n\n".join([*helpers, main]).split("\n"), "", "", *told, *body.split("\n"), "", 'print("\\nThe bug is there." if good else "\\nThe bug was not shown.")', "sys.exit(not good)", ""])
     try:
         compile(whole, name, "exec")
     except SyntaxError as error:

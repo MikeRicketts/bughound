@@ -180,7 +180,7 @@ def telling(proof):
     signing in. An old login that still works is the bug itself for "ended", so there the attacker's own sign-in stays."""
     steps, lines, kept = proof["steps"], request_lines(proof), []
     for n, step in enumerate(steps):
-        marked = any(step.get(word) for word in ("expect", "decides", "control", "ends", "times", "other_site")) or confirm.provider(step) or confirm.mailbox(step) or any(word in json.dumps(step) for word in ("{mark}", "{number", "{made_file}", "{outside_file}", "{inside_port}"))
+        marked = poc.matters(step)
         signs_in = SIGNS_IN.search(step["path"])
         if marked or (kept and not signs_in) or (proof["kind"] == "ended" and step["as"] == proof["attacker"] and signs_in and step.get("method", "GET") != "GET"):
             kept.append(n)

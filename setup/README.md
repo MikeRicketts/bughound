@@ -464,7 +464,8 @@ A person still has to see each bug, check that it is new, and send it. To see on
 ```
 
 The first line lists the projects. The second lists the proven bugs of one, the worst first, each with the command to copy. The third makes a fresh copy of the app without a network, runs the script of the draft
-against it and says whether the bug is there. That takes about a minute, or several if the app must be built first. If its packages
+against it and says whether the bug is there. First it says what the bug leads to and what an attacker needs. Then each step shows
+what was sent, and the steps that count also show the part of the app's real answer that proves it. That takes about a minute, or several if the app must be built first. If its packages
 must be downloaded for that, it starts the containers and stops them again when they are there. It costs nothing and uses no model. It refuses to start
 while a scan or the test suite runs, because they use the same container.
 

@@ -86,11 +86,41 @@ class Scripts(unittest.TestCase):
 
     def test_a_script_holds_only_what_it_needs(self):
         small = poc.script(finding([{"as": "visitor", "path": "/x", "expect": "shows", "decides": True}]), [], "bug.py")
-        self.assertLess(len(small.splitlines()), 50)
+        self.assertLess(len(small.splitlines()), 65)
         self.assertIn("step(1, 'The attacker, without an account', 'GET', '/x', 'bug')", small)
         for word in ("urlencode", "multipart", "json", "zipfile", "cookie", "Practice-pass", "NUMBER", "threading"):
             self.assertNotIn(word, small)
         self.assertIn("A 'quoted'", small.splitlines()[0])
+
+    def test_an_answer_is_shown_around_the_text_that_counts(self):
+        page = "<html><style>a{}</style><title>Notes</title>" + "<p>x</p>" * 60 + "<b>bh12</b>\x1b[2J\n" + "y" * 200
+        self.assertRegex(poc.look((200, {}, page), "bh12"), r"^\.\.\. .{50,80}<b>bh12</b> \[2J y+ \.\.\.$")
+        self.assertTrue(poc.look((200, {}, page)).startswith("Notes x x x"))
+        self.assertLess(len(poc.look((200, {}, page))), 160)
+        self.assertEqual('{"text": "bh12"}', poc.look((200, {}, '{"text": "bh12"}'), "none", "bh12"))
+        self.assertEqual("it sends the browser to /login?next=/x", poc.look((302, {"Location": "/login?next=/x"}, "<p>Redirecting</p>")))
+        self.assertEqual("(empty)", poc.look((204, {}, "")))
+        self.assertNotIn("\x1b", poc.look((302, {"Location": "/\x1b[2J"}, "")))
+
+    def test_the_steps_that_only_prepare_come_first(self):
+        login, change = {"as": "b", "path": "/login"}, {"as": "b", "path": "/password", "ends": True}
+        decides = {"as": "visitor", "path": "/x", "expect": "shows", "decides": True}
+        text = poc.script(finding([login, change, login, {"as": "b", "path": "/note", "json": {"text": "{mark}"}}, decides], "ended"), [], "bug.py")
+        lines = [line for line in text.splitlines() if line.startswith(("step(", "print("))]
+        self.assertEqual(['print("Getting ready:")', "step(1,", 'print("\\nWhat shows the bug:")', "step(2,"], [line[:len(start)] for line, start in zip(lines[1:], ('print("Getting ready:")', "step(1,", 'print("\\nWhat shows the bug:")', "step(2,"))])
+        self.assertIn("'/password', 'ends')", text)
+        self.assertNotIn("Getting ready", poc.script(finding([decides]), [], "bug.py"))
+
+    def test_what_is_sent_is_shown_with_and_without_a_test_text(self):
+        decides = {"as": "visitor", "path": "/x", "expect": "shows", "decides": True}
+        self.assertIn('else sent[:250])', poc.script(finding([{"as": "b", "path": "/n", "json": {"a": "{mark}"}}, decides]), [], "bug.py"))
+        plain = poc.script(finding([{"as": "b", "path": "/n", "form": {"a": "b"}}, {**decides, "path": "/go?to=//x"}], "redirect"), [], "bug.py")
+        self.assertIn('print("      sent:   " + sent[:250])', plain)
+        self.assertNotIn("sent", poc.script(finding([decides]), [], "bug.py"))
+        shorter = next(line for line in plain.splitlines() if 'lambda long' in line).strip()
+        space = {'re': re, 'sent': "'token': '" + 'aB3.' * 20 + "', 'content': 'the attack'"}
+        exec(shorter, space)
+        self.assertEqual("'token': 'aB3.aB...', 'content': 'the attack'", space['sent'])
 
     def test_the_script_follows_the_port_and_keeps_its_lines_short(self):
         steps = [{"as": "b", "path": "/a", "headers": {"Referer": "http://127.0.0.1:8081/a", "X-Long": "x" * 60}, "json": {"n": "{number}", "text": "y" * 70}}, {"as": "visitor", "path": "/x", "expect": "hides", "control": True},

@@ -81,9 +81,8 @@ def show(words):
                 raise Wrong(f"{row['name']} has no bug called {bug}. Open the whole project with: bughound show {project}")
             place += "#" + quote(bug, safe="")
     (pages / "open.html").write_text(f'<!doctype html><meta charset="utf-8"><title>Bughound</title><meta http-equiv="refresh" content="0;url={html.escape(place)}">\n', encoding="utf-8")
-    distro = os.environ.get("WSL_DISTRO_NAME")
-    print("Page: " + (f"\\\\wsl.localhost\\{distro}{str(pages / 'open.html').replace('/', chr(92))}" if distro else str(pages / "open.html")))
-    if not distro:
+    print("Page: " + try_bug.address(pages / "open.html"))
+    if not os.environ.get("WSL_DISTRO_NAME"):
         import webbrowser
         webbrowser.open((pages / "open.html").as_uri())
     return 0

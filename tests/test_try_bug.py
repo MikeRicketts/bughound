@@ -2,7 +2,9 @@
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
+import re
 import socket
 import subprocess
 import sys
@@ -81,8 +83,11 @@ class TryBug(unittest.TestCase):
     def test_a_bug_is_shown_on_a_fresh_copy_of_its_own(self):
         code, out, wrong = self.main("toy/notes-leak")
         self.assertEqual(0, code, out + wrong)
-        self.assertEqual("The bug is there.", out.strip().splitlines()[-1])
-        self.assertIn("2. The attacker, without an account: GET /notes -> 200, the attacker sees the private text. THIS IS THE BUG", out)
+        self.assertIn("\nThe bug is there.\n", out)
+        mark = re.search(r"The test text of this run is (bh[0-9a-f]{16})\.", out)[1]
+        self.assertIn(f"1. User B: POST /notes -> 200 OK\n      sent:   {{'text': '{mark}'}}\n2. The attacker, without an account: GET /notes -> 200 OK, the attacker sees the private text. THIS IS THE BUG\n      answer: {{\"text\": \"{mark}\"}}\n", out)
+        self.assertIn("The attacker gets data that is private to somebody else.", out)
+        self.assertIn("bughound show toy/notes-leak", out)
         self.assertEqual([self.runs / "apps/toy/app.json"], self.built)
         self.assertIn(try_bug.build_app.TRY_IMAGE, self.command)  # Never the image that a scan uses.
         self.assertEqual("none", self.command[self.command.index("--network") + 1])
@@ -91,7 +96,10 @@ class TryBug(unittest.TestCase):
         path = self.runs / "apps/toy/tries/1.json"
         path.write_text(json.dumps({"ok": True, "accounts": {**self.accounts, "env": {}}, "notes": ""}))
         code, out, _ = self.main("toy/notes-leak")
-        self.assertEqual((1, "The bug was not shown."), (code, out.strip().splitlines()[-1]))
+        self.assertEqual(1, code)
+        self.assertIn("\nThe bug was not shown.\n", out)
+        self.assertIn("-> 403 Forbidden  <- not as in the report\n      answer: no\n", out)
+        self.assertNotIn("private to somebody else", out)
 
     def test_the_script_of_the_draft_runs_with_its_changes(self):
         (self.runs / "hunts/toy-all/reports").mkdir()
@@ -100,7 +108,7 @@ class TryBug(unittest.TestCase):
         code, out, _ = self.main("notes-leak.md")
         self.assertEqual(0, code)
         self.assertIn("my own words", out)
-        self.assertIn("reports/notes-leak.md", out)
+        self.assertIn("notes-leak.md", out.splitlines()[-1])
 
     def test_a_copy_that_does_not_start_says_nothing_about_the_bug(self):
         path = self.runs / "apps/toy/tries/1.json"
@@ -166,6 +174,20 @@ class TryBug(unittest.TestCase):
                 self.assertEqual(130, try_bug.main())
         self.assertIn("Stopped", wrong.getvalue())
 
+    def test_it_says_first_what_the_bug_leads_to(self):
+        text = try_bug.about(finding(impact="Anyone reads\x1b[2J notes. " + "It goes on and on. " * 40, attacker_needs="Nothing at all, e.g. no account."))
+        self.assertTrue(text.startswith("Anyone can read notes\n\nAnyone reads [2J notes. It goes on"))
+        self.assertTrue(text.endswith("What an attacker needs: Nothing at all, e.g. no account."))
+        self.assertLess(len(text), 600)
+        self.assertEqual("The plain words.", try_bug.about(finding(impact="Other", challenge={"report": {"problem": "The plain words."}})).split("\n\n")[1])
+        self.assertTrue(try_bug.start_of("word " * 200, 100).endswith(" ..."))
+
+    def test_files_have_an_address_that_opens(self):
+        with mock.patch.dict(os.environ, {"WSL_DISTRO_NAME": "some-linux"}):
+            self.assertEqual("\\\\wsl.localhost\\some-linux\\home\\x\\a.md", try_bug.address(Path("/home/x/a.md")))
+        with mock.patch.dict(os.environ, clear=True):
+            self.assertEqual("/home/x/a.md", try_bug.address(Path("/home/x/a.md")))
+
     def test_the_name_must_fit_one_bug(self):
         for name, words in (("open-door", "toy/open-door"), ("missing", "no proven bug"), ("not-proven", "no proven bug"), ("by-hand", "no proven bug")):
             with self.subTest(name=name):
@@ -191,12 +213,16 @@ class TryBug(unittest.TestCase):
 
     def test_a_bug_without_a_script_runs_its_proof_again(self):
         proof = {"kind": "server_opens", "attacker": "a", "needs": {}, "steps": [{"as": "a", "path": "/fetch", "json": {"url": "http://127.0.0.1:{inside_port}/"}, "decides": True}]}
-        asked = []
+        asked, answer = [], {"status": 200, "headers": [["Content-Type", "text/plain"]], "body": "fetched\x1b[2J"}
         with mock.patch.object(second_opinion.Proofs, "run", lambda self, proof: asked.append(proof) or {"proven": False, "reason": "the server did not open it"}):
             self.add("third-all", [finding("opens", proof={"proven": True, "app": "toy", "proof": proof})])
             code, out, _ = self.main("opens")
         self.assertEqual((1, [proof]), (code, asked))
         self.assertIn("The bug was not shown: the server did not open it", out)
+        with mock.patch.object(second_opinion.Proofs, "run", lambda self, proof: {"proven": True, "reason": "", "answers": json.dumps(answer)}):
+            code, out, _ = self.main("opens")
+        self.assertEqual(0, code)
+        self.assertRegex(out, r"(?m)^1\. The attacker \(user A\) sends POST /fetch with .*\n      answer: 200 OK, fetched \[2J\n      Our small web server")
 
 
 if __name__ == "__main__":

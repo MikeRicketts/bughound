@@ -10,12 +10,15 @@ with any changes you made to it. The few bugs that need something on the server 
 the saved proof runs again.
 """
 import argparse
+import http.client
 import json
+import os
 from pathlib import Path
 import re
 import secrets
 import subprocess
 import sys
+import textwrap
 
 import auto_setup
 import build_app
@@ -31,6 +34,10 @@ RUNS = auto_setup.ROOT / "runs"
 SECONDS = 180
 NO_NETWORK = 75  # The exit code of a build that has to download something while the containers are not running.
 BUSY = ("tests/run.sh", "full-run.sh", "hunt.sh", "setup/scan.py", "setup/auto_setup.py", "setup/second_opinion.py", "setup/replay.py", "setup/known_answers.py", "setup/try_bug.py")
+OUR_OWN = {  # What our own test files and server saw, which the answer of the app does not always say.
+    "file_read": "This answer holds the text of a file that we put on the server, outside the app.", "file_write": "The file is now on the server, with the text of the attacker.",
+    "server_opens": "Our small web server, which only the app's own machine can reach, was opened.",
+}
 INSIDE = '''
 import importlib.util, json, subprocess, sys
 sent = json.load(sys.stdin)
@@ -105,7 +112,15 @@ def result(text, mark):
 def run_proof(accounts, proof, image=build_app.TRY_IMAGE):
     """Run a saved proof again, for bugs without a script."""
     done = second_opinion.Proofs(accounts, lambda *args, **more: second_opinion.answers(*args, image=image, **more)).run(proof)
-    return 0 if done.get("proven") else 1, "\n".join([*drafts.request_lines(proof), "", "The bug is there." if done.get("proven") else f"The bug was not shown: {done.get('refused') or done['reason']}"])
+    answers, lines = [json.loads(line) for line in (done.get("answers") or "").splitlines()], []
+    for number, (step, line) in enumerate(zip(proof["steps"], drafts.request_lines(proof))):
+        lines.append(re.sub(r"\*\*|`", "", line))
+        if number < len(answers) and poc.matters(step):
+            status, headers = answers[number]["status"], {name.title(): value for name, value in answers[number]["headers"]}
+            lines.append(f"      answer: {status} {http.client.responses.get(status, '')}, {poc.look((status, headers, answers[number]['body']))}")
+        if number < len(answers) and step.get("decides") and done.get("proven") and proof["kind"] in OUR_OWN:
+            lines.append(f"      {OUR_OWN[proof['kind']]}")
+    return 0 if done.get("proven") else 1, "\n".join([*lines, "", "The bug is there." if done.get("proven") else f"The bug was not shown: {done.get('refused') or done['reason']}"])
 
 
 def make(path):
@@ -136,7 +151,7 @@ def build(path):
         log = RUNS / "try-build.log"
         log.write_text(text, encoding="utf-8")
         why = next((line for line in reversed(text.splitlines()) if line.strip()), "no output").strip().removeprefix("build_app.BuildError: ")
-        raise TryError(f"the copy could not be built, which says nothing about the bug. The last line was: {why[:300]}\nThe whole output is in {log}")
+        raise TryError(f"the copy could not be built, which says nothing about the bug. The last line was: {plain(why)[:300]}\nThe whole output is in {address(log)}")
 
 
 def show(folder, finding, build=build):
@@ -149,6 +164,34 @@ def show(folder, finding, build=build):
     own = folder / "reports" / f"{finding['id']}.py"
     script = own.read_text(encoding="utf-8") if own.is_file() else poc.script(finding, drafts.account_steps(proof["proof"], accounts), own.name)
     return run_script(confirm.on_its_own_key(proof["proof"], accounts), script) if script else run_proof(accounts, proof["proof"])
+
+
+def plain(value):
+    """Text of a model or of a stranger's app, without signs that steer a terminal."""
+    return "".join(letter if letter.isprintable() or letter == "\n" else " " for letter in str(value or ""))
+
+
+def start_of(value, room):
+    """The first whole sentences that fit, or the start of the first one."""
+    sentences, kept = re.split(r"(?<=[.!?]) +(?=[A-Z])", " ".join(plain(value).split())), ""
+    for sentence in sentences:
+        if len(kept) + len(sentence) > room:
+            break
+        kept = f"{kept} {sentence}".strip()
+    return kept or textwrap.shorten(sentences[0], room, placeholder=" ...")
+
+
+def about(finding):
+    """What a person should know before the requests: what the bug leads to, and what somebody needs for it."""
+    problem = ((finding.get("challenge") or {}).get("report") or {}).get("problem") or finding.get("impact") or finding.get("summary")
+    parts = [plain(finding["title"]), start_of(problem, 420), f"What an attacker needs: {start_of(finding['attacker_needs'], 220)}" if finding.get("attacker_needs") else ""]
+    return "\n\n".join(textwrap.fill(part, 110) for part in parts if part)
+
+
+def address(path):
+    """Where a person finds a file. On Windows the Linux path does not open."""
+    distro = os.environ.get("WSL_DISTRO_NAME")
+    return f"\\\\wsl.localhost\\{distro}" + str(path).replace("/", "\\") if distro else str(path)
 
 
 def main():
@@ -166,7 +209,7 @@ def main():
         if running := others(own=str(Path("/proc/self").resolve().name)):
             raise TryError(f"{running} is running and uses the same container. Try again when it is done")
         folder, finding = found[name]
-        print(f"{finding['title']}\n\nMaking a fresh copy of the app. This takes about half a minute.", flush=True)
+        print(f"{about(finding)}\n\nMaking a fresh copy of the app. This takes about half a minute.", flush=True)
         code, text = show(folder, finding)
     except (TryError, OSError, ValueError) as error:
         print(f"Could not try it: {error}", file=sys.stderr)
@@ -177,9 +220,12 @@ def main():
     if code is None:
         print(f"The copy did not start, so this says nothing about the bug. The end of its output:\n{text}", file=sys.stderr)
         return 2
-    print(f"\n{text}")
+    print(f"\n{plain(text)}")
+    if code == 0:
+        print(textwrap.fill(" ".join(drafts.RESULTS[finding["proof"]["proof"]["kind"]]), 110))
+    print(f"\nIn the code: bughound show {name}")
     if (report := folder / "reports" / f"{finding['id']}.md").is_file():
-        print(f"\nDraft report: {report}")
+        print(f"Draft report: {address(report)}")
     return 0 if code == 0 else 1
 
 
