@@ -1,5 +1,6 @@
 """Unit tests for setup/build_app.py. No containers or network."""
 import contextlib
+import gzip
 import hashlib
 import io
 import json
@@ -235,13 +236,14 @@ for line in todo:
         (work / "requirements.txt").write_text(requirements)
         (work / "pip.py").write_text(self.PIP)
         for name, version, texts in published:
-            packed = io.BytesIO()
-            with tarfile.open(fileobj=packed, mode="w:gz") as tar:
+            plain = io.BytesIO()
+            with tarfile.open(fileobj=plain, mode="w") as tar:
                 for place, text in {"setup.py": "raise SystemExit('this must never run')", **texts}.items():
                     info = tarfile.TarInfo(f"{name}-{version}/{place}")
                     info.size = len(text)
                     tar.addfile(info, io.BytesIO(text.encode()))
-            index.setdefault(name.replace("_", "-"), []).append((f"{name}-{version}.tar.gz", packed.getvalue().hex(), hashlib.sha256(packed.getvalue()).hexdigest()))
+            packed = gzip.compress(plain.getvalue(), mtime=0)  # Without the time in it, the checksum is always the same.
+            index.setdefault(name.replace("_", "-"), []).append((f"{name}-{version}.tar.gz", packed.hex(), hashlib.sha256(packed).hexdigest()))
         start = f"""
 import io, json, sys, types, urllib.error, urllib.request
 sys.path.append({str(packaging / "setuptools/_vendor")!r})
