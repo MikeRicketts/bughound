@@ -149,7 +149,8 @@ class AutoSetupTests(unittest.TestCase):
         self.assertEqual(self.ran, [])
 
     def test_the_check_runs_locked_down_and_without_a_network(self):
-        command = " ".join(auto_setup.check_command("image"))
+        with mock.patch.object(auto_setup.containers, "FIREWALL", Path(__file__)):
+            command = " ".join(auto_setup.check_command("image"))
         for part in ("--network none", "--runtime runsc", "--read-only", "--cap-drop ALL", "no-new-privileges:true", "--user 10001:10001"):
             self.assertIn(part, command)
         self.assertNotRegex(command, r"--volume|--mount|-v |--privileged|--env [A-Z_]*KEY")

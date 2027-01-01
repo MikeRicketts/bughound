@@ -230,6 +230,7 @@ def main():
         if running := others(own=str(Path("/proc/self").resolve().name)):
             raise TryError(f"{running} is running and uses the same container. Try again when it is done")
         folder, finding = found[name]
+        containers.warn()
         print(f"{about(finding)}\n\nMaking a fresh copy of the app. This takes about half a minute.", flush=True)
         code, text = show(folder, finding)
     except (TryError, OSError, ValueError) as error:

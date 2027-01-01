@@ -12,6 +12,8 @@ instructions take precedence and stages require approval.
   Plain code decides what is proven.
 - It has proven 91 findings on local copies of twelve real projects. A person still has to
   check them. None has been reported.
+- A scan needs only Docker (`docker/simple.yaml`, `setup/containers.py`). Where the firewall helper is
+  installed, as on the operator's PC, everything still starts through `setup/start.sh`, and targets always use `runsc`.
 - Container foundation is isolated and fail-closed. Targets use `runsc`; only
   manager has the Docker socket, no container has a GPU, and only agent has
   the OpenRouter key, which is fake unless the operator loads the real one. There is no local model.

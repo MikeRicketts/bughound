@@ -13,12 +13,16 @@ Only a scan costs money. It stops before a project has cost more than $15, and i
 """
 from __future__ import annotations
 
+import sys
+
+if sys.version_info < (3, 11):
+    sys.exit("Bughound needs Python 3.11 or newer.")
+
 import html
 import json
 import os
 from pathlib import Path
 import re
-import sys
 import textwrap
 from urllib.parse import quote
 
@@ -32,6 +36,12 @@ import viewer
 import combine  # This one comes from hunter/, which viewer puts on the path.
 
 RUNS = ROOT / "runs"
+KEYS = Path.home() / ".config/bughunter/keys.env"  # setup/use-real-keys.sh reads it. Nothing here does.
+NO_KEY = f"""A scan needs an OpenRouter key, from https://openrouter.ai/keys. Give it a spending limit there. Then put it in a file that
+only you can read, in this form: OPENROUTER_API_KEY=your key
+
+    install -D -m 600 /dev/null {KEYS}
+    nano {KEYS}"""
 
 
 class Wrong(Exception):
@@ -46,8 +56,11 @@ def scan(words):
         raise Wrong("Give the address of a project: bughound scan https://github.com/OWNER/REPO")
     if busy := try_bug.others():
         raise Wrong(f"{busy} is running and uses the same containers. Try again when it is done.")
+    if not KEYS.is_file():
+        raise Wrong(NO_KEY)
     try:
         with containers.running():
+            containers.warn()
             return containers.call(sys.executable, script, *words)
     except containers.NotStarted as error:
         print("The containers did not start, so nothing was scanned and nothing was spent.", file=sys.stderr)

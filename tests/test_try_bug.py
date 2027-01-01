@@ -134,7 +134,7 @@ class TryBug(unittest.TestCase):
         def call(script, quiet=False):
             calls.append(script.name)
             return start if script.name == "start.sh" else 0
-        with mock.patch.object(try_bug, "make", make), mock.patch.object(try_bug.containers, "call", call), mock.patch.object(try_bug.containers, "up", return_value=False), contextlib.redirect_stdout(out):
+        with mock.patch.object(try_bug, "make", make), mock.patch.object(try_bug.containers, "call", call), mock.patch.object(try_bug.containers, "FIREWALL", Path(__file__)), mock.patch.object(try_bug.containers, "up", return_value=False), contextlib.redirect_stdout(out):
             try:
                 try_bug.build(self.runs / "app.json")
             except try_bug.TryError as error:

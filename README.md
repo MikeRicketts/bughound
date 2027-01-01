@@ -108,9 +108,11 @@ bug. It was reported and proven anyway.
 ## Safety
 
 - It only attacks local copies. It never touches a live site and never sends a report.
-- Test copies have no internet and can't reach the local network or Windows. They run under gVisor as
-  a non-root user, with a read-only disk.
-- Only one container can control Docker, and it accepts a short list of fixed requests.
+- Test copies have no internet and can't reach the local network or Windows. They run as a non-root
+  user, with a read-only disk.
+- They also run under [gVisor](https://gvisor.dev) if you have it. Without it, an app shares your
+  computer's Linux kernel, so use a virtual machine for code you don't trust. Bughound reminds you.
+- At most one container can control Docker, and it accepts a short list of fixed requests.
 - The isolation tests check each block next to a connection that should work, so a broken test can't
   pass as a working block.
 - Code under test may try to trick the AI that reads it. The models have no command line and no
@@ -130,9 +132,10 @@ python3 hunter/cli.py snapshot /path/to/repo runs/demo   # copy a local Git proj
 python3 hunter/cli.py map runs/demo                      # list the places where requests come in
 ```
 
-A full scan needs WSL2, Docker, gVisor and an [OpenRouter](https://openrouter.ai) key. No graphics
-card is needed. The [setup guide](setup/README.md) covers the installation. After that it's one
-command, and two more to look at the results:
+A full scan needs Linux, Docker 28 or newer and an [OpenRouter](https://openrouter.ai) key. No
+graphics card is needed. A virtual machine or WSL2 should do, but so far it has only run on Ubuntu
+24.04 in WSL2. The [setup guide](setup/README.md) has the steps. After that it's one command, and two
+more to look at the results:
 
 ```bash
 ./bughound scan https://github.com/OWNER/REPO

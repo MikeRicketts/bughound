@@ -8,6 +8,7 @@ Brought up to date on 2026-12-29. The [README](../README.md) has the short versi
 | Part | State |
 |---|---|
 | Isolated containers and firewall | Working |
+| Scanning on a computer that only has Docker, with gVisor if it is there | New. Starting, downloading, building and the setup check were tried in a fresh copy on the author's PC, with the firewall and gVisor hidden from it. No full scan, and no other computer yet |
 | One command from a GitHub address to draft reports (`bughound scan`, which runs `setup/scan.py`) | Working; tried on seven Python web apps, one of them in two versions, and on one Node app |
 | Starting an app with test accounts by itself | Working for Python apps. New for Node apps: a cheap model set up three real ones, for 1 to 8 cents each |
 | Emails that an app sends, such as password resets and invitations | New: every copy has its own small mailbox, which the setup, checks and proofs can read. Nothing leaves the copy. Tried by hand on two real apps, not yet by a model |

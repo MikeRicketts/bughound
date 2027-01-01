@@ -5,12 +5,14 @@ import ipaddress
 from pathlib import Path
 import select
 import socket
+import sys
 
 # Must be longer than hunter/llm.py waits: thinking models can be silent for minutes,
 # and dropping the connection means paying for an answer that never arrives.
 IDLE_SECONDS = 900
 
-ALLOWLIST = frozenset(
+# The names to allow can also be arguments. docker/simple.yaml uses that for a second one, for downloads.
+ALLOWLIST = frozenset(sys.argv[1:]) or frozenset(
     line.strip().lower()
     for line in Path("/opt/bughunter/allowlist.txt").read_text().splitlines()
     if line.strip() and not line.startswith("#")

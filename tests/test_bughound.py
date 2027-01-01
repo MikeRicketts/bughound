@@ -38,7 +38,7 @@ class BughoundTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.runs = Path(folder.name) / "runs"
         self.calls, self.codes = [], {}
-        for place, name, value in ((bughound, "RUNS", self.runs), (bughound.containers, "call", self.call)):
+        for place, name, value in ((bughound, "RUNS", self.runs), (bughound, "KEYS", Path(__file__)), (bughound.containers, "call", self.call), (bughound.containers, "FIREWALL", Path(__file__))):
             patch = mock.patch.object(place, name, value)
             patch.start()
             self.addCleanup(patch.stop)
@@ -87,6 +87,13 @@ class BughoundTests(unittest.TestCase):
             code, text = self.run_it("scan", ADDRESS, up=up, busy="tests/run.sh")
             self.assertEqual((code, self.calls), (2, []))
             self.assertIn("tests/run.sh is running", text)
+
+    def test_without_a_key_nothing_starts_and_it_says_what_to_do(self):
+        with mock.patch.object(bughound, "KEYS", self.runs / "keys.env"):
+            code, text = self.run_it("scan", ADDRESS, up=False)
+        self.assertEqual((code, self.calls), (2, []))
+        self.assertIn(f"install -D -m 600 /dev/null {Path.home()}", text)
+        self.assertIn("OPENROUTER_API_KEY=", text)
 
     def test_a_wrong_address_starts_nothing(self):
         for words in ((), ("https://example.test/x/y",), ("--limit", "5")):

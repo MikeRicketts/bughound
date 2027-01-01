@@ -9,6 +9,7 @@ SCRIPT = Path(__file__).resolve().parents[1] / "setup/use-real-keys.sh"
 DEEPSEEK = "sk-made-up-deepseek-0123456789"
 OPENROUTER = "sk-made-up-openrouter-0123456789"
 FAKE_DOCKER = """#!/usr/bin/env bash
+if [[ "$1" == inspect && "$*" == *config_files* ]]; then echo "${FILES:-/x/docker/compose.yaml}"; exit 0; fi
 if [[ "$1" == inspect ]]; then echo "${STACK:-true}"; exit 0; fi
 printf 'args %s\\nopenrouter=%s\\n' "$*" "${BUGHUNTER_OPENROUTER_KEY-}" >> "$CALLS"
 """
@@ -56,6 +57,13 @@ class RealKeyTests(unittest.TestCase):
         self.assertIn("up -d --no-build --no-deps --force-recreate agent\n", self.called())
         self.assertNotIn(DEEPSEEK, self.called())
         self.assertNotIn(OPENROUTER, self.called().splitlines()[0])
+
+    def test_the_agent_comes_back_the_way_it_was_started(self):
+        for files, simple in (("/x/docker/compose.yaml", False), ("/x/docker/compose.yaml,/x/docker/simple.yaml", True)):
+            self.calls.unlink(missing_ok=True)
+            self.assertEqual(self.run_script("off", FILES=files).returncode, 0)
+            self.assertEqual("docker/simple.yaml up -d" in self.called(), simple)
+            self.assertIn("docker/compose.yaml", self.called())
 
     def test_a_file_without_an_openrouter_key_is_refused(self):
         self.write(f"DEEPSEEK_API_KEY={DEEPSEEK}\n")

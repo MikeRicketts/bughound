@@ -7,7 +7,34 @@ the first name, `bughunter`. Do not rename those: the installed firewall and its
 
 - **To scan a project:** go to [One command for a whole project](#one-command-for-a-whole-project).
   The sections after it explain each stage.
-- **To set up a new machine:** read from here on, in order.
+- **To set up a new machine:** [Docker is enough](#docker-is-enough) is all you need.
+- **To work on Bughound itself:** the full setup adds a firewall and the containers that the isolation tests use. It starts at
+  [WSL settings](#wsl-settings) and was made for Ubuntu 24.04 in WSL2.
+
+## Docker is enough
+
+You need Linux with Docker 28 or newer, its Compose plugin, Git and Python 3.11 or newer. That can be a virtual machine.
+
+1. Install [Docker Engine](https://docs.docker.com/engine/install/), and let your user use it:
+   `sudo usermod -aG docker $USER`, then sign in again. Anyone in that group can take over the machine, which is one more reason
+   for a virtual machine.
+2. Recommended: install [gVisor](https://gvisor.dev/docs/user_guide/install/), then run `sudo runsc install` and
+   `sudo systemctl restart docker`. Bughound uses it as soon as Docker has it.
+3. Make a file with [your OpenRouter key](#the-real-api-key).
+4. Run `./bughound scan https://github.com/OWNER/REPO`. The first time, it also builds its own containers.
+
+What each part adds:
+
+| | Docker only | With gVisor | Full setup |
+|---|---|---|---|
+| The app has no network, no admin rights and a read-only disk | Yes | Yes | Yes |
+| The app does not share the Linux kernel of the computer | No | Yes | Yes |
+| Packages are downloaded | From the official sites only, through a proxy that refuses private addresses | The same | From any public address. The firewall blocks private ones |
+| The models' container can only reach OpenRouter | Yes | Yes | Yes, and the firewall checks it as well |
+
+Once the firewall of the full setup is installed, Bughound never starts without it, and never runs an app without gVisor.
+
+## The full setup on this machine
 
 Installed and tested on this machine: Docker Engine `29.10.2`, Compose `5.8.1`,
 the root-owned firewall/helper, and gVisor `runsc=20261223.0`. App, probe, witness, and
@@ -431,8 +458,9 @@ suite refuses to run while the real one is loaded.
 To write only `bughound` in PowerShell, from any folder, copy `setup/bughound.ps1` to a folder on your Windows PATH. On Linux,
 make a link to `bughound` in a folder on your PATH.
 
-`bughound scan` starts the containers with `setup/start.sh` if they are not running, runs `setup/scan.py`, and stops the
-containers again. If the firewall is missing, nothing starts. Containers that were running already stay up. `PROJECT` is the name
+`bughound scan` starts the containers if they are not running, runs `setup/scan.py`, and stops the containers again. With the
+full setup it starts all of them with `setup/start.sh`, and nothing starts if the firewall rules are missing. Otherwise it starts the
+three of `docker/simple.yaml`. Containers that were running already stay up. `PROJECT` is the name
 in the list of `bughound show`, or the start of it.
 
 A scan copies the newest code, looks up public reports, sets the app up, reads all of it with DeepSeek, lets Kimi check

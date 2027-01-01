@@ -26,6 +26,7 @@ import sys
 import tarfile
 import tomllib
 
+import containers
 import node_app
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -375,7 +376,7 @@ def container_command(image, network, hosts=()):
     writable = "nosuid,nodev,size=2g,uid=10001,gid=10001"
     # Docker's own default is noexec, so the build step has to ask for exec.
     writable += ",exec" if network == "none" else ",noexec"
-    command = ["docker", "run", "-d", "--pull=never", "--name", CONTAINER, "--runtime", "runsc",
+    command = ["docker", "run", "-d", "--pull=never", "--name", CONTAINER, *containers.sandbox(),
                "--network", network, "--restart", "no", "--read-only", "--cap-drop", "ALL",
                "--security-opt", "no-new-privileges:true", "--user", f"{UID}:{UID}",
                "--workdir", "/work", "--tmpfs", f"/work:rw,{writable}", "--tmpfs", f"/tmp:rw,{writable}",
@@ -384,8 +385,7 @@ def container_command(image, network, hosts=()):
                "--env", "HOME=/tmp", "--env", "CI=1"]
     for host, address in hosts:
         command += ["--add-host", f"{host}:{address}"]
-    if network == "none":
-        command += OWN_NAME
+    command += OWN_NAME if network == "none" else containers.way_out()
     return command + [image, "sleep", "2400"]
 
 
@@ -477,11 +477,11 @@ def stop_neighbours():
     stopped = [name for name in ("bughunter-fetch", "bughunter-builder") if name in names]
     if stopped:
         docker("stop", *stopped, stdout=subprocess.DEVNULL)
-    network = docker("network", "inspect", "-f", "{{len .Containers}}", "bughunter_build_egress",
+    network = docker("network", "inspect", "-f", "{{range .Containers}}{{.Name}} {{end}}", "bughunter_build_egress",
                      check=False, capture_output=True, text=True)
     if network.returncode:
-        raise NoNetwork("the download network is not there. Start the containers first: setup/start.sh")
-    if network.stdout.strip() != "0":
+        raise NoNetwork("the download network is not there. bughound starts it for a scan; by hand, use setup/start.sh")
+    if set(network.stdout.split()) - {"bughunter-downloads"}:  # That one is the way out, see docker/simple.yaml.
         raise BuildError("another container is using the download network")
     return stopped
 

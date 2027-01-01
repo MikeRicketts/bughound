@@ -1,0 +1,36 @@
+# The three containers that a scan needs, for a computer that only has Docker. setup/containers.py starts this on top of
+# compose.yaml, so they keep the limits they have there. The app under test is never here: it gets a container of its own
+# that has no network at all.
+# compose.yaml has fixed addresses for the firewall rules. Without that firewall Docker picks free ones, because the fixed
+# ones belong to real networks in some places, such as Amazon's cloud.
+services:
+  agent:
+    networks: !override
+      agent_egress:
+        aliases: [agent]
+
+  # Does for downloads what the firewall does elsewhere: a list of packages can name any address, also one at somebody's
+  # home. This is the only way out of the download network. It refuses private addresses and every name that is not here.
+  downloads:
+    extends:
+      file: compose.yaml
+      service: egress
+    container_name: bughunter-downloads
+    command: [python3, /opt/bughunter/proxy.py, registry.npmjs.org, registry.yarnpkg.com, pypi.org, files.pythonhosted.org, binaries.prisma.sh]
+    pids_limit: 256
+    networks: !override
+      build_egress:
+      egress_public:
+
+networks:
+  agent_egress:
+    ipam: !reset null
+    driver_opts: &isolated
+      # Otherwise an internal network still reaches this computer itself.
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+  build_egress:
+    ipam: !reset null
+    internal: true
+    driver_opts: *isolated
+  egress_public:
+    ipam: !reset null

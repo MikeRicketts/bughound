@@ -11,7 +11,11 @@ KEY_FILE="$HOME/.config/bughunter/keys.env"
 stop_with() { printf '%s\n' "$1" >&2; exit 1; }
 
 recreate_agent() {
-  docker compose --env-file "$ROOT/setup/versions.env" -f "$ROOT/docker/compose.yaml" \
+  # From the same files that started the containers. Where only Docker is installed, simple.yaml is one of them.
+  local files=(-f "$ROOT/docker/compose.yaml") started
+  started="$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project.config_files"}}' bughunter-egress)"
+  if [[ "$started" == *simple.yaml ]]; then files+=(-f "$ROOT/docker/simple.yaml"); fi
+  docker compose --env-file "$ROOT/setup/versions.env" "${files[@]}" \
     up -d --no-build --no-deps --force-recreate agent
 }
 

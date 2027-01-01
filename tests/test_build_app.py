@@ -374,8 +374,9 @@ class BuildAppTest(unittest.TestCase):
             self.assertEqual(tar.getmember("root/app/node_modules/one").linkname, "../packages/one")
 
     def test_code_never_runs_with_a_network(self):
-        download = b.container_command("image", "bughunter_build_egress")
-        offline = b.container_command("image", "none")
+        with mock.patch.object(b.containers, "FIREWALL", Path(__file__)):
+            download = b.container_command("image", "bughunter_build_egress")
+            offline = b.container_command("image", "none")
         self.assertTrue(all("noexec" in v for v in download if v.startswith(("/work:", "/tmp:"))))
         self.assertTrue(all(v.endswith(",exec") for v in offline if v.startswith(("/work:", "/tmp:"))))
         self.assertEqual(offline[offline.index("--network") + 1], "none")

@@ -28,6 +28,7 @@ import tarfile
 import threading
 
 import build_app
+import containers
 
 ROOT = Path(__file__).resolve().parent.parent
 AGENT, CHECK = "bughunter-agent", "bughunter-setup-check"
@@ -90,7 +91,7 @@ def check_command(image, asking=False):
     """The limits hunter/manager.py gives a heavy app, but with no network at all."""
     copy = ('import json, os, sys; sent = json.load(sys.stdin); [open(f"/tmp/{name}.json", "w").write(json.dumps(sent[name])) for name in sent]; '
             f'os.execvp("python3", ["python3", "/opt/bughunter/start.py", "{"--ask" if asking else "--check"}"])')
-    return ["docker", "run", "--rm", "-i", "--pull=never", "--name", CHECK, "--runtime", "runsc", "--network", "none", *build_app.OWN_NAME, "--log-driver", "none",
+    return ["docker", "run", "--rm", "-i", "--pull=never", "--name", CHECK, *containers.sandbox(), "--network", "none", *build_app.OWN_NAME, "--log-driver", "none",
             "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true", "--user", f"{build_app.UID}:{build_app.UID}",
             "--tmpfs", "/tmp:rw,noexec,nosuid,size=67108864", "--init", "--memory", "536870912", "--cpus", "2", "--pids-limit", "128",
             "--env", "BUGHUNTER_ACCOUNTS=/tmp/accounts.json", "--env", "BUGHUNTER_REQUESTS=/tmp/requests.json", image, "python3", "-c", copy]
