@@ -228,7 +228,7 @@ class ScanTests(unittest.TestCase):
     def test_a_limit_that_looks_too_low_can_be_changed_before_the_start(self):
         limit, text, asked = self.agree(5, 0, 48, "9")
         self.assertEqual((limit, asked), (9, 1))
-        self.assertIn("Reading all of them usually costs $1 to $4. Then you choose what gets checked, at about $0.09 a finding.", text)
+        self.assertIn("Reading all of them usually costs $1 to $4. Then you choose what gets checked, at $0.06 to $0.40 a finding.", text)
         self.assertIn("Your limit of $5.00 may not cover that. $6 should be enough", text)
         self.assertIn("$2.50 will probably not cover that", self.agree(2.5, 0, 48, "")[1])
         for answers, wanted in ((["", "x"], 5), (["lots", "-3", "nan", "inf", "0", " $7,50 "], 7.5), (["4"], 4)):
@@ -256,8 +256,8 @@ class ScanTests(unittest.TestCase):
         code, out, err = self.go(check=None)
         self.assertEqual((code, err, self.asked("--only")), (0, "", []))
         self.assertRegex(out, r"Nobody has checked these 3 findings yet.*bughound show my-app-abcdef1\n\n    1  high       A leak\n    2  medium     Shown\n    3  low        A small thing\n")
-        self.assertIn("about $0.09, or $0.01 if it is rated low. $14.00 is left under your limit.", out)
-        self.assertIn("--check best takes the 2 that are not rated low, for about $0.18.", out)
+        self.assertIn("usually costs $0.06 to $0.40, or about $0.01 if it is rated low. $14.00 is left under your limit.", out)
+        self.assertIn("--check best takes the 2 that are not rated low, for $0.12 to $0.80.", out)
         self.assertIn("Not checked: 3 findings.", out)
         self.assertIn("The fake keys are back.", out)
         self.assertEqual(self.go(check="2")[0], 0)  # The same command goes on from there.
@@ -274,7 +274,14 @@ class ScanTests(unittest.TestCase):
                 code, out, err = self.go(check=None)
                 self.assertEqual((code, err, self.answers), (0, "", []))
                 self.assertEqual([call.split("--only ")[1].split()[0] for call in self.asked("--only")], [wanted] if wanted else [])
-                self.assertIn("Press Enter for the 2 that are not rated low (about $0.18)", out)
+                self.assertIn("Press Enter for the 2 that are not rated low ($0.12 to $0.80)", out)
+
+    def test_the_price_of_a_choice_is_said(self):
+        high, low = {"severity": "high"}, {"severity": "low"}
+        for findings, words in (([high] * 6, "$0.36 to $2.40"), ([high, low, low], "$0.08 to $0.42"), ([low] * 3, "about $0.03"), ([high] * 20, "$1.20 to $4.00")):
+            self.assertEqual(scan.price(findings), words)
+        _, out, _ = self.go(check="best")
+        self.assertIn("Checking these 2 usually costs $0.12 to $0.80.", out)
 
     def test_a_wrong_choice_is_refused_before_anything_is_spent(self):
         for wrong in ("most", "1;2", "-1", "leak"):

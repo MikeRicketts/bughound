@@ -481,7 +481,7 @@ where it was. Files whose code could not be read are named too, on screen and on
 are missing from the areas. If the app cannot be set up, the findings are only checked by reading. Once it can, those are checked again
 on the running copy.
 
-Checking is the expensive part: about $0.09 a finding, or $0.01 if it is rated low. So the scan shows a numbered list first and asks which ones
+Checking is the expensive part: usually $0.06 to $0.40 a finding, or about $0.01 if it is rated low. So the scan shows a numbered list first and asks which ones
 to check. Enter takes everything that is not rated low. You can also type numbers such as `1,4,7-9`, `all` or `none`. A finding keeps its
 number, so you can look at the list, and run the same command later with `--check 1,4,7-9`, `--check best` (what Enter takes) or `--check all`.
 With nobody at the keyboard and no `--check`, the scan stops after the list. What nobody checked stays on the list as unchecked.

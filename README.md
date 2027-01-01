@@ -151,7 +151,7 @@ more to look at the results:
 
 A scan stops before a project costs more than $15, and `--limit` changes that. Before it spends
 anything, it says what reading the project will probably cost, and lets you change a limit that looks
-too low. Then it shows what it found, and only the findings you pick are checked, for about $0.09 each.
+too low. Then it shows what it found, and only the findings you pick are checked, usually for $0.06 to $0.40 each.
 
 ## What building it taught me
 

@@ -39,7 +39,7 @@ import viewer
 CLI, AGENT = str(ROOT / "hunter/cli.py"), "bughunter-agent"
 AT_ONCE = 6
 READING, SECOND = (0.03, 0.09), (0.03, 0.06)  # Dollars for one area with everything that comes before the checks, and what the second look adds. From ten full scans up to 2026-12-31.
-CHECK, CHECK_LOW = 0.09, 0.01  # Dollars for checking one finding, and one that is rated low. From the six newest of them.
+CHECK, CHECK_MANY, CHECK_LOW = (0.06, 0.40), 0.20, 0.01  # Dollars for checking one finding: in a cheap group of four and in the dearest, at most on average over many, and one that is rated low. From 35 groups up to 2027-01-01.
 PICKS = re.compile(r"best|all|none|[0-9][0-9, -]*")
 LEVELS = ("critical", "high", "medium", None, "low")
 REFUSED = re.compile(r"HTTP 40[123]")  # An empty or refused account fails every request.
@@ -318,7 +318,13 @@ def level(finding):
 
 
 def price(findings):
-    return sum(CHECK_LOW if challenge.minor(f) else CHECK for f in findings)
+    """What checking these usually costs, in words. One finding can cost six times as much as another, and over many that evens out."""
+    small = sum(1 for f in findings if challenge.minor(f))
+    rest = len(findings) - small
+    if not rest:
+        return f"about ${max(small, 1) * CHECK_LOW:.2f}"
+    low, high = (rest * one + small * CHECK_LOW for one in (CHECK[0], CHECK[1] if rest <= 8 else CHECK_MANY))
+    return f"${low:.2f} to ${high:.2f}"
 
 
 def picked(text, rows, last):
@@ -345,21 +351,24 @@ def choose(name, combined, wanted, left, ask):
     print(f"  Nobody has checked these {len(rows)} findings yet, and some will be wrong. To see them next to their code: bughound show {name}\n", flush=True)
     for number, finding in rows:
         print(f"  {number:>3}  {finding.get('severity') or 'not rated':9}  {viewer.clean(' '.join(finding['title'].split()))[:170]}")
-    print(f"\n  Checking one costs about ${CHECK:.2f}, or ${CHECK_LOW:.2f} if it is rated low. ${left:.2f} is left under your limit.", flush=True)
+    print(f"\n  Checking one usually costs ${CHECK[0]:.2f} to ${CHECK[1]:.2f}, or about ${CHECK_LOW:.2f} if it is rated low. ${left:.2f} is left under your limit.", flush=True)
     if wanted:
         try:
-            return picked(wanted, rows, last)
+            chosen = picked(wanted, rows, last)
+            if chosen:
+                print(f"  Checking {'this one' if len(chosen) == 1 else f'these {len(chosen)}'} usually costs {price(chosen)}.", flush=True)
+            return chosen
         except ValueError as error:
             print(f"  {error}.", flush=True)
     while ask:
         try:
-            answer = input("  Which ones should be checked? " + (f"Press Enter for the {len(best)} that are not rated low (about ${price(best):.2f}), or type" if best else "Press Enter for none, or type") + " numbers such as 1,4,7-9, all or none: ")
+            answer = input("  Which ones should be checked? " + (f"Press Enter for the {len(best)} that are not rated low ({price(best)}), or type" if best else "Press Enter for none, or type") + " numbers such as 1,4,7-9, all or none: ")
             return picked(answer if answer.strip() else "best", rows, last)
         except EOFError:
             break
         except ValueError as error:
             print(f"  {error}.", flush=True)
-    print("  Nothing was checked. To go on, run the same command with --check and the numbers, such as --check 1,4,7-9." + (f" --check best takes the {len(best)} that are not rated low, for about ${price(best):.2f}." if best else ""), flush=True)
+    print("  Nothing was checked. To go on, run the same command with --check and the numbers, such as --check 1,4,7-9." + (f" --check best takes the {len(best)} that are not rated low, for {price(best)}." if best else ""), flush=True)
     return []
 
 
@@ -409,7 +418,7 @@ def agree(limit, before, unread, least, ask, second=False):
         return limit
     low, high = (unread * (one + (more if second else 0)) for one, more in zip(READING, SECOND))
     enough = math.ceil(before + high + least)  # A check does not start with less than least.
-    print(f"  Reading {'all of them' if not before else f'the {unread} that are left'} usually costs {dollars(low)} to {dollars(high)}. Then you choose what gets checked, at about ${CHECK:.2f} a finding.", flush=True)
+    print(f"  Reading {'all of them' if not before else f'the {unread} that are left'} usually costs {dollars(low)} to {dollars(high)}. Then you choose what gets checked, at ${CHECK[0]:.2f} to ${CHECK[1]:.2f} a finding.", flush=True)
     if limit >= enough:
         return limit
     print(f"  Your limit of ${limit:.2f} {'may not' if limit >= before + low + least else 'will probably not'} cover that. ${enough} should be enough to read everything and check some of it. With less, it does what fits, and you can go on later with a higher limit.", flush=True)
