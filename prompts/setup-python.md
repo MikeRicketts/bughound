@@ -1,4 +1,4 @@
-- Packages are Python packages with ready-made wheels, installed from the names you give. System packages cannot be added.
+- Packages come from PyPI, installed from the names you give. Those that exist only as source are built for you, but there is no compiler: if one needs that, ask for a newer version that is ready-made, or leave it out. System packages cannot be added.
 
 ## `app`: how to install it
 

@@ -937,7 +937,9 @@ mounts its folders so nothing in them can run. The build step can run code but h
 network. The app's own Dockerfile and `.npmrc` are never used, and neither are plugins, hook files or
 settings of pnpm and Yarn that load code. pnpm and Yarn 4 themselves come from npm by checksum
 (`setup/node_app.py`). Two things that install scripts normally do are made up for: packages with C
-code are compiled in the build step, and the database programs of Prisma are fetched by plain code
+code are compiled in the build step. Python packages that exist only as source are fetched
+with their checksum, without running anything from them, and then built in a container of their own
+without a network or a compiler. The database programs of Prisma are fetched by plain code
 from Prisma's server and compared with the checksum it gives.
 Next.js gets stand-in answers for Google Fonts, because it asks for them while it builds.
 
@@ -945,7 +947,7 @@ Next.js gets stand-in answers for Google Fonts, because it asks for them while i
 build step (npm) and `real-a` (Yarn). Each started, passed 49 hardening and 112 network
 checks, and answered its normal requests.
 
-**Not supported yet:** Python packages without a ready-made wheel, packages that download files
+**Not supported yet:** Python packages that have to be compiled here, packages that download files
 while installing (other than Prisma), Node packages that need system libraries, and apps that need
 another database server than PostgreSQL or Redis, such as MongoDB or MySQL. PostgreSQL has its
 own extensions and `vector`, but not others such as PostGIS, and `uuid-ossp` only makes random IDs. The model may

@@ -6,6 +6,7 @@
 --try builds under a throwaway name and keeps the downloaded packages for the next try.
 
 1. Download: has internet, but runs no code from the app or its packages.
+   Python packages that exist only as source are then built without a network.
 2. Build (optional): runs their code, but has no network at all.
 3. Image: files are copied onto a pinned base image. Nothing runs.
 
@@ -79,6 +80,135 @@ place = home / "share/postgresql/extension"
 (place / "uuid-ossp--1.1.sql").write_text("CREATE FUNCTION uuid_generate_v4() RETURNS uuid LANGUAGE sql VOLATILE PARALLEL SAFE AS 'SELECT pg_catalog.gen_random_uuid()';\n"
                                           "CREATE FUNCTION uuid_nil() RETURNS uuid LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$SELECT '00000000-0000-0000-0000-000000000000'::uuid$$;\n")
 """
+# pip can only work out what a source package needs by running its code. So its place is taken by an empty package that
+# says what the text files in the source say, until pip has found everything else. Nothing from the source runs here.
+FETCH_SOURCES = r"""
+import ast, email, hashlib, io, json, pathlib, platform, re, shutil, subprocess, sys, tarfile, urllib.error, urllib.request, zipfile
+from pip._vendor.packaging.requirements import InvalidRequirement, Requirement
+from pip._vendor.packaging.specifiers import SpecifierSet
+from pip._vendor.packaging.utils import canonicalize_name, parse_sdist_filename
+def get(address, kind="*/*"):
+    with urllib.request.urlopen(urllib.request.Request(address, headers={"Accept": kind}), timeout=60) as answer:
+        return answer.read()
+def named(lines):
+    # Only names and versions. pip would fetch and run whatever is behind an address.
+    for line in lines:
+        try:
+            if not Requirement(line).url:
+                yield line
+        except InvalidRequirement:
+            pass
+def find(wanted):
+    try:
+        files = json.loads(get(f"https://pypi.org/simple/{canonicalize_name(wanted.name)}/", "application/vnd.pypi.simple.v1+json"))["files"]
+    except urllib.error.HTTPError:
+        sys.exit(f"PyPI has no package named {wanted.name}")
+    found = []
+    for file in files:
+        try:
+            version = parse_sdist_filename(file["filename"])[1]
+        except ValueError:
+            continue
+        if wanted.specifier.contains(version) and not file.get("yanked") and SpecifierSet(file.get("requires-python") or "").contains(platform.python_version()):
+            found.append((version, file))
+    return max(found, key=lambda one: one[0], default=(None, None))
+def texts(data, name):
+    # The files nearest to the top that say what the package needs.
+    if name.endswith(".zip"):
+        box = zipfile.ZipFile(io.BytesIO(data)); names, read = box.namelist(), box.read
+    else:
+        box = tarfile.open(fileobj=io.BytesIO(data)); names, read = [item.name for item in box if item.isreg()], lambda name: box.extractfile(name).read()
+    for end in ("PKG-INFO", ".egg-info/requires.txt", "/pyproject.toml", "/setup.py"):
+        place = min((name for name in names if name.endswith(end)), key=lambda name: (name.count("/"), name), default=None)
+        yield read(place).decode("utf-8", "replace") if place and (end[0] != "/" or place.count("/") == 1) else ""
+def needs(info, older):
+    lines, extra, marker = email.message_from_string(info).get_all("Requires-Dist") or [], "", ""
+    for line in [] if lines else map(str.strip, older.splitlines()):
+        if line.startswith("["):
+            extra, _, marker = line.strip("[]").partition(":")
+        elif line:
+            when = [f"({marker})"] * bool(marker) + [f'extra == "{extra}"'] * bool(extra)
+            lines.append(line + (" ; " + " and ".join(when) if when else ""))
+    return list(named(lines))
+def asks(setup):
+    # The tools that an older setup.py wants to have. It is read, not run.
+    try:
+        found = [one.value for one in ast.walk(ast.parse(setup)) if isinstance(one, ast.keyword) and one.arg == "setup_requires"]
+    except (SyntaxError, ValueError, RecursionError):
+        return []
+    return list(named(word.value for one in found for word in ast.walk(one) if isinstance(word, ast.Constant) and isinstance(word.value, str)))
+def empty(name, version, lines):
+    # A package without any code.
+    extras = sorted({found for line in lines for found in re.findall(r"extra *== *['\"]([^'\"]+)", line)})
+    short = f"{name.replace('-', '_')}-{version}"
+    with zipfile.ZipFile(f"empty/{short}-py3-none-any.whl", "w") as box:
+        box.writestr(f"{short}.dist-info/METADATA", "\n".join(["Metadata-Version: 2.1", f"Name: {name}", f"Version: {version}", *(f"Provides-Extra: {one}" for one in extras), *(f"Requires-Dist: {one}" for one in lines)]) + "\n")
+        box.writestr(f"{short}.dist-info/WHEEL", "Wheel-Version: 1.0\nGenerator: bughound\nRoot-Is-Purelib: true\nTag: py3-none-any\n")
+        box.writestr(f"{short}.dist-info/RECORD", "")
+    return short
+pip, done = [sys.executable, "-I", "-m", "pip"], {}
+only = ["--no-cache-dir", "--disable-pip-version-check", "--no-input", "--only-binary=:all:"]
+pathlib.Path("empty").mkdir()
+while True:
+    ran = subprocess.run([*pip, *sys.argv[2:], "--find-links", "empty"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+    missing = re.search(r"No matching distribution found for (.+)", ran.stdout)
+    wanted = Requirement(re.sub(r" --hash=.*| \(from .*", "", missing[1])) if ran.returncode and missing else None
+    name = wanted and canonicalize_name(wanted.name)
+    version, file = find(wanted) if wanted and name not in done else (None, None)
+    if not file:
+        print(ran.stdout)
+        if ran.returncode:
+            sys.exit(ran.returncode)
+        break
+    data = get(file["url"])
+    checksum = hashlib.sha256(data).hexdigest()
+    if checksum != file["hashes"]["sha256"]:
+        sys.exit(f"{file['filename']} has the wrong checksum")
+    info, older, project, setup = texts(data, file["filename"])
+    done[name] = empty(name, version, needs(info, older))
+    lines = pathlib.Path("requirements.txt").read_text().splitlines()
+    for place, line in enumerate(lines):
+        if "--hash=" in line and canonicalize_name(re.match(r"[\w.-]+", line)[0]) == name:
+            if checksum not in line:
+                sys.exit(f"{file['filename']} has another checksum than the project asks for")
+            lines[place] += " --hash=sha256:" + hashlib.sha256(pathlib.Path(f"empty/{done[name]}-py3-none-any.whl").read_bytes()).hexdigest()
+    pathlib.Path("requirements.txt").write_text("\n".join(lines) + "\n")
+    folder = pathlib.Path(sys.argv[1], name)
+    (folder / "tools").mkdir(parents=True)
+    (folder / pathlib.PurePosixPath(file["filename"]).name).write_bytes(data)
+    import tomllib
+    try:
+        tools = list(named(tomllib.loads(project)["build-system"]["requires"]))
+    except (KeyError, TypeError, tomllib.TOMLDecodeError):
+        tools = ["setuptools", "wheel"]
+    # Older packages use pkg_resources, which setuptools dropped.
+    for more in ([*asks(setup), "setuptools<81"], asks(setup), ["setuptools<81"], []):
+        if not subprocess.run([*pip, "download", *only, "--quiet", "--dest", str(folder / "tools"), *tools, *more], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
+            break
+    print(f"{file['filename']} exists only as source", flush=True)
+for short in done.values():
+    shutil.rmtree(f"deps/{short}.dist-info")
+"""
+# Runs without a network, like every step that runs code of an app or its packages.
+BUILD_SOURCES = r"""
+import pathlib, shutil, subprocess, sys
+top, failed = pathlib.Path(sys.argv[1]), []
+for folder in sorted(top.iterdir()):
+    file = next(one for one in folder.iterdir() if one.is_file())
+    done = subprocess.run([sys.executable, "-I", "-m", "pip", "install", "--no-index", "--find-links", str(folder / "tools"), "--use-pep517", "--no-deps", "--no-compile", "--no-cache-dir",
+                           "--disable-pip-version-check", "--no-input", "--target", "built", str(file)], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+    if done.returncode:
+        failed.append(file.name)
+        print(f"{file.name}:\n{done.stdout[-1200:]}", flush=True)
+    else:
+        shutil.copytree("built", "deps", dirs_exist_ok=True)
+        print(f"built {file.name}", flush=True)
+    shutil.rmtree("built", ignore_errors=True)
+shutil.rmtree(top)
+if failed:
+    sys.exit("COULD NOT BUILD from source: " + ", ".join(failed) + ". The reason is above, and there is no compiler here. List the packages yourself in \"packages\", with a newer version that is ready-made, or leave them out.")
+"""
+SOURCE_FOLDER = "deps/.bughound-sources"
 REDIS, REDIS_PYTHONS = "redislite==6.2.912183", ("3.11", "3.12")  # The same for Redis 6.2, which has no package for a newer Python.
 # Some apps need system libraries that no package installer has. For those, "install": "image"
 # starts from the image their developers publish, pinned so it cannot change.
@@ -262,7 +392,7 @@ def install_plan(config):
     tool, folder, dev = config["install"], config["source"] / config["directory"], config.get("dev")
     if tool == "pip":
         return ({"requirements.txt": requirements(config).encode()},
-                ["pip", "install", "--no-cache-dir", "--disable-pip-version-check", "--no-input",
+                ["python3", "-I", "-c", FETCH_SOURCES, SOURCE_FOLDER, "install", "--no-cache-dir", "--disable-pip-version-check", "--no-input",
                  "--only-binary=:all:", "--target", "deps", "-r", "requirements.txt"], "deps")
     locks = ["yarn.lock"] if tool == "yarn" else ["package-lock.json", "npm-shrinkwrap.json"]
     lock = next((name for name in locks if (folder / name).is_file()), None)
@@ -551,7 +681,21 @@ def download(config, image, registries, out):
             box.fetch(produced, out / "packages.tar")
             if tool:
                 box.fetch("tool", out / "tool.tar")
+        if config["install"] == "pip":
+            build_sources(image, out / "packages.tar")
     return produced
+
+
+def build_sources(image, packages):
+    """Python packages that came as source become ordinary ones."""
+    with tarfile.open(packages, "r:") as archive:
+        if not any(posixpath.normpath(item.name).startswith(SOURCE_FOLDER + "/") for item in archive):
+            return
+    print("1. Build the packages that exist only as source (their code runs, no network)", flush=True)
+    with Box(image, "none") as box:
+        box.send(packages)
+        box.run(["python3", "-I", "-c", BUILD_SOURCES, SOURCE_FOLDER], BUILD_SECONDS, env={"TMPDIR": "/work"})
+        box.fetch("deps", packages)
 
 
 def databases(config, out):

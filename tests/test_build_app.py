@@ -5,12 +5,14 @@ import io
 import json
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
 import unittest
 from unittest import mock
+import zipfile
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "setup"))
@@ -195,6 +197,123 @@ class BuildAppTest(unittest.TestCase):
         done, files = self.addons("ltree", checksum="0" * 64)
         self.assertIn("not the published ones", done.stderr)
         self.assertEqual((done.returncode, files), (1, set()))
+
+    PIP = r"""
+import pathlib, re, sys, zipfile
+args = sys.argv[1:]
+if args[0] == "download":
+    place = pathlib.Path(args[args.index("--dest") + 1])
+    (place / "asked.txt").write_text(" ".join(args[args.index("--dest") + 2:]))
+    sys.exit()
+if "--no-index" in args:  # The build step.
+    name = pathlib.Path(args[-1]).name.split("-")[0]
+    if name == "needs_c":
+        sys.exit("error: no compiler")
+    pathlib.Path("built", name).mkdir(parents=True); pathlib.Path("built", name, "code.py").write_text("")
+    sys.exit()
+empty = {}
+for path in pathlib.Path("empty").iterdir():
+    with zipfile.ZipFile(path) as box:
+        empty[path.name.split("-")[0].replace("_", "-")] = path.name[:-len("-py3-none-any.whl")], box.read(next(n for n in box.namelist() if n.endswith("METADATA"))).decode()
+todo = pathlib.Path("requirements.txt").read_text().splitlines()
+for line in todo:
+    name = re.match(r"[\w.-]+", line)[0].lower().replace("_", "-")
+    if name in empty:
+        pathlib.Path("deps", empty[name][0] + ".dist-info").mkdir(parents=True, exist_ok=True)
+        todo += [found for found in re.findall("Requires-Dist: (.*)", empty[name][1]) if "extra ==" not in found]
+    elif name != "ready":
+        sys.exit(f"ERROR: No matching distribution found for {line}")
+"""
+
+    def packing(self, script, *args, published=(), requirements=""):
+        """Run a script of the install step with a stand-in for pip, and for PyPI with these source packages."""
+        packaging = next((place for place in map(Path, sys.path) if (place / "setuptools/_vendor/packaging/utils.py").is_file()), None)
+        if not packaging:
+            self.skipTest("needs the packaging module that comes with setuptools")
+        work, index = self.dir / "work", {}
+        (work / "deps").mkdir(parents=True, exist_ok=True)
+        (work / "requirements.txt").write_text(requirements)
+        (work / "pip.py").write_text(self.PIP)
+        for name, version, texts in published:
+            packed = io.BytesIO()
+            with tarfile.open(fileobj=packed, mode="w:gz") as tar:
+                for place, text in {"setup.py": "raise SystemExit('this must never run')", **texts}.items():
+                    info = tarfile.TarInfo(f"{name}-{version}/{place}")
+                    info.size = len(text)
+                    tar.addfile(info, io.BytesIO(text.encode()))
+            index.setdefault(name.replace("_", "-"), []).append((f"{name}-{version}.tar.gz", packed.getvalue().hex(), hashlib.sha256(packed.getvalue()).hexdigest()))
+        start = f"""
+import io, json, sys, types, urllib.error, urllib.request
+sys.path.append({str(packaging / "setuptools/_vendor")!r})
+import packaging.requirements, packaging.specifiers, packaging.utils
+sys.modules.update({{"pip": types.ModuleType("pip"), "pip._vendor": types.ModuleType("pip._vendor"), **{{"pip._vendor." + name: module for name, module in sys.modules.items() if name.startswith("packaging")}}}})
+index = {index!r}
+def answer(request, timeout):
+    name = request.full_url.rstrip("/").split("/")[-1]
+    for files in index.values():
+        for file, data, _ in files:
+            if file == name:
+                return io.BytesIO(bytes.fromhex(data))
+    if name not in index:
+        raise urllib.error.HTTPError(request.full_url, 404, "", {{}}, None)
+    return io.BytesIO(json.dumps({{"files": [{{"filename": file, "url": "https://files.pythonhosted.org/" + file, "hashes": {{"sha256": checksum}}}} for file, _, checksum in index[name]]}}).encode())
+urllib.request.urlopen = answer
+"""
+        script = script.replace('"-m", "pip"', f"{str(work / 'pip.py')!r}")
+        return subprocess.run([sys.executable, "-I", "-c", start + script, *args], cwd=work, capture_output=True, text=True), work, index
+
+    def sources(self, published, requirements):
+        return self.packing(b.FETCH_SOURCES, b.SOURCE_FOLDER, "install", published=published, requirements=requirements)
+
+    def test_packages_that_exist_only_as_source_are_fetched_and_nothing_in_them_runs(self):
+        published = [("old_one", "1.0", {}), ("old_one", "3.0", {}),
+                     ("old_one", "1.4", {"setup.py": "raise SystemExit('this must never run')\nsetup(**dict(setup_requires=['scm_tool<7']))", "PKG-INFO": "Metadata-Version: 1.1\nName: old_one\n", "old_one.egg-info/requires.txt": "Helper>=2\nbad @ https://example.com/bad.tar.gz\n\n[more]\nother\n\n[:python_version < \"3\"]\nready\n"}),
+                     ("helper", "2.5", {"PKG-INFO": "Metadata-Version: 2.1\nRequires-Dist: ready>=1\n", "pyproject.toml": "[build-system]\nrequires = ['hatchling', 'evil @ https://example.com/evil.tar.gz']\n"})]
+        done, work, _ = self.sources(published, "ready==1\nold-one~=1.0\n")
+        self.assertEqual((done.returncode, done.stderr), (0, ""), done.stdout)
+        top = work / b.SOURCE_FOLDER
+        self.assertEqual({path.relative_to(top).as_posix() for path in top.rglob("*") if path.is_file()}, {"old-one/old_one-1.4.tar.gz", "old-one/tools/asked.txt", "helper/helper-2.5.tar.gz", "helper/tools/asked.txt"})
+        self.assertEqual([(top / name / "tools/asked.txt").read_text() for name in ("old-one", "helper")], ["setuptools wheel scm_tool<7 setuptools<81", "hatchling setuptools<81"])
+        self.assertEqual([path.name for path in (work / "deps").iterdir()], [".bughound-sources"])  # The empty packages are gone.
+        with zipfile.ZipFile(work / "empty/old_one-1.4-py3-none-any.whl") as box:
+            self.assertEqual([line for line in box.read("old_one-1.4.dist-info/METADATA").decode().splitlines() if ":" in line][3:], ["Provides-Extra: more", "Requires-Dist: Helper>=2", 'Requires-Dist: other ; extra == "more"', 'Requires-Dist: ready ; (python_version < "3")'])
+
+    def test_a_source_package_must_exist_fit_and_have_the_checksum_that_the_project_asks_for(self):
+        published = [("old_one", "1.4", {})]
+        for requirements, message in (("old-one==2\n", "No matching distribution found for old-one==2"), ("nowhere\n", "PyPI has no package named nowhere"), (f"old-one==1.4 --hash=sha256:{'0' * 64}\n", "another checksum")):
+            with self.subTest(requirements):
+                done, work, index = self.sources(published, requirements)
+                self.assertNotEqual(done.returncode, 0)
+                self.assertIn(message, done.stdout + done.stderr)
+                shutil.rmtree(work)
+        done, work, _ = self.sources(published, f"old-one==1.4 --hash=sha256:{index['old-one'][0][2]}\n")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        empty = hashlib.sha256((work / "empty/old_one-1.4-py3-none-any.whl").read_bytes()).hexdigest()
+        self.assertTrue((work / "requirements.txt").read_text().endswith(f" --hash=sha256:{empty}\n"))
+
+    def test_source_packages_are_built_and_what_needs_a_compiler_is_named(self):
+        for names, code in ((("fine",), 0), (("needs_c", "fine"), 1)):
+            with self.subTest(names):
+                for name in names:
+                    (self.dir / "work" / b.SOURCE_FOLDER / name / "tools").mkdir(parents=True)
+                    (self.dir / "work" / b.SOURCE_FOLDER / name / f"{name}-1.0.tar.gz").write_text("")
+                done, work, _ = self.packing(b.BUILD_SOURCES, b.SOURCE_FOLDER)
+                self.assertEqual(done.returncode, code, done.stderr)
+                self.assertEqual({path.relative_to(work).as_posix() for path in (work / "deps").rglob("*") if path.is_file()}, {"deps/fine/code.py"})
+                self.assertEqual("COULD NOT BUILD from source: needs_c-1.0.tar.gz. " in done.stderr, code == 1)
+
+    def test_source_packages_are_built_without_a_network(self):
+        self.write("requirements.txt", "flask>=3\n")
+        for name, boxes in (("deps/flask/app.py", ["bughunter_build_egress"]), (b.SOURCE_FOLDER + "/old/old-1.0.tar.gz", ["bughunter_build_egress", "none"])):
+            packed, used = self.tar((name, tarfile.REGTYPE, b"x")).read_bytes(), []
+            box = mock.MagicMock()
+            box.return_value.__enter__.return_value.fetch.side_effect = lambda folder, path: path.write_bytes(packed)
+            with self.subTest(name), mock.patch.multiple(b, stop_neighbours=mock.Mock(return_value=[]), public_address=mock.Mock(return_value="1.2.3.4"), Box=box):
+                b.download(self.config(install="pip"), "image", ["pypi.org"], self.dir)
+                used = [call.args[1] for call in box.call_args_list]
+                self.assertEqual(used, boxes)
+                self.assertEqual(box.return_value.__exit__.call_count, len(boxes))
+            (self.dir / "packages.sha256").unlink()
 
     def test_an_app_gets_only_the_databases_that_it_asks_for(self):
         self.write("requirements.txt", "flask>=3\n")
