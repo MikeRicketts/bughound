@@ -30,12 +30,14 @@ import drafts
 import llm
 import overview
 import report
+import snapshot
 
 CLI, AGENT = str(ROOT / "hunter/cli.py"), "bughunter-agent"
 AT_ONCE = 6
 CHECKING = 3.00  # Kept free for the second opinion while reading. What it does not need goes back to reading.
 REFUSED = re.compile(r"HTTP 40[123]")  # An empty or refused account fails every request.
 NOTES = """There is no running copy of this app yet. Read its README first, to learn what it is for and what it shares on purpose. The people who matter are two ordinary users who do not trust each other, and a visitor without an account. If the app has roles, somebody whose role should not allow a task matters too. What a user did not share is private to that user. What the documentation describes as shared or public is not a bug, and neither is what the owner of the server can do to their own server."""
+DOCS_NOTE = f" The app's documentation has a repo of its own. A copy of it is in {snapshot.DOCS}/, which is not part of the app."
 CREDIT = """import json, os, urllib.request
 request = urllib.request.Request("https://openrouter.ai/api/v1/credits", headers={"Authorization": "Bearer " + os.environ["OPENROUTER_API_KEY"]})
 found = json.load(urllib.request.urlopen(request, timeout=20))["data"]
@@ -76,6 +78,26 @@ def fetch(url, folder, version=None):
                  env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_LFS_SKIP_SMUDGE": "1"})
         print(must("The copy", sys.executable, CLI, "snapshot", repo, copy).splitlines()[0], flush=True)
     return copy
+
+
+def add_docs(folder, copy):
+    """Some projects keep their documentation in another repo. It says what is meant to be that way, so the models get it too.
+    Only its texts are taken. A scan can do without them, so nothing here stops it."""
+    details, repo = json.loads((copy / "snapshot.json").read_text(encoding="utf-8")), folder / "docs-repo"
+    if "docs" in details or (folder / "areas").is_dir():  # What is read already had another opening.
+        return
+    code, text = run(sys.executable, CLI, "docs", copy)
+    found = (text.strip().splitlines() or [""])[-1]
+    if not code and combine.REPO.match(found):
+        if not (repo / ".git").exists():
+            code, text = run("git", "clone", "-q", "--depth", "1", "--no-recurse-submodules", found, repo, env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_LFS_SKIP_SMUDGE": "1"})
+        if not code:
+            code, text = run(sys.executable, CLI, "docs", copy, repo)
+            found = (text.strip().splitlines() or [""])[-1]
+        if not code:
+            print(f"  {found}", flush=True)
+    if code:
+        print(f"  The project's separate documentation could not be added: {(text.strip().splitlines() or ['no output'])[-1][:200]}", flush=True)
 
 
 def areas(copy, folder, notes):
@@ -297,7 +319,10 @@ def scan(options):
         if code:  # GitHub answers 60 anonymous requests an hour, and an earlier run saved its answer.
             print(f"  The public reports saved on {time.strftime('%Y-%m-%d %H:%M', time.localtime(known.stat().st_mtime))} are used instead.", flush=True)
     name = f"{name}-{json.loads((copy / 'snapshot.json').read_text(encoding='utf-8'))['commit'][:7]}"
-    configs = areas(copy, folder, options.notes.read_text(encoding="utf-8") if options.notes else NOTES)
+    if not options.version and not options.blind:  # It is about the newest version, and can name bugs that are fixed.
+        add_docs(folder, copy)
+    docs = (copy / "source" / snapshot.DOCS).is_dir()
+    configs = areas(copy, folder, (options.notes.read_text(encoding="utf-8") if options.notes else NOTES) + DOCS_NOTE * docs)
     caps = {role: roles[role]["cap_usd"] for role in ("read_cheap", "compare", "setup", "group", "requests")}
     caps["read_cheap"] += roles["recheck"]["cap_usd"]  # The same hunt runs both.
     before = spent(name)

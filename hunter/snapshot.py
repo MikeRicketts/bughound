@@ -22,6 +22,10 @@ EXCLUDED_FOLDERS = {
     "example": "examples", "examples": "examples", "samples": "examples", "demo": "examples",
 }
 EXCLUDED_NAMES = re.compile(r"(\.min\.(js|css)|\.map|\.lock|-lock\.(json|yaml))$|(^test_.*|_test)\.py$|\.(test|spec)\.[cm]?[jt]sx?$")
+DOCS = "separate-docs"  # Not from the app's repo: its documentation, if that has a repo of its own.
+GUIDES = (".md", ".mdx", ".rst", ".adoc")
+NO_DOCS = re.compile(r"(?i)(^|/)(i18n|locales?|translations?|versioned_docs|blog|node_modules|\.[^/]+)/")  # The same again in other languages, or about old versions.
+MAX_DOCS, MAX_DOCS_BYTES = 1000, 10 * 1024 * 1024
 ANSWER_FILES = re.compile(r"^(change(s|log)|history|news|releases?|release[-_]?notes|security)(\.(md|markdown|rst|txt|adoc|html))?$", re.I)
 ANSWER_IDS = re.compile(rb"CVE-\d{4}-\d{4,}|GHSA(-[0-9a-z]{4}){3}", re.I)
 
@@ -60,7 +64,7 @@ def _clean_url(url):
     return url
 
 
-def _git_files(repo, commit, skipped):
+def _git_files(repo, commit, skipped, wanted=lambda path: True):
     """Read blobs directly, so export-ignore rules and filters cannot hide or change files."""
     listing = []
     for entry in _git(repo, "ls-tree", "-r", "-z", "-l", "--full-tree", commit).split(b"\0"):
@@ -72,6 +76,8 @@ def _git_files(repo, commit, skipped):
             path = name.decode("utf-8")
         except UnicodeDecodeError:
             skipped.append({"path": repr(name), "why": "name is not UTF-8"})
+            continue
+        if not wanted(path):
             continue
         if mode not in (b"100644", b"100755"):
             skipped.append({"path": path, "why": "link" if mode == b"120000" else "submodule"})
@@ -166,3 +172,29 @@ def create(source, destination, commit=None, benchmark=False):
         shutil.rmtree(destination, ignore_errors=True)
         raise
     return details
+
+
+def add_docs(snapshot, repo):
+    """Put the texts of a separate documentation repo next to the code of a snapshot. Returns what snapshot.json says about them."""
+    place, details = Path(snapshot) / "source" / DOCS, json.loads((Path(snapshot) / "snapshot.json").read_text(encoding="utf-8"))
+    if place.exists():
+        raise SnapshotError(f"there is a folder {DOCS} already")
+    commit = _git(repo, "rev-parse", "--verify", "HEAD^{commit}").decode().strip()
+    texts = list(_git_files(repo, commit, [], lambda path: path.lower().endswith(GUIDES) and not NO_DOCS.search(path)))
+    if len(texts) > MAX_DOCS or sum(len(data) for _, data in texts) > MAX_DOCS_BYTES:
+        raise SnapshotError("the documentation is over the size limits")
+    try:
+        for path, data in texts:
+            if path.startswith("/") or any(part in ("..", ".git") for part in PurePosixPath(path).parts):
+                raise SnapshotError(f"unsafe path in source: {path!r}")
+            output = place / path
+            output.parent.mkdir(parents=True, exist_ok=True)
+            with open(output, "xb") as handle:
+                handle.write(data)
+            output.chmod(0o644)
+        details["docs"] = {"repo": _clean_url(_git(repo, "remote", "get-url", "origin").decode().strip()), "commit": commit, "files": len(texts)}
+        (Path(snapshot) / "snapshot.json").write_text(json.dumps(details, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    except BaseException:
+        shutil.rmtree(place, ignore_errors=True)
+        raise
+    return details["docs"]

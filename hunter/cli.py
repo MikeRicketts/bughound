@@ -69,6 +69,9 @@ def main(arguments=None):
     item = commands.add_parser("known", help="download a GitHub project's newest public issues, pull requests and advisories")
     item.add_argument("snapshot", help="its address is taken from this snapshot; nothing about a finding is sent")
     item.add_argument("file")
+    item = commands.add_parser("docs", help="find the repo of a project's documentation, if that is a separate one, or add a copy of it to the snapshot")
+    item.add_argument("snapshot")
+    item.add_argument("repo", nargs="?", help="local copy to add. Without it, this only prints the address")
     options = parser.parse_args(arguments)
     try:
         if options.command == "snapshot":
@@ -104,6 +107,12 @@ def main(arguments=None):
                 print("Reporting rules: " + ("none found" if known["policy_checked"] else "not known, look before you report"))
             if not known["policy_checked"] or newer is None or known["private_reports"] is None:
                 print("GitHub did not answer everything, probably because of its hourly limit. Run this again in an hour to fill it in")
+        elif options.command == "docs":
+            if options.repo:
+                added = snapshot.add_docs(options.snapshot, options.repo)
+                print(f"Added {added['files']} pages of documentation from {added['repo']}")
+            else:
+                print(combine.docs_repo(json.loads((Path(options.snapshot) / "snapshot.json").read_text(encoding="utf-8"))["repo"]) or "There is no separate documentation")
         elif options.command == "cost":
             path = Path(options.run) / "cost.jsonl"
             if not path.is_file():

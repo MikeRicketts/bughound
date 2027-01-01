@@ -12,6 +12,7 @@ import re
 from urllib.parse import unquote
 
 from report import SEVERITIES
+from snapshot import DOCS
 from tools import Tool, ToolError
 
 BUG_TYPES = ("idor", "path_traversal", "ssrf", "sql_injection", "command_injection", "deserialization", "data_change")
@@ -230,6 +231,8 @@ def check_trace(files, trace):
     for step in trace:
         if not isinstance(step, dict) or set(step) != {"file", "line", "code"} or type(step["line"]) is not int:
             raise ToolError("each trace step needs file, line and code")
+        if str(step["file"]).startswith(f"{DOCS}/"):
+            raise ToolError(f"{DOCS}/ is documentation. The trace is the path through the app's own code")
         try:
             lines = (files.text(files.resolve(str(step["file"]))) or "").splitlines()
         except OSError:

@@ -15,6 +15,7 @@ import confirm
 import loop
 from llm import LLMError
 from prove import check_trace
+from snapshot import DOCS, GUIDES
 from tools import FileTools, Tool, ToolError
 
 PROMPT = Path(__file__).resolve().parents[1] / "prompts/challenge.md"
@@ -355,13 +356,14 @@ def opening(findings, about=None, texts=(), worked=""):
     claims = "\n\n".join(f"## Claim {number}\n\n{json.dumps(shown(f), indent=1)}" for number, f in enumerate(findings, 1))
     return [{"role": "system", "content": PROMPT.read_text(encoding="utf-8").replace("{testing}", testing + TOGETHER)},
             {"role": "user", "content": loop.UNTRUSTED + claims + (f"\n\n{WORKED}{worked}" if worked else "")
-             + (f"\n\n## The project's own guides\n\n{listed(texts)}" if texts else "")}]
+             + (f"\n\n## The project's own guides\n\n{listed(texts)}" if texts else "")
+             + (f"\n\n`{DOCS}/` holds the project's documentation, which has a repo of its own. Search it too." if any(text.startswith(f"{DOCS}/") for text in texts) else "")}]
 
 
 def guides(files):
     """The project's own texts for its users, the shortest paths first. They say what is meant to be that way."""
     skip = set(files.excluded)
-    found = [name for name in (files.name(path) for path in sorted(files.root.rglob("*")) if path.suffix.lower() in (".md", ".mdx", ".rst", ".adoc") and path.is_file())
+    found = [name for name in (files.name(path) for path in sorted(files.root.rglob("*")) if path.suffix.lower() in GUIDES and path.is_file())
              if name not in skip and not NO_GUIDE.search(name)]
     return sorted(found, key=lambda name: (name.count("/"), name))
 

@@ -467,6 +467,10 @@ A scan copies the newest code, looks up public reports, sets the app up, reads a
 and prove what it can, and updates the spreadsheet. The app only runs in containers, and nothing is sent to the project.
 It loads the real keys itself and puts the fake ones back at the end, also after a failure or Ctrl+C.
 
+Some projects keep their documentation in another repo. If the same owner has one that is named after the project, or one called
+`docs` whose description or website names the project, its texts are copied to `separate-docs/` in the copy of the code. The models
+read there what is meant to be that way. A finding cannot cite them as code. `--version` and `--blind` leave them out.
+
 It stops before one project has cost more than $15, counted over all runs; `--limit` changes that. At first it keeps $3 of that
 for the second opinion. What the second opinion did not need goes back to reading more areas, as long as their findings can be
 checked too. Areas that no longer fit are counted at the end. Run the same command again, also with a higher limit, and it goes on

@@ -21,6 +21,8 @@ OPINION = {"holds": 0, None: 1, "unsure": 2}
 SURE = {"high": 0, "medium": 1, "low": 2}
 MAX_PAGES = 10  # Of 100 items each. GitHub allows 60 requests an hour without an account.
 MAX_REPLY = 32 * 1024 * 1024
+DOC_WORDS = {"doc", "docs", "documentation", "guide", "guides", "handbook", "manual", "wiki"}
+MAX_DOCS_KB = 200_000  # Of a whole repo, pictures included.
 REPO = re.compile(r"^(?:https://github\.com/|git@github\.com:)([A-Za-z0-9-]{1,39})/([A-Za-z0-9._-]{1,100}?)(?:\.git)?/?$")
 NOT_ANSWERED = re.compile(r"(?i)stale|inactiv|abandon|duplicate|no[ -]response|need\w*[ -](more[ -])?info")  # Labels of reports that nobody turned down.
 COMMON = {"index", "main", "app", "server", "api", "utils", "views", "models", "init", "admin", "routes", "types", "common", "helpers", "login", "features", "actions", "internals"}
@@ -86,6 +88,28 @@ def fetch_project(url, commit, get=_get):
     private = ask("private-vulnerability-reporting")
     return {"policy": policy, "policy_checked": checked, "private_reports": private.get("enabled") if isinstance(private, dict) else None,
             "newer": {"commits": newer["ahead_by"], "files": sorted({name for item in newer.get("files", []) for name in (item["filename"], item.get("previous_filename")) if name})} if isinstance(newer, dict) and "ahead_by" in newer else None}
+
+
+def docs_repo(url, get=_get):
+    """Where the same owner keeps this project's documentation, if it has a repo of its own. None if there is none.
+    A repo that is only called "docs" can belong to another project, or be an app itself, so its description or website must name this one."""
+    owner, name = repo_name(url).split("/")
+    words = re.findall(r"[a-z0-9]+", name.lower())
+    named, general = [], []
+    try:
+        for item in get(f"/users/{owner}/repos?per_page=100&sort=pushed"):
+            parts = re.findall(r"[a-z0-9]+", item["name"].lower())
+            if item["fork"] or item["archived"] or item["size"] > MAX_DOCS_KB or item["name"].lower() == name.lower() or not DOC_WORDS & set(parts):
+                continue
+            rest = "".join(part for part in parts if part not in DOC_WORDS | {"site", "website"})
+            about = f"{item.get('description') or ''} {item.get('homepage') or ''}".lower()
+            if rest == "".join(words):
+                named.append(item["name"])
+            elif not rest and re.search(rf"(?<![a-z0-9]){'[^a-z0-9]*'.join(words)}(?![a-z0-9])", about):
+                general.append(item["name"])
+    except (urllib.error.URLError, OSError, ValueError, KeyError, TypeError) as error:
+        raise report.ReportError(f"GitHub could not be read: {error}") from error
+    return next((f"https://github.com/{repo_name(f'https://github.com/{owner}/{found}')}" for found in named + general), None)
 
 
 def terms(finding):
