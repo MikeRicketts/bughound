@@ -471,6 +471,10 @@ Some projects keep their documentation in another repo. If the same owner has on
 `docs` whose description or website names the project, its texts are copied to `separate-docs/` in the copy of the code. The models
 read there what is meant to be that way. A finding cannot cite them as code. `--version` and `--blind` leave them out.
 
+Before it spends anything, it says what the project will probably cost, from the prices of earlier scans. If your limit looks too low
+for that, you can type another one, keep it, or stop. It is a rough guess, and with nobody at the keyboard the scan just keeps the limit. It also
+warns you when your OpenRouter credit is lower than what it may still spend.
+
 It stops before one project has cost more than $15, counted over all runs; `--limit` changes that. At first it keeps $3 of that
 for the second opinion. What the second opinion did not need goes back to reading more areas, as long as their findings can be
 checked too. Areas that no longer fit are counted at the end. Run the same command again, also with a higher limit, and it goes on

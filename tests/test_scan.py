@@ -171,7 +171,7 @@ class ScanTests(unittest.TestCase):
         data["findings"][0]["challenge"]["reason"] = "Asked before"
         path.write_text(json.dumps(data))
         self.fail.clear()
-        self.assertIn("is spent already", self.go("--limit", "20")[1])
+        self.assertIn("is spent on this project already", self.go("--limit", "20")[1])
         self.assertEqual((len(self.asked("hunt.sh")), len(self.asked(" combine "))), (31, 2))
         self.assertEqual(json.loads(path.read_text())["findings"][0]["challenge"]["reason"], "Asked before")
 
@@ -225,6 +225,52 @@ class ScanTests(unittest.TestCase):
                 self.assertIn("2 findings: 1 proven", out)  # What is there is still shown.
                 self.assertIn("The fake keys are back.", out)
                 self.assertLessEqual(len(self.asked("second_opinion.py")), 2)
+
+    def agree(self, limit, before, unread, *answers):
+        """Returns the limit that comes out, what was printed and how many questions were asked. No answers means that nobody is there."""
+        out, asked = io.StringIO(), mock.Mock(side_effect=answers)
+        with contextlib.redirect_stdout(out), mock.patch("builtins.input", asked):
+            return scan.agree(limit, before, unread, 1.5, bool(answers)), out.getvalue(), asked.call_count
+
+    def test_a_limit_that_looks_too_low_can_be_changed_before_the_start(self):
+        limit, text, asked = self.agree(5, 0, 25, "9")
+        self.assertEqual((limit, asked), (9, 1))
+        self.assertIn("all of them usually costs $3 to $8.", text)
+        self.assertIn("Your limit of $5.00 may not cover everything. $9 should be enough.", text)
+        self.assertIn("$3.00 will probably not cover everything", self.agree(3, 0, 25, "")[1])
+        for answers, wanted in ((["", "x"], 5), (["lots", "-3", "nan", "inf", "0", " $7,50 "], 7.5), (["4"], 4)):
+            with self.subTest(answers=answers):
+                self.assertEqual(self.agree(5, 0, 25, *answers)[0], wanted)
+        for answer in ("q", "Stop", EOFError()):
+            with self.subTest(answer=answer), self.assertRaisesRegex(scan.ScanError, "Nothing was spent"):
+                self.agree(5, 0, 25, answer)
+
+    def test_nobody_is_asked_when_the_limit_is_fine_or_nobody_is_there(self):
+        self.assertEqual(self.agree(5, 0, 10, "q")[::2], (5, 0))  # A small project starts at once.
+        self.assertEqual(self.agree(5, 4.9, 0, "q"), (5, "", 0))  # All of it was read already.
+        limit, text, asked = self.agree(5, 0, 25)
+        self.assertEqual((limit, asked), (5, 0))
+        self.assertIn("may not cover everything", text)
+
+    def test_what_is_spent_counts_in_the_guess(self):
+        limit, text, _ = self.agree(5, 3, 15, "2", "9")
+        self.assertEqual(limit, 9)
+        self.assertIn("the 15 that are left usually costs $2 to $4. ".strip(), text)
+        self.assertIn("not an amount above the $3.00 that is spent already", text)
+
+    def test_the_new_limit_is_the_one_that_counts(self):
+        self.areas = 30
+        with mock.patch.object(scan, "agree", lambda *_: 20):
+            out = self.go("--limit", "5.2")[1]
+        self.assertIn("before this project has cost more than $20.00", out)
+        self.assertNotIn("Not read:", out)
+
+    def test_too_little_credit_is_said_before_anything_is_spent(self):
+        for credit, warned in (("3.10\n", True), ("15.00\n", False), ("fine\n", False)):
+            with self.subTest(credit):
+                self.setUp()
+                self.fail["api/v1/credits"] = (0, credit)
+                self.assertEqual("WARNING: that is less than the $15.00" in self.go()[1], warned)
 
     def test_opinions_from_reading_are_asked_again_once_the_app_runs(self):
         self.fail["auto_setup.py"] = (3, "gave up")

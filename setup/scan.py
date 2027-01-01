@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -35,6 +36,7 @@ import snapshot
 CLI, AGENT = str(ROOT / "hunter/cli.py"), "bughunter-agent"
 AT_ONCE = 6
 CHECKING = 3.00  # Kept free for the second opinion while reading. What it does not need goes back to reading.
+USUAL = (0.12, 0.30)  # Dollars for one area, with setting up, reading and checking, in the six full scans up to 2026-12-31 whose findings were all checked.
 REFUSED = re.compile(r"HTTP 40[123]")  # An empty or refused account fails every request.
 NOTES = """There is no running copy of this app yet. Read its README first, to learn what it is for and what it shares on purpose. The people who matter are two ordinary users who do not trust each other, and a visitor without an account. If the app has roles, somebody whose role should not allow a task matters too. What a user did not share is private to that user. What the documentation describes as shared or public is not a bug, and neither is what the owner of the server can do to their own server."""
 DOCS_NOTE = f" The app's documentation has a repo of its own. A copy of it is in {snapshot.DOCS}/, which is not part of the app."
@@ -296,6 +298,40 @@ def keys(on):
         print("The fake keys are back." if fake else "WARNING: the real keys may still be loaded. Run ./setup/use-real-keys.sh off", flush=True)
 
 
+def dollars(amount):
+    return f"${amount:.0f}" if amount >= 1 else f"${amount:.2f}"
+
+
+def agree(limit, before, unread, least, ask):
+    """Say what the areas that nobody read will probably cost. If the limit looks too low for that, let a person change it.
+    Returns the limit. It is only a guess from other projects, so it never stops a scan by itself."""
+    if not unread:
+        return limit
+    low, high = (unread * price for price in USUAL)
+    enough = math.ceil(before + high + least)  # A check does not start with less than least.
+    print(f"  Reading and checking {'all of them' if not before else f'the {unread} that are left'} usually costs {dollars(low)} to {dollars(high)}.", flush=True)
+    if limit >= enough:
+        return limit
+    print(f"  Your limit of ${limit:.2f} {'may not' if limit >= before + low + least else 'will probably not'} cover everything. ${enough} should be enough. With less, it does what fits, and you can go on later with a higher limit.", flush=True)
+    while ask:
+        try:
+            answer = input(f"  Type a new limit in dollars, press Enter to keep ${limit:.2f}, or type q to stop: ").strip().lower()
+        except EOFError:
+            answer = "q"
+        if not answer:
+            break
+        if answer in ("q", "quit", "stop"):
+            raise ScanError("Nothing was spent.")
+        try:
+            new = float(answer.removeprefix("$").replace(",", "."))
+        except ValueError:
+            new = math.nan
+        if math.isfinite(new) and new > before:
+            return new
+        print("  That is not an amount" + (f" above the ${before:.2f} that is spent already." if before else " above zero."), flush=True)
+    return limit
+
+
 def scan(options):
     name, roles = short(options.url), llm.load_config()["roles"]
     url = f"https://github.com/{combine.repo_name(options.url)}"
@@ -330,8 +366,10 @@ def scan(options):
     checking = max(CHECKING - checked(name), least)  # Checks of an earlier run are paid for.
     done = options.no_setup or (ROOT / "runs/apps" / name / "hunt.json").is_file()
     listed = options.no_setup or (ROOT / "runs/hunts" / f"{name}-read-replay/run.json").is_file()
+    print(f"  {len(configs)} areas." + (f" ${before:.2f} is spent on this project already." if before else ""), flush=True)
+    options.limit = agree(options.limit, before, len(left_over(name, configs)), least, sys.stdin.isatty() and sys.stdout.isatty())
     budget = options.limit - checking - (0 if done else caps["setup"]) - (0 if listed else caps["requests"])  # What is left for reading.
-    print(f"  {len(configs)} areas. It stops before this project has cost more than ${options.limit:.2f}" + (f", of which ${before:.2f} is spent already." if before else "."), flush=True)
+    print(f"  It stops before this project has cost more than ${options.limit:.2f}.", flush=True)
     if missed := unread(folder):
         print(f"  {len(missed)} files could not be read, so pages in them may be missing from the areas:", flush=True)
         print("\n".join(f"    {item['file']!r} ({item['why']})" for item in missed[:20]) + (f"\n    and {len(missed) - 20} more, see {(folder / 'areas/unread.json').relative_to(ROOT)}" if len(missed) > 20 else ""), flush=True)
@@ -344,6 +382,8 @@ def scan(options):
         keys(True)
         code, credit = run("docker", "exec", AGENT, "python3", "-c", CREDIT)
         print(f"  OpenRouter credit: {'$' + credit.strip() if not code else 'could not be read'}", flush=True)
+        if not code and re.fullmatch(r"-?[0-9]+\.[0-9]+", credit.strip()) and float(credit) < options.limit - before:
+            print(f"  WARNING: that is less than the ${options.limit - before:.2f} that this scan may still spend. If it runs out, add credit and run the same command to go on.", flush=True)
         print("2. Set the app up and repeat its requests as somebody else, and read all of it at the same time", flush=True)
         with ThreadPoolExecutor(1) as pool:
             waiting = None if options.no_setup else pool.submit(prepare, copy, name, folder)

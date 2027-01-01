@@ -1,12 +1,12 @@
 # Bughound, a Repo-First AI Bug Hunter: Blueprint
 
-**Status:** draft 8, brought in line with what is built on 2026-12-29. An earlier, larger design is not in this repo.
+**Status:** draft 8, brought in line with what is built on 2026-12-31. An earlier, larger design is not in this repo.
 **[VERIFY]** marks a fact to check before relying on it.
 
 **Current status:** One command takes a Python or Node web app from its GitHub address to a ranked list
-and draft reports. It has proven 91 findings on local copies of twelve real projects, and a few of
-them overlap. A person still has to check them, and none has been reported, so no developer has
-confirmed one. One Node app has had a full scan so far: 24 findings, one of them proven, for $1.01.
+and draft reports. It has proven 97 findings on local copies of thirteen real projects, and a few of
+them overlap. A person still has to check most of them. One has been reported, on 2026-12-31, and no
+developer has confirmed one yet. Two Node apps have had a full scan so far: 40 findings, one of them proven, for $2.19.
 Nobody knows yet how many bugs the tool misses. `docs/work-split.md` has the next steps, and `docs/review-log.md` the test results.
 
 ## 1. Goal
@@ -206,15 +206,19 @@ Windows 11
 | **canary** | Nothing | Anything sensitive |
 | **fetch**, **builder** | Public internet, not the local network | Keys |
 
+That is the full setup, with our own firewall. On a computer that only has Docker, `bughound scan` starts three containers instead (`docker/simple.yaml`): the agent, egress, and a second egress for downloads that only knows the official package sites. A scan needs no more, because it runs each copy of an app in a container of its own without any network.
+
 **Why the manager is separate.** Access to Docker is effectively root on the distro. The agent reads hostile text and holds the API keys, so it must not have Docker access too. The manager accepts only fixed requests: `start`, `run_proof`, `check`, `reset` and `stop`, each for an approved case ID, and only from the verifier. `check` returns raw facts, such as whether a file exists or what the canary logged; the verifier judges them. The manager never accepts image names, mounts, flags or commands.
 
 **Why the verifier is separate too.** The agent reads hostile text and holds the API keys, so it must not be able to influence the verdict. The verifier runs no model. It freezes the submitted script, generates the secrets and nonces *after* freezing, runs the script against a read-only fresh app, and decides the outcome. The agent receives that outcome; it never casts a vote in it.
 
-**Target container settings.** Non-root, all capabilities dropped, `no-new-privileges`, read-only filesystem with a small temporary folder where the app allows it, and limits on CPU, memory, processes and time. No host folders and no published ports. Record any exception an app needs. These containers run under gVisor, which works on this WSL kernel. Copies of real apps get 512 MB, 2 processor cores and 128 processes.
+**Target container settings.** Non-root, all capabilities dropped, `no-new-privileges`, read-only filesystem with a small temporary folder where the app allows it, and limits on CPU, memory, processes and time. No host folders and no published ports. Record any exception an app needs. These containers run under gVisor where it is installed, and with the full setup never without it. Copies of real apps get 512 MB, 2 processor cores and 128 processes.
 
-**Building is the riskiest step**, because install scripts from the target could run with internet access. `setup/build_app.py` separates the two: packages are downloaded with scripts turned off, and any code the build needs runs afterwards with no network. The target's own Dockerfile is never used, no step has secrets, and the firewall blocks the local network and Windows.
+**Building is the riskiest step**, because install scripts from the target could run with internet access. `setup/build_app.py` separates the two: packages are downloaded with scripts turned off, and any code the build needs runs afterwards with no network. The target's own Dockerfile is never used, no step has secrets, and the firewall blocks the local network and Windows. Where there is no firewall, downloads go through the proxy for package sites.
 
 ### 3.6 WSL2 setup
+
+Only for the full setup. To scan, Linux with Docker is enough; see `setup/README.md`.
 
 Use a **new distro**, not the existing Ubuntu one, and install Docker Engine inside it rather than using Docker Desktop. By default WSL can read every Windows drive and start Windows programs, so both are turned off.
 
@@ -347,19 +351,19 @@ The one good reason to bring one back would be private code that must not leave 
 
 ### 5.4 Cost per repo
 
-Measured, not estimated. Nine scans, eight of Python apps and one of a Node app, counted over all runs, so repeated steps are included:
+Measured, not estimated. Twelve scans, ten of Python apps and two of Node apps, counted over all runs, so repeated steps are included:
 
 | | Cheapest | Middle | Most expensive |
 |---|---|---|---|
-| Whole scan | $0.49 | $2.06 | $9.87 |
-| Reading | $0.21 | $0.42 | $3.65 |
-| Checking | $0.23 | $0.59 | $6.13 |
-| Set-up | $0.01 | $0.02 | $0.09 |
+| Whole scan | $0.49 | $1.94 | $9.87 |
+| Reading | $0.21 | $0.68 | $3.65 |
+| Checking | $0.23 | $0.84 | $6.13 |
+| Set-up | $0.01 | $0.03 | $0.12 |
 
 - The size of the app decides the reading cost. The number of findings decides the checking cost.
 - The $0.49 scan was of an app that the tool had been improved on. The $9.87 one had 77 findings to check, and parts of it ran more than once.
 
-**Limits.** `setup/scan.py` stops before a project has cost more than $15 over all runs; `--limit` changes that. Each step also has its own cap in `hunter/config.json`: $0.30 per area for reading, $0.20 for the second look, $1.20 for every four findings checked. A hunt with proofs stops at $3, and one run folder at $5. Code estimates each call before sending it and refuses any that would pass a cap. The caps are there to stop a run that is stuck, not to end a normal one.
+**Limits.** Before it spends anything, `setup/scan.py` says what the project will probably cost, at $0.12 to $0.30 an area, and a person can change a limit that looks too low. What checking did not need goes back to reading. It stops before a project has cost more than $15 over all runs; `--limit` changes that. Each step also has its own cap in `hunter/config.json`: $0.30 per area for reading, $0.20 for the second look, $1.20 for every four findings checked. A hunt with proofs stops at $3, and one run folder at $5. Code estimates each call before sending it and refuses any that would pass a cap. The caps are there to stop a run that is stuck, not to end a normal one.
 
 Prices per 1M tokens (input / cached / output):
 
@@ -398,14 +402,14 @@ Roles, prices and caps live in `hunter/config.json`, so swapping a model never n
 
 Stop after each step, show real output and wait for approval.
 
-Where they stand on 2026-12-29. The plans below are kept as they were written.
+Where they stand on 2026-12-31. The plans below are kept as they were written.
 
 | Milestone | State |
 |---|---|
 | 1. Five-bug trial | Passed: 4 of 5 known bugs found and proved, no false proof. The fifth app was not set up. The ranking and escalation parts were dropped |
 | 2. Ready to report | Built: second opinion, merging, draft reports with a script. A person ran one of the scripts and saw the bug. Not shown yet: that somebody who does not know the tool can repeat a bug from its report alone |
 | 3. Real benchmark | Replaced by smaller tests: 16 recently fixed bugs for reading, 15 findings for checking, and two old app versions scanned in full. Nothing was compared with semgrep |
-| 4. Projects it has not seen | Under way: twelve projects with something proven, one with nothing proven. Setup is automatic for Python apps and new for Node apps, so the half-day rule no longer matters there. No report sent yet |
+| 4. Projects it has not seen | Under way: thirteen projects with something proven, three with nothing proven. Setup is automatic for Python apps and new for Node apps, so the half-day rule no longer matters there. The first report was sent on 2026-12-31 |
 
 ### Milestone 1: five-bug trial
 

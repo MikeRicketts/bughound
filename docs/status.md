@@ -1,6 +1,6 @@
 # State of each part
 
-Brought up to date on 2026-12-29. The [README](../README.md) has the short version, and
+Brought up to date on 2026-12-31. The [README](../README.md) has the short version, and
 [review-log.md](review-log.md) has every test run.
 
 "New" means built and tested, but tried on only a few real apps.
@@ -9,8 +9,11 @@ Brought up to date on 2026-12-29. The [README](../README.md) has the short versi
 |---|---|
 | Isolated containers and firewall | Working |
 | Scanning on a computer that only has Docker, with gVisor if it is there | New. Starting, downloading, building and the setup check were tried in a fresh copy on the author's PC, with the firewall and gVisor hidden from it. No full scan, and no other computer yet |
-| One command from a GitHub address to draft reports (`bughound scan`, which runs `setup/scan.py`) | Working; tried on seven Python web apps, one of them in two versions, and on one Node app |
-| Starting an app with test accounts by itself | Working for Python apps. New for Node apps: a cheap model set up three real ones, for 1 to 8 cents each |
+| One command from a GitHub address to draft reports (`bughound scan`, which runs `setup/scan.py`) | Working; tried on nine Python web apps, one of them in two versions, and on two Node apps |
+| Saying what a project will probably cost, and letting a person change the limit before anything is spent | New. A rough guess, from the six full scans whose findings were all checked |
+| Going back to reading when checking cost less than was kept for it | New. Tested with stand-ins for the models, not in a paid scan yet |
+| Reading documentation that a project keeps in a repo of its own | New. It found the right repo for four of eleven real projects, and the other seven have none under the same owner. Not used in a paid scan yet |
+| Starting an app with test accounts by itself | Working for Python apps. New for Node apps: a cheap model set up four real ones, for 1 to 8 cents each. Apps that need a file storage service (S3) cannot be started yet |
 | Emails that an app sends, such as password resets and invitations | New: every copy has its own small mailbox, which the setup, checks and proofs can read. Nothing leaves the copy. Tried by hand on two real apps, not yet by a model |
 | Signing in through another service (OpenID Connect) | New: every copy has a small stand-in for one, so checks and proofs can see what an app does with an email address that nobody checked. It does not stand in for fixed services such as Google. Tried by hand on two real apps. The setup model connected one of them in one of two tries, so plain code now reminds it once. On that setup the checking model proved a known takeover by itself, for 8 cents |
 | Reading every part of an app with a cheap model, with a second look at what it dismissed | Working |

@@ -5,13 +5,13 @@ point it at a project it has never seen. It finds real security bugs, proves the
 on a local copy, and writes a report the developers can act on. A human reviews and
 privately submits results. `BLUEPRINT-REPO.md` is the design; current operator
 instructions take precedence and stages require approval.
-## State on 2026-12-30
+## State on 2026-12-31
 - One command, `bughound scan` (`setup/scan.py`), takes a Python or Node web app from its GitHub address
   to a ranked list and draft reports. `docs/status.md` lists what works and what is new.
 - DeepSeek reads. Kimi checks every finding rated critical, high or medium, proven or not.
   Plain code decides what is proven.
-- It has proven 91 findings on local copies of twelve real projects. A person still has to
-  check them. None has been reported.
+- It has proven 97 findings on local copies of thirteen real projects. A person still has to
+  check most of them. The operator sent the first report on 2026-12-31; there is no answer yet.
 - A scan needs only Docker (`docker/simple.yaml`, `setup/containers.py`). Where the firewall helper is
   installed, as on the operator's PC, everything still starts through `setup/start.sh`, and targets always use `runsc`.
 - Container foundation is isolated and fail-closed. Targets use `runsc`; only

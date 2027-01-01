@@ -44,7 +44,7 @@ and stop to show the operator any bug that looks real.
 - Both sides follow `AGENTS.md`. One agent edits the repo at a time; commit or
   report unfinished files before switching.
 
-## Where the project stands (2026-12-29)
+## Where the project stands (2026-12-31)
 
 The goal is in Section 1 of `BLUEPRINT-REPO.md`. The first version of every part is built:
 `setup/scan.py` copies a project, sets it up, reads all of it, checks and proves what it can, and
@@ -52,15 +52,17 @@ writes draft reports. `docs/status.md` lists the state of each part.
 
 What the numbers say:
 
-- 91 findings proven on local copies of twelve real projects. A person has not checked them yet, and
-  none has been reported.
+- 97 findings proven on local copies of thirteen real projects. A person has not checked most of them
+  yet. One was reported, on 2026-12-31, and there is no answer yet. Another one turned out to be
+  intended, according to documentation that the tool could not read then.
 - On an old version of one app, six of the seven published bugs that apply were listed and five were
   proved, for $0.49. The tool was partly tuned on that app, so this is not a hit rate.
-- Nine full scans cost $0.49 to $9.87 each, counted over all runs, with $2.06 in the middle. In seven
+- Twelve full scans cost $0.49 to $9.87 each, counted over all runs, with $1.94 in the middle. In nine
   of them, checking cost more than reading.
 - The first full scan of a Node app gave 24 findings for $1.01: one proven, 13 more that the second
   opinion agreed with, 3 unsure and 7 wrong. Six of the unproven ones needed email, which no copy had
-  then, and three needed a real browser.
+  then, and three needed a real browser. The second Node app gave 16 findings for $1.17, none of them
+  proven by the tool.
 
 ### What the operator decided about the tool
 
@@ -81,15 +83,14 @@ What the numbers say:
 
 Each of these still needs the operator's yes.
 
-1. Send the first report. A person ran the script of one draft on a local copy and saw the bug, but
-   somebody else had reported that one first. Sending one is the only way to learn whether developers
-   agree.
-2. Links between functions for Node apps. The reader gets them for Python only, so in a Node app it
-   has to look for every function itself.
-3. A real browser in the copies, for bugs that only a page script shows.
-4. Lower the cost of checking: DeepSeek tries each proof first, and Kimi still checks everything it
+1. One install script for Ubuntu, for Docker, gVisor and the key file. The scripts of the full setup ask
+   for exact package versions that Ubuntu has replaced since.
+2. Docker Desktop on Windows and Mac. Most work, and gVisor does not officially run there.
+3. A stand-in for file storage (S3) in the copies, for apps that cannot start without it.
+4. A real browser in the copies, for bugs that only a page script shows.
+5. Lower the cost of checking: DeepSeek tries each proof first, and Kimi still checks everything it
    checks today.
-5. Smaller ones: a proof rule for a file that is attached to a protected record, lighter reading of
+6. Smaller ones: a proof rule for a file that is attached to a protected record, lighter reading of
    pages that only an admin can open, and taking out the older way of proving bugs.
 
 ### Rule for hunts with proofs

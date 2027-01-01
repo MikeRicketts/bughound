@@ -10,9 +10,9 @@ AI models are good at writing convincing reports about bugs that don't exist. So
 never counts as proof here. Plain code repeats every attack on two fresh copies of the app and
 decides whether it worked.
 
-> **Work in progress.** Bughound has proven 91 findings on local copies of twelve real projects, and
-> some of them overlap. Most still need a check by a person. None has been reported yet, so no
-> developer has confirmed one.
+> **Work in progress.** Bughound has proven 97 findings on local copies of thirteen real projects, and
+> some of them overlap. Most still need a check by a person. The first report was sent on 31 December
+> 2026. No developer has confirmed a bug yet.
 
 ## How it works
 
@@ -31,6 +31,7 @@ flowchart LR
 1. **Set up.** A cheap model works out how to start the app with test accounts, and plain code checks
    the result.
 2. **Read.** DeepSeek reads the app one area at a time, then takes a second look at what it dismissed.
+   If the project keeps its documentation in a repo of its own, the models can look things up there too.
 3. **Repeat.** Plain code sends every ordinary request again as another user and as a visitor, to
    catch missing access checks.
 4. **Check.** Kimi, a model from another company, argues against every finding rated medium or higher
@@ -90,8 +91,8 @@ bug. It was reported and proven anyway.
 
 | Test | Result |
 |---|---|
-| Thirteen real projects | 91 proven findings in twelve of them, none in the other. The models rated 1 critical, 27 high, 45 medium and 18 low. 21 of the 91 are on two older versions used to test the tool |
-| Cost of a full scan, over nine scans | $0.49 to $9.87, with $2.06 in the middle |
+| Sixteen real projects | 97 proven findings in thirteen of them, none in the other three. The models rated 1 critical, 27 high, 50 medium and 19 low. 21 of the 97 are on two older versions used to test the tool |
+| Cost of a full scan, over twelve scans | $0.49 to $9.87, with $1.94 in the middle |
 | An older version with seven published bugs | Listed six and proved five, in 33 minutes for $0.49. The tool had been improved on this same app, so this is a best case |
 | Five fixed bugs it was never tuned on, by reading only | Found two, for $0.20. On the eleven bugs used for tuning it found 7 to 10 per try |
 | Ten real bugs mixed with four wrong claims | The checking model proved nine or ten in each of four runs, and believed at most one wrong claim |
@@ -99,11 +100,12 @@ bug. It was reported and proven anyway.
 ## Limits
 
 - **It misses bugs,** and nobody knows yet how many. A clean result doesn't mean an app is secure.
-- **It handles Python and Node web apps.** Python support is further along: only one Node app has had
-  a full scan.
+- **It handles Python and Node web apps.** Python support is further along: only two Node apps have
+  had a full scan, with one proven bug between them.
 - **It has no real browser,** so bugs that only show up in page scripts can't be proven.
 - **Proven doesn't always mean important.** Something can work exactly as shown and still be what the
-  developers wanted. That's why a person reads every report first.
+  developers wanted. One of the 97 turned out to be described as intended in the project's own
+  documentation. That's why a person reads every report first.
 
 ## Safety
 
@@ -144,7 +146,8 @@ more to look at the results:
 ./bughound try PROJECT/BUG     # one of them, shown again on a fresh copy
 ```
 
-A scan stops before a project costs more than $15, and `--limit` changes that.
+A scan stops before a project costs more than $15, and `--limit` changes that. Before it spends
+anything, it says what the project will probably cost, and lets you change a limit that looks too low.
 
 ## What building it taught me
 
