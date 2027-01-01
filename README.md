@@ -30,7 +30,8 @@ flowchart LR
 
 1. **Set up.** A cheap model works out how to start the app with test accounts, and plain code checks
    the result.
-2. **Read.** DeepSeek reads the app one area at a time, then takes a second look at what it dismissed.
+2. **Read.** DeepSeek reads the app one area at a time. With `--second-look` it also goes back to what
+   it dismissed.
    If the project keeps its documentation in a repo of its own, the models can look things up there too.
 3. **Repeat.** Plain code sends every ordinary request again as another user and as a visitor, to
    catch missing access checks.

@@ -46,18 +46,19 @@ class ScanTests(unittest.TestCase):
         elif "areas" in words:
             Path(words[-1]).mkdir()
             for number in range(self.areas):
-                (Path(words[-1]) / f"area-{number + 1:02}.json").write_text("{}")
+                (Path(words[-1]) / f"area-{number + 1:02}.json").write_text(json.dumps({"area": {"name": f"area-{number + 1:02}"}}))
         elif "hunt.sh" in words[0]:
             out = self.root / "runs/hunts" / words[2]
             self.busy[0] += 1
             self.busy[1] = max(self.busy)
             time.sleep(self.slow)
             self.busy[0] -= 1
-            out.mkdir(parents=True)
+            out.mkdir(parents=True, exist_ok=True)
             (out / "run.json").write_text(json.dumps({"finished": True, "error": None}))
             (out / "findings.json").write_text("[]")
             check = {"file": "a.py", "line": 1, "code": "check()"}
-            (out / "coverage.json").write_text(json.dumps({"closed": {"1": {"entry": f"1. GET /{words[2]}", "result": "protected", "check": check}}}))
+            second = {"items": [], "answers": {}} if json.loads(Path(words[3]).read_text()).get("area", {}).get("recheck", True) else None
+            (out / "coverage.json").write_text(json.dumps({"recheck": second, "closed": {"1": {"entry": f"1. GET /{words[2]}", "result": "protected", "check": check}}}))
             (out / "cost.jsonl").write_text(json.dumps({"event": "settle", "usd": self.cost}) + "\n")
         elif "auto_setup.py" in text:
             app = self.root / "runs/apps" / words[-1]
@@ -104,6 +105,25 @@ class ScanTests(unittest.TestCase):
         self.assertIn("The fake keys are back.", out)
         order = [next(n for n, call in enumerate(self.calls) if part in call) for part in ("clone", " known ", "use-real-keys.sh", "hunt.sh", " combine ", "second_opinion.py", "use-real-keys.sh off", "overview.py")]
         self.assertEqual(order, sorted(order))
+
+    def test_the_second_look_is_only_taken_on_request_and_also_later(self):
+        def taken():
+            return [json.loads(path.read_text())["recheck"] is not None for path in sorted(self.root.glob("runs/hunts/*-read-0*/coverage.json"))]
+        self.go()
+        self.assertEqual(taken(), [False] * 3)
+        before = len(self.asked("hunt.sh"))
+        self.assertEqual(self.go("--second-look")[0], 0)
+        self.assertEqual((taken(), len(self.asked("hunt.sh")) - before), ([True] * 3, 3))  # Every area once more, and nothing else.
+        self.assertEqual(len(self.asked(" combine ")), 2)  # What it found has to get into the list.
+        for more in ((), ("--second-look",)):  # Nothing is read a third time.
+            self.assertEqual(self.go(*more)[0], 0)
+        self.assertEqual((len(self.asked("hunt.sh")) - before, len(self.asked(" combine "))), (3, 2))
+
+    def test_a_list_from_before_this_option_stays_as_it_is(self):
+        self.go("--second-look")
+        (self.root / "runs/hunts/my-app-abcdef1-all/read-twice.json").unlink()
+        self.go()
+        self.assertEqual(len(self.asked(" combine ")), 1)
 
     def test_files_that_could_not_be_read_are_named(self):
         self.assertNotIn("could not be read", self.go()[1])
@@ -177,7 +197,7 @@ class ScanTests(unittest.TestCase):
 
     def test_areas_wait_for_the_real_cost_of_the_ones_before(self):
         self.areas, self.cost, self.slow = 9, 0.05, 0.1
-        out = self.go("--limit", "5.4")[1]  # At their most expensive, only three fit at once.
+        out = self.go("--limit", "5.4", "--second-look")[1]  # At their most expensive, only three fit at once.
         self.assertIn("Read 9 of 9 areas", out)
         self.assertEqual(self.busy, [0, 3])
 
@@ -199,8 +219,8 @@ class ScanTests(unittest.TestCase):
     def test_money_that_checking_did_not_need_goes_back_to_reading(self):
         self.areas, self.check = 30, 0.25
         code, out, _ = self.go("--limit", "5.2")
-        self.assertEqual((code, len(self.asked("hunt.sh")), len(self.asked("second_opinion.py"))), (0, 7, 2))  # Four areas at first. Then three, at $0.50 for reading and checking one.
-        self.assertIn("$3.20 is left, so it reads up to 3 more areas", out)
+        self.assertEqual((code, len(self.asked("hunt.sh")), len(self.asked("second_opinion.py"))), (0, 7, 2))  # Five areas at first. Then two, at $0.50 for reading and checking one.
+        self.assertIn("$2.70 is left, so it reads up to 2 more areas", out)
         self.assertIn("Not read: 23 of 30 areas", out)
         self.assertEqual(len(self.asked(" combine ")), 2)
         self.assertIn("my-app-abcdef1-read-replay", self.asked(" combine ")[1])

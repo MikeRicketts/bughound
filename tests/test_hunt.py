@@ -216,6 +216,22 @@ class HuntTests(unittest.TestCase):
         self.assertEqual(covered["recheck"]["answers"]["1"]["idea"], "product-search")
         self.assertEqual({tool["function"]["name"] for tool in sent[-1]["tools"]} & {"close_entry", "note_suspicion", "answer_dismissal"}, {"answer_dismissal"})
 
+    def test_a_finished_reading_can_get_its_second_look_later(self):
+        snap, _ = ready = self.prepare("vulnerable")
+        again = mock.patch.object(self, "prepare", return_value=ready)
+        again.start()
+        self.addCleanup(again.stop)
+        count = len(hunt.coverage.in_area(hunt.entry_points(snap)["entry_points"], {"files": ["server.py"]}))
+        finding = dict(idea="product-search", bug_type="sql_injection", title="t", entry_point="GET /products", attacker_needs="nothing", impact="i", confidence="high")
+        first = lambda step: [call("record_finding", 3, **finding, trace=[step]), *[call("close_entry", 10 + n, number=n, result="protected", reason="The name is checked before it is used.", **step) for n in range(1, count + 1)], "Done."]
+        later = lambda step: [*[call("answer_dismissal", 40 + n, number=n, result="right", reason="Followed to the query, and nothing gets through.", **step) for n in range(1, count + 1)], "Done."]
+        summary, _, sent, covered = self.read(first, min_suspicions=0, recheck=False)
+        self.assertEqual((summary["finished"], covered["recheck"]), (True, None))
+        again, _, more, covered = self.read(later, min_suspicions=0, recheck=True)
+        self.assertEqual((again["finished"], len(covered["recheck"]["answers"])), (True, count))
+        self.assertTrue(all("second reader" in m["messages"][1]["content"] for m in more))  # The first conversation is not paid for again.
+        self.assertGreater(len(more), 0)
+
     def test_the_second_look_has_to_answer_before_it_reads_on(self):
         snap, _ = self.prepare("fixed")
         covered = hunt.coverage.Coverage({"name": "all", "files": ["server.py"]}, [], mock.Mock(files=tools.FileTools(snap), data={"tested": [], "several": [], "findings": []}), self.root / "paced", True)

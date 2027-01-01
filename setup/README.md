@@ -582,7 +582,8 @@ first one was not allowed to use: 10 of the 40, plus any left over. Both share t
 cap. Its transcript is saved as `fresh-transcript.jsonl`. Set `"fresh": false` in the area to
 leave it out; the first hunter then gets all 40.
 
-A hunt that only reads gets a second reader instead. It receives everything the first one dismissed,
+A hunt that only reads can get a second reader instead. `bughound scan` only asks for it with `--second-look`, because it costs about as much as the
+reading and seldom finds something serious. On a project that was read before, that adds the second look alone. The second reader receives everything the first one dismissed,
 with the reasons, and has to follow each one to the last line that uses the value. What gets through
 is saved as a lead. It has its own cap (`recheck` in `hunter/config.json`), its transcript is saved as
 `recheck-transcript.jsonl`, and `"recheck": false` in the area leaves it out. It may look at the code 30 times

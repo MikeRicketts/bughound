@@ -93,7 +93,7 @@ In `hunter/`:
 | `map.py`, `coverage.py` | Find entry points, split an app into areas, and check that an area was covered |
 | `calls.py`, `slow.py` | Which Python function uses which, and text patterns that can hang the server. Plain code, no model |
 | `tools.py`, `loop.py`, `llm.py` | The read-only file tools, the agent conversation, and the model client with its spending caps |
-| `hunt.py` | One hunt or reading of one area, with the second look at what was dismissed |
+| `hunt.py` | One hunt or reading of one area, with the second look at what was dismissed, if asked for |
 | `compare.py` | Compare the places that do the same job |
 | `prepare.py`, `listing.py` | How to start an app with practice accounts, and one ordinary request for every address |
 | `routes.py` | The whole addresses of a Node app, put together from several files by plain code |
@@ -374,7 +374,7 @@ Prices per 1M tokens (input / cached / output):
 
 - **Protect the cache.** Keep the start of each conversation fixed and add only to the end. When it grows too long, remove old tool output in one large cut, not a little every turn, because each cut resets the cache. Cut only tool output, never the assistant's own messages: DeepSeek requires every earlier `reasoning_content` back, so dropping it mid-run breaks the request. Keep recent reasoning intact.
 - **Build each app image once** and reuse it for every attempt.
-- **Read once, check once.** A second full reading finds a little more for the same price again. The second look at dismissed suspicions costs a third of the reading and brought back three of four lost bugs.
+- **Read once, check once.** A second full reading finds a little more for the same price again. The second look at dismissed suspicions brought back three of four lost bugs in a test on known ones. In six later scans it cost as much as the reading and found 12 of 118 findings that held up, none rated high. So it runs on request only (`--second-look`), also after a scan.
 - **Give the models a map of the code.** `outline` and `read_function` replace opening long parts of files.
 - **Let plain code do what it can:** the replay, slow text patterns, merging, and every proof.
 - **Time:** a scan of a small app took 33 minutes, unattended.

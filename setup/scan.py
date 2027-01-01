@@ -130,13 +130,32 @@ def spent(name):
     return sum(map(overview.spent, places))
 
 
-def read_done(folder):
-    """A hunt that stopped at a limit is done. One that the account refused is not."""
+def ask_second(configs, second):
+    """Say in each area whether its reader takes a second look at what it dismissed. An area that is read already only gets the second look."""
+    for config in configs:
+        data = json.loads(config.read_text(encoding="utf-8"))
+        if data["area"].get("recheck", True) != second:
+            data["area"]["recheck"] = second
+            config.write_text(json.dumps(data, indent=1) + "\n", encoding="utf-8")
+
+
+def looked(folder):
+    """Whether the second look at what the reader dismissed was taken."""
+    try:
+        return json.loads((folder / "coverage.json").read_text(encoding="utf-8")).get("recheck") is not None
+    except (OSError, ValueError):
+        return False
+
+
+def read_done(folder, second=False):
+    """A hunt that stopped at a limit is done. One that the account refused is not, nor one that still needs its second look."""
     try:
         summary = json.loads((folder / "run.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return False
-    return summary.get("finished") or not REFUSED.search(str(summary.get("error")))
+    if not summary.get("finished") and REFUSED.search(str(summary.get("error"))):
+        return False
+    return not second or summary.get("stopped") == "repeating" or looked(folder)  # A reader that went in circles gets none.
 
 
 def place(name, config):
@@ -144,9 +163,9 @@ def place(name, config):
     return ROOT / "runs/hunts" / f"{name}-read-{config.stem.removeprefix('area-')}"
 
 
-def left_over(name, configs):
-    """The areas that nobody has read yet."""
-    return [config for config in configs if not read_done(place(name, config))]
+def left_over(name, configs, second=False):
+    """The areas that nobody has read yet, or that still need their second look."""
+    return [config for config in configs if not read_done(place(name, config), second)]
 
 
 def room(name, configs, left, cap):
@@ -158,13 +177,13 @@ def room(name, configs, left, cap):
     return min(len(configs) - len(done), int(left / each) if each else len(configs))
 
 
-def read(copy, name, configs, folder, budget, cap, most=None):
+def read(copy, name, configs, folder, budget, cap, most=None, second=False):
     """Read every area with the cheap model, several at a time, while the budget lasts, and no more than most new ones. Returns the result folders."""
     refused, skipped, started, running, change = [], [], [], [], threading.Condition()
 
     def one(config):
         out = place(name, config)
-        if read_done(out) or refused:
+        if read_done(out, second) or refused:
             return out
         with change:  # Every hunt that still runs counts with the most it can cost. Most cost far less, so wait for them.
             while spent(name) + (len(running) + 1) * cap > budget and running:
@@ -180,7 +199,7 @@ def read(copy, name, configs, folder, budget, cap, most=None):
             _, text = run(ROOT / "setup/hunt.sh", copy, out.name, config, log=folder / f"{config.stem}.log")
             if found := re.search(REFUSED.pattern + ".{0,80}", text):
                 refused.append(found[0])
-            print(f"  {config.stem}: {'done' if read_done(out) else 'no result, see ' + str((folder / f'{config.stem}.log').relative_to(ROOT))}", flush=True)
+            print(f"  {config.stem}: {'done' if read_done(out, second) else 'no result, see ' + str((folder / f'{config.stem}.log').relative_to(ROOT))}", flush=True)
         finally:
             with change:
                 running.remove(out)
@@ -191,7 +210,7 @@ def read(copy, name, configs, folder, budget, cap, most=None):
     if refused:
         raise ScanError(f"The model account refused the requests ({refused[0]}). Check the credit and run the same command again.")
     good = [out for out in outs if (out / "findings.json").is_file()]
-    failed = [out.name for out in outs if not read_done(out) and out not in skipped]
+    failed = [out.name for out in outs if not read_done(out, second) and out not in skipped]
     if skipped:
         print(f"  {len(skipped)} of {len(outs)} areas were not read, to keep enough for checking.", flush=True)
     print(f"  Read {len(outs) - len(failed) - len(skipped)} of {len(outs)} areas. {len(good)} of them had findings." + (f" No result: {', '.join(failed)}." if failed else ""), flush=True)
@@ -246,12 +265,14 @@ def merge(combined, good, known):
     """One list of everything that was read. What was found out about a finding before stays with it."""
     path = combined / "all.json"
     before = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
-    seen = combined / "read.json"  # The hunts that are in the list. A finding can drop out when repeats are folded.
-    names = sorted(out.name for out in good)
-    if before and (not seen.is_file() or json.loads(seen.read_text(encoding="utf-8")) == names):
+    seen, twice = combined / "read.json", combined / "read-twice.json"  # The hunts that are in the list, and those with a second look. A finding can drop out when repeats are folded.
+    names, second = sorted(out.name for out in good), sorted(out.name for out in good if looked(out))
+    same = [not file.is_file() or json.loads(file.read_text(encoding="utf-8")) == now for file, now in ((seen, names), (twice, second))]
+    if before and all(same):
         return
     print("  " + must("Combining", sys.executable, CLI, "combine", combined, *good, "--known", known).strip(), flush=True)
     seen.write_text(json.dumps(names) + "\n", encoding="utf-8")
+    twice.write_text(json.dumps(second) + "\n", encoding="utf-8")
     if before:
         old, data = {(f.get("id"), f["title"]): f for f in before["findings"]}, json.loads(path.read_text(encoding="utf-8"))
         for finding in data["findings"]:
@@ -360,14 +381,16 @@ def scan(options):
     docs = (copy / "source" / snapshot.DOCS).is_dir()
     configs = areas(copy, folder, (options.notes.read_text(encoding="utf-8") if options.notes else NOTES) + DOCS_NOTE * docs)
     caps = {role: roles[role]["cap_usd"] for role in ("read_cheap", "compare", "setup", "group", "requests")}
-    caps["read_cheap"] += roles["recheck"]["cap_usd"]  # The same hunt runs both.
+    ask_second(configs, options.second_look)
+    if options.second_look:
+        caps["read_cheap"] += roles["recheck"]["cap_usd"]  # The same hunt runs both.
     before = spent(name)
     least = roles["challenge"]["cap_usd"] + caps["group"]  # Without this much, nothing can be checked.
     checking = max(CHECKING - checked(name), least)  # Checks of an earlier run are paid for.
     done = options.no_setup or (ROOT / "runs/apps" / name / "hunt.json").is_file()
     listed = options.no_setup or (ROOT / "runs/hunts" / f"{name}-read-replay/run.json").is_file()
     print(f"  {len(configs)} areas." + (f" ${before:.2f} is spent on this project already." if before else ""), flush=True)
-    options.limit = agree(options.limit, before, len(left_over(name, configs)), least, sys.stdin.isatty() and sys.stdout.isatty())
+    options.limit = agree(options.limit, before, len(left_over(name, configs, options.second_look)), least, sys.stdin.isatty() and sys.stdout.isatty())
     budget = options.limit - checking - (0 if done else caps["setup"]) - (0 if listed else caps["requests"])  # What is left for reading.
     print(f"  It stops before this project has cost more than ${options.limit:.2f}.", flush=True)
     if missed := unread(folder):
@@ -387,7 +410,7 @@ def scan(options):
         print("2. Set the app up and repeat its requests as somebody else, and read all of it at the same time", flush=True)
         with ThreadPoolExecutor(1) as pool:
             waiting = None if options.no_setup else pool.submit(prepare, copy, name, folder)
-            good = read(copy, name, configs, folder, budget, caps["read_cheap"])
+            good = read(copy, name, configs, folder, budget, caps["read_cheap"], second=options.second_look)
             if good and (more := compared(copy, name, folder, configs, budget, caps["compare"])):
                 good.append(more)
             ready, tried = waiting.result() if waiting else ((ROOT / "runs/apps" / name / "hunt.json").is_file(), None)
@@ -408,7 +431,7 @@ def scan(options):
             print(f"  ${options.limit - spent(name):.2f} is left, so it reads up to {more} more areas and checks those too", flush=True)
             before = len(left_over(name, configs))
             try:
-                good = read(copy, name, configs, folder, options.limit - least, caps["read_cheap"], more)
+                good = read(copy, name, configs, folder, options.limit - least, caps["read_cheap"], more, options.second_look)
             except ScanError as error:  # The list so far is worth showing.
                 print(f"  {error}", flush=True)
                 break
@@ -449,6 +472,7 @@ def main(arguments=None):
     parser.add_argument("--notes", type=Path, help="text file that tells the hunters what the app is and who matters")
     parser.add_argument("--version", help="a tag of the project instead of its newest code")
     parser.add_argument("--blind", action="store_true", help="to test the tool on an old version: do not look up public reports, and stay out of the spreadsheet")
+    parser.add_argument("--second-look", action="store_true", help="also let the reader look again at everything it dismissed. About twice the price of reading, and it also works after a scan")
     parser.add_argument("--no-setup", action="store_true", help="only read, without a running copy")
     for sign in (signal.SIGTERM, signal.SIGHUP):  # So that the fake keys come back, also when somebody closes the window.
         signal.signal(sign, lambda *_: sys.exit(143))
