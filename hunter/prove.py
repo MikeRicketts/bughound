@@ -225,6 +225,21 @@ def find_quote(lines, line, code):
     return nearest if nearest and abs(nearest - line) <= 40 else None
 
 
+def without_remark(code):
+    """Models like to add a comment of their own to a line they copy. The code itself must still be there word for word."""
+    return re.sub(r"\s+(?:#|//)\s.*$", "", code) if "\n" not in code.strip() else code
+
+
+def real_lines(lines, line, code):
+    """What the file says instead, so that nobody has to open it again to copy one line."""
+    wanted = plain(re.split(r"\.\.\.|…", without_remark(code.strip().split("\n")[0]))[0])
+    holds = [n for n, text in enumerate(lines, 1) if len(wanted) >= 8 and wanted in plain(text)]
+    near = min(holds, key=lambda n: abs(n - line), default=line)
+    if not 1 <= near <= len(lines) or not lines[near - 1].strip():
+        return f"The file has {len(lines)} lines, and no line like it. Use `search` to find the right place."
+    return f"Line {near} says:\n{lines[near - 1].strip()[:400]}\nIf that is the line you mean, send it again with this text, whole and without a comment of your own. If it does not do what you thought, think again first."
+
+
 def check_trace(files, trace):
     """Every step must quote code that is in the file. The number and the text of its first line are put right."""
     if not trace:
@@ -238,9 +253,9 @@ def check_trace(files, trace):
             lines = (files.text(files.resolve(str(step["file"]))) or "").splitlines()
         except OSError:
             raise ToolError(f"{step['file']} cannot be read") from None
-        number = find_quote(lines, step["line"], str(step["code"]))
+        number = find_quote(lines, step["line"], str(step["code"])) or find_quote(lines, step["line"], without_remark(str(step["code"])))
         if number is None:
-            raise ToolError(f"{step['file']}:{step['line']} does not say that; read the file and copy the line exactly")
+            raise ToolError(f"{step['file']}:{step['line']} does not say that. {real_lines(lines, step['line'], str(step['code']))}")
         step["line"], step["code"] = number, lines[number - 1]
 
 

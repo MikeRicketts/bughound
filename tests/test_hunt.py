@@ -414,9 +414,21 @@ class ProofToolTests(unittest.TestCase):
             with self.subTest(line=line, code=code):
                 self.assertEqual(prove.find_quote(lines, line, code), found)
         self.assertEqual(prove.find_quote(lines, 4, "    )"), 4)
-        step = {"file": "a.py", "line": 1, "code": "two = 2"}
-        prove.check_trace(self.tools.files, [step])
-        self.assertEqual((step["line"], step["code"].strip()), (2, "two = 2"))
+        for code in ("two = 2", "two = 2  # the second one, which nobody checks"):  # The model's own comment is left out.
+            step = {"file": "a.py", "line": 1, "code": code}
+            prove.check_trace(self.tools.files, [step])
+            self.assertEqual((step["line"], step["code"].strip()), (2, "two = 2"))
+
+    def test_a_wrong_quote_is_answered_with_the_real_line(self):
+        lines = ["def pay(request):", "    item = Item.objects.get(id=request.GET['id'])", "    if not item.is_open:", "        return item"]
+        for line, code, words in ((4, "item = Item.objects.get(...)", "Line 2 says:\nitem = Item.objects.get(id=request.GET['id'])\n"), (3, "item.is_open", "Line 3 says:\nif not item.is_open:\n"),
+                                  (1, "made_up(request)", "Line 1 says:\ndef pay(request):\n"), (90, "made_up(request)", "no line like it")):
+            with self.subTest(code=code):
+                self.assertIsNone(prove.find_quote(lines, line, code))  # It is shown, and not accepted.
+                self.assertIn(words, prove.real_lines(lines, line, code))
+        self.assertEqual(prove.without_remark("fetch('http://x/#top')"), "fetch('http://x/#top')")
+        with self.assertRaisesRegex(tools.ToolError, "does not say that. Line 1 says"):
+            prove.check_trace(self.tools.files, [{"file": "a.py", "line": 1, "code": "made_up()  # a comment"}])
 
     def test_drafts_and_final_count_survive_a_restart(self):
         self.replies = [(200, {"freeze_id": "f" * 64}), (200, {"output": "o", "hypothesis_drafts": 1, "hunt_drafts": 1}), (200, {"verdict": "LEAD", "reason": "R"})]
