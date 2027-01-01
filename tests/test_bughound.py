@@ -205,7 +205,8 @@ class BughoundTests(unittest.TestCase):
 
     def test_the_windows_launcher(self):
         text = (ROOT / "setup/bughound.ps1").read_text(encoding="utf-8")
-        self.assertIn("-e ./bughound @args", text)  # Each word goes on as it is, and no shell reads it again.
+        self.assertIn("-e ./bughound @words", text)  # Each word goes on as it is, and no shell reads it again.
+        self.assertIn("$_ -join ','", text)  # PowerShell turns --check 1,4,7-9 into a list.
         self.assertIn("\\runs\\overview\\viewer\\open.html", text)
         self.assertTrue(os.access(ROOT / "bughound", os.X_OK))
 
