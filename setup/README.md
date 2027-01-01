@@ -683,7 +683,8 @@ Another model tries to show that each finding on the list is wrong: Kimi for eve
 requests to a throwaway copy made from an automatic setup, in a container without a network. It
 may only call a finding wrong with such a test, or with the exact line of code that stops it.
 Those go to the end of the list with the reason. Nothing is deleted, and a proven bug stays
-proven. Every group of four findings has its own cap of $1.20, and usually costs $0.30 to $0.70. `--limit` caps the
+proven. Every group of four findings has its own cap of $1.20, and usually costs $0.30 to $0.70. A group that reaches it can
+still give its verdicts, in up to three short replies that may cost $0.30 more: it says `unsure` and what is missing where it did not test enough. `--limit` caps the
 whole run ($10 if you do not say): findings that no longer fit stay unchecked, and a second run goes on with them. `--only` takes the ids of the findings to check; without it, all of them are checked. Findings rated low come last and go to DeepSeek, for about 1 cent each. The reviewer
 also sees up to two sets of requests that already worked on this copy. Before the first check, a
 cheap model folds findings that one fix would solve into one; the others are kept inside it. On its first real list, 11 findings

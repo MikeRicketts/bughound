@@ -218,6 +218,10 @@ def only_prepared(steps, reason):
     return f"This failed while preparing, so the bug was not tested yet: {why}. Send request {number} once with `try_requests` and see it work before your next plan.\n"
 
 
+LAST_WORDS = ("Judge every claim that is still open, all of them in this one reply. Go by what you read and tested: what that supports is `holds`, and `wrong` needs the line or the test that stops it. "
+              "What it does not settle is `unsure`, and the reason says what is still missing. Leave out `trace` if you cannot copy a line exactly.")
+
+
 class Review:
     def __init__(self, files, findings, live=None):
         self.files, self.findings, self.live = files, findings, live
@@ -450,10 +454,12 @@ def run(client, snapshot, folder, findings, about=None, role=None, live=None, li
         settings, own = client.config["roles"][name], f"{name}-{number}"
         if limit is not None and client.ledger.spent() + settings["cap_usd"] > limit:
             continue  # The cheap ones may still fit.
+        if limit is not None:  # Its last replies may go past its own cap, but never past the limit, so a last group tests a little less.
+            settings = {**settings, "cap_usd": min(settings["cap_usd"], (limit - client.ledger.spent()) / loop.LAST_ROOM)}
         client.config["roles"][own] = {**settings, "cap_group": own}
         review = Review(files, group, live if about else None)
         summary = loop.run(client, own, opening(group, about, texts, examples(worked) if about else ""), [*files.tools(), *review.tools()], Path(folder) / f"group-{number}",
-                           max_turns=15 + 16 * len(group), missing=review.missing, done=lambda: not review.missing())
+                           max_turns=15 + 16 * len(group), missing=review.missing, done=lambda: not review.missing(), final=(("judge",), LAST_WORDS))
         review.keep_proven()
         summaries.append(summary)
         worked += review.worked

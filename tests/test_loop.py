@@ -206,6 +206,46 @@ class LoopTests(Base):
         self.go([reply("Done.")], max_turns=30, behind=lambda: None)
         self.assertEqual(len(self.told()), 1)
 
+    def ending(self, replies, **options):
+        """A run that reads until its limit, and only then gets to the work that it should write down."""
+        self.saved = []
+        note = tools.Tool("note", "Save it.", lambda text: self.saved.append(text) or "Saved.", {"text": {"type": "string"}}, ("text",))
+        client = self.client(replies)
+        options = {"max_turns": 6, **options}
+        client.config["roles"]["hunt"].update(options.pop("role", {}))
+        return loop.run(client, "hunt", START, [*self.files.tools(), note], self.root / "run", missing=lambda: None if self.saved else "Note it.", done=lambda: bool(self.saved),
+                        final=(("note",), "Write it down."), **options)
+
+    def test_a_run_at_its_limit_can_still_write_down_what_it_knows(self):
+        read = self.lines()
+        result = self.ending([*[read] * 7, reply(calls=[call("note", text="all of it")])])  # Reply 7 wants to go on reading.
+        self.assertEqual((result["stopped"], result["turns"], self.saved), ("finished", 8, ["all of it"]))
+        told = [m["content"] for m in self.sent[-1]["messages"]]
+        self.assertEqual(sum("This run is over. Only `note` still works, for 3 replies at most. Write it down.\n\nNote it." in text for text in told), 1)
+        self.assertIn("only note still works", told[-1])
+        self.assertEqual([m["max_tokens"] for m in self.sent[-3:]], [self.sent[0]["max_tokens"], loop.LAST_OUTPUT, loop.LAST_OUTPUT])
+
+    def test_the_last_replies_are_few_and_only_for_work_that_is_left(self):
+        result = self.ending([self.lines()])
+        self.assertEqual((result["stopped"], result["finished"], result["turns"]), ("turn limit", False, 6 + loop.LAST_REPLIES))
+        again = self.ending([self.lines()])  # A resumed run does not get them again.
+        self.assertEqual((again["turns"], again["finished"]), (6 + loop.LAST_REPLIES, False))
+
+    def test_the_last_replies_also_come_at_a_cost_limit_and_after_a_reply_without_a_tool(self):
+        price = llm.load_config()["prices_usd_per_million"][llm.load_config()["roles"]["hunt"]["model"]]
+        cap = round(price["output"] * llm.load_config()["roles"]["hunt"]["max_output"] / 1e6 * 1.5 + 0.05, 4)
+        answers = iter(range(1, 1000))
+        def read():
+            over = any("This run is over" in str(m["content"]) for m in self.sent[-1]["messages"])
+            return reply(calls=[call("note", text="late")]) if over else reply(calls=[call("read_file", path="big.txt", start=(n := next(answers)), end=n)])
+        result = self.ending([read], max_turns=80, role={"cap_usd": cap})
+        self.assertEqual((result["stopped"], self.saved), ("finished", ["late"]))
+        self.assertLessEqual(result["usd"], cap * loop.LAST_ROOM)
+        self.root = self.root / "second"
+        said = lambda: reply(calls=[call("note", text="asked")]) if any("This run is over" in str(m["content"]) for m in self.sent[-1]["messages"]) else reply("I am done.")
+        self.files = tools.FileTools(self.root.parent / "snap")
+        self.assertEqual((self.ending([said], max_turns=80)["stopped"], self.saved), ("finished", ["asked"]))
+
     def test_time_limit(self):
         ticks = iter(range(0, 100000, 30))
         result = self.go([self.lines()], max_seconds=600, clock=lambda: next(ticks))

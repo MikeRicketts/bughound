@@ -278,7 +278,10 @@ class ChallengeTests(unittest.TestCase):
             def spend(client, role, start, tools, folder, **more):
                 settings = client.config["roles"][role]
                 self.assertEqual(client.ledger.spent(settings["cap_group"]), 0)
-                client.ledger.reserve(settings["cap_group"], 1.00, settings["cap_usd"], settings["max_requests"])
+                self.assertEqual(more["final"][0], ("judge",))
+                left = (limit or 99) - client.ledger.spent()
+                self.assertLessEqual(settings["cap_usd"] * challenge.loop.LAST_ROOM, left + 1e-9)  # There is always room for the verdicts.
+                client.ledger.reserve(settings["cap_group"], 0.90, settings["cap_usd"], settings["max_requests"])
                 seen.append(settings["cap_group"])
                 return {"usd": 1.0, "turns": 5, "seconds": 9.0, "stopped": "cost limit"}
             with self.subTest(limit=limit), mock.patch.object(challenge.loop, "run", spend):
