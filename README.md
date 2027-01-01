@@ -36,7 +36,7 @@ flowchart LR
 3. **Repeat.** Plain code sends every ordinary request again as another user and as a visitor, to
    catch missing access checks.
 4. **Check.** Kimi, a model from another company, argues against every finding rated medium or higher
-   and writes a test for those that hold up. DeepSeek checks most of the low ones.
+   and writes a test for those that hold up. DeepSeek checks the low ones.
 5. **Prove.** Plain code runs that test on two fresh copies.
 6. **Report.** Each proven bug gets a draft report and a short script that shows it. A person decides
    what to send.

@@ -67,7 +67,7 @@ What the numbers say:
 ### What the operator decided about the tool
 
 - **DeepSeek reads, Kimi checks.** Kimi looks at every finding rated critical, high or medium, proven
-  or not, and at low ones about other people's data (`idor`). DeepSeek checks the other low ones. Do
+  or not. DeepSeek checks the low ones, since 2026-12-31 also those about other people's data. Do
   not replace Kimi, or make it a last resort, unless the operator says so.
 - **Read once, check once.** No extra reading rounds, and no more tests that compare models.
 - **Cheaper only if it is at least as good.** A change must not make the tool find or prove less.

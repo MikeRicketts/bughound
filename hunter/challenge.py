@@ -379,8 +379,8 @@ def role_for(findings, config):
 
 
 def minor(finding):
-    """Low ones go to the cheap model, even if it made them. Before, nobody checked them. Other people's data always counts."""
-    return finding.get("severity") == "low" and finding.get("type") != "idor"
+    """Low ones go to the cheap model, even if it made them."""
+    return finding.get("severity") == "low"
 
 
 def grouped(findings, positions):

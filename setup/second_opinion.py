@@ -10,8 +10,7 @@ LIST_FOLDER holds all.json from "cli.py combine". With --app, the reviewer can a
 to a throwaway copy of the app that setup/auto_setup.py prepared in runs/apps/NAME. Each copy runs
 in a locked container without a network and is removed afterwards.
 
-Every finding is checked. Those rated low come last and go to the cheap model, unless they are about
-other people's data. Findings that already have an opinion are skipped, so running it again goes on
+Every finding is checked. Those rated low come last and go to the cheap model. Findings that already have an opinion are skipped, so running it again goes on
 where the cost limit stopped it.
 
 Before the first check, a cheap model folds findings that one fix would solve into one. --group does

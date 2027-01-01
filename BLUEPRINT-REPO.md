@@ -58,7 +58,7 @@ repo @ pinned commit
   COMBINE    one ranked list, public reports marked,               code, DeepSeek for repeats
       |      repeats folded
       v
-  CHECK      argue against each finding and write a test for it    Kimi (DeepSeek for most low ones)
+  CHECK      argue against each finding and write a test for it    Kimi (DeepSeek for the low ones)
       |
       v
   CONFIRM    that test, on two fresh copies with new secrets       code
@@ -67,7 +67,7 @@ repo @ pinned commit
   REPORT     draft and script for a person                         code
 ```
 
-DeepSeek reads everything, because it found about as much per try as Kimi for a fifth of the cost. Kimi checks every finding rated critical, high or medium, whether it was proven or not, and low ones about other people's data. On ten bugs with known answers Kimi proved nine or ten in each of four runs, and DeepSeek seven in one.
+DeepSeek reads everything, because it found about as much per try as Kimi for a fifth of the cost. Kimi checks every finding rated critical, high or medium, whether it was proven or not. DeepSeek checks the low ones. On ten bugs with known answers Kimi proved nine or ten in each of four runs, and DeepSeek seven in one.
 
 The older way still works by hand: a hunt in which Kimi looks for bugs in one area and proves them itself through the verifier (`setup/hunt.sh`). It proved the four known bugs in Milestone 1. A scan does not use it, because reading first and checking later covers a whole project for less.
 
@@ -302,7 +302,7 @@ Code sets the state. Nothing the agent or a model says can change it.
 | Stage | Model | Why |
 |---|---|---|
 | Set-up, request list, reading, second look, comparing, folding repeats | **DeepSeek V4.1 Flash** | Found 7 to 10 of 11 practice bugs per try for about $1; Kimi found 9 for about $5 |
-| Checking and proving everything rated critical, high or medium, and low `idor` | **Kimi K3.1 Pro** | Proved 9 or 10 of 10 known bugs in four runs; a model should not review its own work |
+| Checking and proving everything rated critical, high or medium | **Kimi K3.1 Pro** | Proved 9 or 10 of 10 known bugs in four runs; a model should not review its own work |
 | Checking the other low findings | **DeepSeek V4.1 Flash** | About 2 cents each |
 | Hunts with proofs, by hand | **Kimi K3.1 Pro** | Proved the known bug in four real apps |
 | Report wording | code | Every fact comes from the saved proof and the finding |
