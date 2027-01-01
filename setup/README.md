@@ -839,7 +839,7 @@ You write `app.json`. It stays in the uncommitted `runs/` folder:
 | `workspaces` | For npm: the linked package folders the app needs. These may be installed without a lockfile, so versions can differ between builds. |
 | `base` | With `"install": "image"`: start from the image the app's developers publish, pinned as `name:tag@sha256:...`. For Python apps that need system libraries. Nothing else is downloaded, and the app's source from the snapshot is put in `/app`. |
 | `requirements`, `packages` | For Python: another requirements file, or a list of packages |
-| `postgres` | For apps that use `docker/kit`: `true` adds PostgreSQL 16 from a pinned Python package. The kit starts it empty before the app: `127.0.0.1:5432`, user, password and database `app`, at most 8 connections. |
+| `postgres` | For apps that use `docker/kit`: `true` adds PostgreSQL 16 from a pinned Python package. The kit starts it empty before the app: `127.0.0.1:5432`, user, password and database `app`, at most 8 connections. Its own extensions come from a second pinned package, whose checksum is checked. |
 | `redis` | The same for Redis 6.2, on `127.0.0.1:6379` without a password. A Python app needs `python` 3.11 or 3.12 for it. |
 | `env` | Practice values only, never real keys |
 | `proof_files` | A folder of setup and check programs for a proof, copied to `/opt/bughunter` |
@@ -899,5 +899,6 @@ checks, and answered its normal requests.
 
 **Not supported yet:** Python packages without a ready-made wheel, packages that download files
 while installing (other than Prisma), Node packages that need system libraries, and apps that need
-another database server than PostgreSQL or Redis, such as MongoDB or MySQL. PostgreSQL comes without
-extensions such as `unaccent` or `pg_trgm`; the model may write a simple stand-in for searching, and says so in the notes.
+another database server than PostgreSQL or Redis, such as MongoDB or MySQL. PostgreSQL has its
+own extensions and `vector`, but not others such as PostGIS, and `uuid-ossp` only makes random IDs. The model may
+write a simple stand-in for searching, and says so in the notes.

@@ -1,9 +1,11 @@
 """Unit tests for setup/build_app.py. No containers or network."""
 import contextlib
+import hashlib
 import io
 import json
 from pathlib import Path
 import re
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -166,6 +168,46 @@ class BuildAppTest(unittest.TestCase):
         for wrong in ({"postgres": "yes"}, {"postgres": True, "install": "npm"}):
             with self.assertRaisesRegex(b.BuildError, "postgres must be"):
                 self.config(**wrong)
+
+    def addons(self, *names, checksum=None):
+        """What the download step takes out of a package with these add-ons."""
+        work, packed = self.dir / "work", io.BytesIO()
+        (work / "addons/postgresql_binaries").mkdir(parents=True, exist_ok=True)
+        with tarfile.open(fileobj=packed, mode="w:gz") as tar:
+            for name, text in {"bin/postgres": "server", "lib/libpq.so": "library", "share/tsearch_data/unaccent.rules": "rules", **{
+                    place: text for n in names for place, text in ((f"share/extension/{n}.control", f"comment = 'x'\nmodule_pathname = '$libdir/{n}_code'\n"), (f"share/extension/{n}--1.0.sql", "sql"), (f"lib/{n}_code.so", "code"))}}.items():
+                info = tarfile.TarInfo("postgresql-16-linux/" + name)
+                info.size = len(text)
+                tar.addfile(info, io.BytesIO(text.encode()))
+        (work / "addons/postgresql_binaries/postgresql-16-linux.tar.gz").write_bytes(packed.getvalue())
+        done = subprocess.run([sys.executable, "-I", "-c", b.TAKE_ADDONS, checksum or hashlib.sha256(packed.getvalue()).hexdigest()], cwd=work, capture_output=True, text=True)
+        home = work / "deps/pixeltable_pgserver/pginstall"
+        return done, {path.relative_to(home).as_posix() for path in home.rglob("*") if path.is_file()}
+
+    def test_only_the_add_ons_of_postgres_are_taken(self):
+        done, files = self.addons("ltree", "dblink", "plpgsql", "ltree_plpython3u", "uuid-ossp")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        folder = "share/postgresql/extension"
+        self.assertEqual(files, {f"{folder}/ltree.control", f"{folder}/ltree--1.0.sql", "lib/postgresql/ltree_code.so", "share/postgresql/tsearch_data/unaccent.rules",
+                                 f"{folder}/uuid-ossp.control", f"{folder}/uuid-ossp--1.1.sql"})
+
+    def test_add_ons_that_were_changed_are_refused(self):
+        done, files = self.addons("ltree", checksum="0" * 64)
+        self.assertIn("not the published ones", done.stderr)
+        self.assertEqual((done.returncode, files), (1, set()))
+
+    def test_an_app_gets_only_the_databases_that_it_asks_for(self):
+        self.write("requirements.txt", "flask>=3\n")
+        self.write("package.json", "{}")
+        self.write("package-lock.json", "{}")
+        for settings, wanted in (({}, None), ({"redis": True, "python": "3.12"}, None), ({"postgres": True, "python": "3.13"}, [b.ADDONS]), ({"install": "npm", "node": "24", "redis": True}, [b.REDIS]),
+                                 ({"install": "npm", "node": "24", "postgres": True, "redis": True}, [b.POSTGRES, b.REDIS, b.ADDONS])):
+            ran = []
+            with self.subTest(settings), mock.patch.multiple(b, have=mock.DEFAULT, stop_neighbours=mock.Mock(return_value=[]), public_address=mock.Mock(return_value="1.2.3.4"), Box=mock.DEFAULT) as fake:
+                fake["Box"].return_value.__enter__.return_value.run.side_effect = lambda command, *_, **__: ran.append(command)
+                self.assertEqual(b.databases(self.config(**{"install": "pip", **settings}), self.dir), wanted is not None)
+            self.assertEqual([word for command in ran for word in command if "==" in word and " " not in word], wanted or [])
+        self.assertEqual(len(b.ADDONS_SHA256), 2)
 
     def test_redis_is_one_more_pinned_package_for_some_versions(self):
         self.write("requirements.txt", "flask>=3\n")

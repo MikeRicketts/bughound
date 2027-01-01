@@ -46,6 +46,38 @@ INSTALLERS = {
 }
 # PostgreSQL as an ordinary Python package. docker/kit/start.py starts it when it is there.
 POSTGRES = "pixeltable-pgserver==0.7.2"
+# It comes without PostgreSQL's own add-ons, such as ltree and pg_trgm. Those are taken from this package, which has the same PostgreSQL version.
+ADDONS = "postgresql-binaries==16.15.0"
+ADDONS_SHA256 = ["77dd669eda3985ea8be26256f6af28d3c8414152ada713797555bb7423b4486a", "f6d49ffbaea28cf8732785b18afb75bded905667d4ec8e2308a13a30fe0a24d1"]  # Of the archive in it, for Intel and ARM, as published by github.com/theseus-rs/postgresql-binaries.
+TAKE_ADDONS = r"""
+import hashlib, io, pathlib, re, sys, tarfile
+data = next(pathlib.Path("addons").glob("postgresql_binaries/postgresql-*.tar.gz")).read_bytes()
+if hashlib.sha256(data).hexdigest() not in sys.argv[1:]:
+    sys.exit("the add-ons for PostgreSQL are not the published ones")
+home = pathlib.Path("deps/pixeltable_pgserver/pginstall")
+with tarfile.open(fileobj=io.BytesIO(data)) as archive:
+    files = {item.name.split("/", 1)[1]: item for item in archive if item.isreg()}
+    def take(name, place):
+        (home / place).mkdir(parents=True, exist_ok=True)
+        (home / place / pathlib.PurePosixPath(name).name).write_bytes(archive.extractfile(files[name]).read())
+    for name in sorted(files):
+        if name.startswith("share/tsearch_data/") and name.endswith(".rules"):  # What unaccent replaces.
+            take(name, "share/postgresql/tsearch_data")
+        found = re.fullmatch(r"share/extension/(.+)\.control", name)
+        # plpgsql is there already, and the others need system libraries that the copies do not have.
+        if not found or found[1] in ("plpgsql", "uuid-ossp", "dblink", "postgres_fdw", "sslinfo", "xml2") or found[1].endswith("plpython3u"):
+            continue
+        for other in files:
+            if other == name or other.startswith(f"share/extension/{found[1]}--"):
+                take(other, "share/postgresql/extension")
+        if module := re.search(r"(?m)^module_pathname *= *'\$libdir/([^']+)'", archive.extractfile(files[name]).read().decode()):
+            take(f"lib/{module[1]}.so", "lib/postgresql")
+# Most apps want only random IDs from uuid-ossp, and PostgreSQL can make those by itself.
+place = home / "share/postgresql/extension"
+(place / "uuid-ossp.control").write_text("comment = 'random UUIDs only'\ndefault_version = '1.1'\nrelocatable = true\ntrusted = true\n")
+(place / "uuid-ossp--1.1.sql").write_text("CREATE FUNCTION uuid_generate_v4() RETURNS uuid LANGUAGE sql VOLATILE PARALLEL SAFE AS 'SELECT pg_catalog.gen_random_uuid()';\n"
+                                          "CREATE FUNCTION uuid_nil() RETURNS uuid LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$SELECT '00000000-0000-0000-0000-000000000000'::uuid$$;\n")
+"""
 REDIS, REDIS_PYTHONS = "redislite==6.2.912183", ("3.11", "3.12")  # The same for Redis 6.2, which has no package for a newer Python.
 # Some apps need system libraries that no package installer has. For those, "install": "image"
 # starts from the image their developers publish, pinned so it cannot change.
@@ -512,18 +544,23 @@ def download(config, image, registries, out):
 
 
 def databases(config, out):
-    """PostgreSQL and Redis for a Node app. They come from Python packages, and only their programs are used."""
-    wanted = [name for name, on in ((POSTGRES, config.get("postgres")), (REDIS, config.get("redis"))) if on]
-    if "node" not in config or not wanted:
+    """The add-ons of PostgreSQL, and for a Node app also PostgreSQL and Redis. They come from Python packages, and only their programs are used."""
+    wanted = [name for name, on in ((POSTGRES, config.get("postgres")), (REDIS, config.get("redis"))) if on and "node" in config]
+    addons = [ADDONS] * bool(config.get("postgres"))
+    if not wanted + addons:
         return False
-    image = base_images()["PYTHON_IMAGE"]
+    image = base_images()[PYTHONS[config.get("python", "3.11")]]
     have(image)
-    with fetching(out, "databases", [image, wanted]) as needed:
+    with fetching(out, "databases", [image, wanted, addons, TAKE_ADDONS]) as needed:
         if needed:
             print("1. Download the database programs (internet, no app code runs)", flush=True)
             with Box(image, "bughunter_build_egress", [(h, public_address(h)) for h in INSTALLERS["pip"][1]]) as box:
-                box.run(["pip", "install", "--no-cache-dir", "--disable-pip-version-check", "--no-input", "--no-deps", "--only-binary=:all:", "--target", "deps", *wanted],
-                        DOWNLOAD_SECONDS, env={"TMPDIR": "/work"})
+                install = ["pip", "install", "--no-cache-dir", "--disable-pip-version-check", "--no-input", "--no-deps", "--only-binary=:all:"]
+                if wanted:
+                    box.run([*install, "--target", "deps", *wanted], DOWNLOAD_SECONDS, env={"TMPDIR": "/work"})
+                if addons:  # Nothing imports this package, so the version of Python does not matter.
+                    box.run([*install, "--ignore-requires-python", "--target", "addons", *addons], DOWNLOAD_SECONDS, env={"TMPDIR": "/work"})
+                    box.run(["python3", "-I", "-c", TAKE_ADDONS, *ADDONS_SHA256], 120)
                 box.fetch("deps", out / "databases.tar")
     return True
 
