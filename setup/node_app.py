@@ -158,6 +158,16 @@ def workspace_files(folder, install):
     return names
 
 
+def injects(folder):
+    """Whether the lockfile says that the project copies its own packages in. pnpm refuses it unless this setting is the same, and an .npmrc is never sent."""
+    try:
+        text = (folder / "pnpm-lock.yaml").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    block = re.search(r"^settings:[ \t]*\r?\n((?:[ \t].*\n?)*)", text, re.M)
+    return bool(block and re.search(r"^[ \t]+injectWorkspacePackages:[ \t]*true[ \t]*\r?$", block[1], re.M))
+
+
 def has_workspaces(folder):
     return bool(_details(folder / "package.json").get("workspaces"))
 
@@ -179,7 +189,7 @@ def command(config, folder):
         return [*program, "install", "--immutable", "--mode=skip-build"]
     # Some projects name their own packages only in the top package.json, although the parts use them.
     return [*program, *(part for name in only for part in ("--filter", f"./{name}...")), *(["--filter", "{.}..."] if only else []), "install", "--frozen-lockfile",
-            "--ignore-scripts", "--ignore-pnpmfile", "--store-dir=/work/.store", *([] if dev else ["--prod"])]
+            "--ignore-scripts", "--ignore-pnpmfile", "--store-dir=/work/.store", *(["--config.inject-workspace-packages=true"] if injects(folder) else []), *([] if dev else ["--prod"])]
 
 
 def to_compile(names):

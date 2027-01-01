@@ -271,6 +271,19 @@ class BuildAppTest(unittest.TestCase):
             self.assertIn(option, command)
         self.assertNotIn("--prod", b.install_plan(self.config(dev=True))[1])
 
+    def test_pnpm_gets_the_one_setting_that_its_lockfile_insists_on(self):
+        self.workspace()
+        wanted = "--config.inject-workspace-packages=true"
+        for lock, passed in (("lockfileVersion: '9.0'\n\nsettings:\n  autoInstallPeers: true\n  injectWorkspacePackages: true\n\noverrides:\n  a: 1\n", True),
+                             ("settings:\r\n  injectWorkspacePackages: true\r\n", True),
+                             ("settings:\n  injectWorkspacePackages: false\n", False),
+                             ("settings:\n  autoInstallPeers: true\n\noverrides:\n  injectWorkspacePackages: true\n", False),
+                             ("", False)):
+            self.write("pnpm-lock.yaml", lock)
+            files, command, _ = b.install_plan(self.config(only=["apps/api"]))
+            self.assertEqual([part for part in command if part.startswith("--config")], [wanted] if passed else [], lock)
+            self.assertNotIn("app/.npmrc", files)
+
     def test_the_install_tool_is_pinned_by_checksum(self):
         self.workspace()
         self.write("pnpm-lock.yaml")
