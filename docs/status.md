@@ -36,7 +36,9 @@ Brought up to date on 2026-12-31. The [README](../README.md) has the short versi
   since then came out of that scan.
 - **The checker is worth its price.** Given ten real bugs and four wrong claims, Kimi proved
   nine or ten in each of four runs and believed at most one wrong claim. DeepSeek proved
-  seven in its one run, for about an eighth of the cost. GLM, Hy4.1 flash and Muse Ember did no better than DeepSeek.
+  seven in its one run, for about an eighth of the cost. GLM and Hy4.1 flash did
+  no better than DeepSeek in one run each. The run with Muse Ember says little: most of its test
+  plans arrived garbled, and four of the ten bugs never got a verdict.
 - **Cheap models can read well.** On eleven recently fixed bugs, with the right files
   given, DeepSeek Flash found 7 to 10 per try for about $1. Kimi found 9 in one try for
   about $5. Limits matter as much as the model: one run scored worse because it was cut

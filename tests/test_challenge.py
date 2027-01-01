@@ -149,6 +149,23 @@ class ChallengeTests(unittest.TestCase):
         self.refused("judge it now", review.try_requests, 1, [{"path": "/"}])
         self.refused("no claim", review.judge, 5, "holds", "r", "low")
 
+    def test_a_plan_that_is_refused_again_gets_more_help(self):
+        review = self.review(1)
+        self.answer = {"refused": "exactly one request needs decides"}
+        def words(path):
+            with self.assertRaises(challenge.ToolError) as caught:
+                review.prove(1, "other_site", "visitor", [{"path": path}])
+            return str(caught.exception)
+        first, second, other, third = words("/a"), words("/a"), words("/b"), words("/a")
+        self.assertNotIn("The form of this kind", first)
+        self.assertIn("The form of this kind again:\n- `other_site`", second)
+        self.assertIn("the very plan that was refused before", second)
+        self.assertNotIn("the very plan", other)
+        self.assertIn("judge the claim without a proof", third)
+        for kind in confirm.KINDS:
+            self.assertTrue(challenge.form(kind), kind)
+        self.assertEqual(challenge.form("made-up"), "")
+
     def test_only_the_program_outside_can_prove_a_claim(self):
         review = self.review(1)
         self.answer = {"refused": "exactly one request needs decides"}

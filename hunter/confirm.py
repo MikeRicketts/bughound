@@ -440,7 +440,7 @@ def check(proof, accounts):
     kind, attacker, steps, needs = (proof.get(key) for key in ("kind", "attacker", "steps", "needs"))
     need(kind in KINDS, f"kind must be one of {', '.join(KINDS)}")
     need(isinstance(attacker, str) and PEOPLE.fullmatch(attacker) and attacker != "admin", 'attacker must be "visitor", "a", "b", or a letter for somebody who signs up. An admin is no attacker')
-    need(isinstance(steps, list) and 2 <= len(steps) <= 25 and all(isinstance(step, dict) for step in steps), "steps must be a list of 2 to 25 requests")
+    need(isinstance(steps, list) and 2 <= len(steps) <= 25 and all(isinstance(step, dict) for step in steps), f"steps must be a list of 2 to 25 requests, and this plan has {len(steps) if isinstance(steps, list) else 'none'}")
     need(isinstance(needs, dict) and all(isinstance(value, str) and value.strip() for value in needs.values()), "needs must map a saved NAME to how the attacker gets it")
     known = {name for part in ("steps", "plant") for step in accounts.get(part, []) for name in step.get("save", {})}
     prepared = {name: owner(name, accounts) for name in known}
@@ -461,7 +461,7 @@ def check(proof, accounts):
             for name in USED.findall(json.dumps({key: value for key, value in step.items() if key != "note"})):
                 need(name in known, f"{where}nothing saved {name} before")
             for name in step.get("save", {}):
-                need(re.fullmatch(r"[A-Z][A-Z0-9_]{2,30}", name), f"{where}{name} must be a NAME in capitals")
+                need(re.fullmatch(r"[A-Z][A-Z0-9_]{2,30}", name), f"{where}{name} must be a NAME of at least three capitals, digits or _, such as NOTE_ID")
                 # Otherwise the same address could mean another record before and after the attack.
                 need(name not in known or "CSRF" in name, f"{where}{name} is saved already. Use a new name, so that it always means the same thing")
                 known.add(name)
@@ -641,7 +641,9 @@ def check(proof, accounts):
     if kind == "other_site":
         sent = [n for n, step in enumerate(steps) if step.get("other_site")]
         whose = {steps[n]["as"] for n in sent}
-        need(len(whose) == 1 and not whose & {attacker, "visitor"}, 'the requests that the other website starts need "other_site": true, and all are sent as the same signed-in person, whose browser it is. That is not the attacker')
+        need(sent, 'no request has "other_site": true. Give it to the request that the other website starts, and send that one as the signed-in person who is harmed')
+        need(attacker not in whose, f'the request with "other_site": true is sent as {attacker}, who is the attacker. Here the person whose browser sends it is the one who is harmed, so make the attacker "visitor", or another user if they need an account')
+        need(len(whose) == 1 and "visitor" not in whose, 'all requests with "other_site": true are sent as the same signed-in person, whose browser it is')
         victim = whose.pop()
         weak = UNGUARDED.search(json.dumps([[f"{name}={value}" for name, value in (accounts.get("env") or {}).items()], accounts.get("start"), accounts.get("workers")]))
         need(not weak, f"our own setup switches this protection off ({weak and weak[0]}), so it would say nothing about the project")

@@ -365,8 +365,8 @@ class ConfirmTests(unittest.TestCase):
         refused("Cookie of b and nothing else", CLICK, 2, drop=["headers"])
         refused("must be a saved login of b", CLICK, 2, headers={"Cookie": "session=made-up"})
         refused("is a login of the attacker", {**CLICK, "attacker": "a"}, 2, headers={"Cookie": "session=${JAR_A}"})
-        refused("whose browser it is", {**CLICK, "attacker": "b"})
-        refused("whose browser it is", CLICK, 2, other_site=False)
+        refused("sent as b, who is the attacker", {**CLICK, "attacker": "b"})
+        refused('no request has "other_site": true', CLICK, 2, other_site=False)
         refused("cannot read CSRF_B", FORM, 1, form={"text": "{mark}", "token": "${CSRF_B}"})
         # Another name for the token changes nothing.
         renamed = copy.deepcopy(FORM)
@@ -680,7 +680,7 @@ class ConfirmTests(unittest.TestCase):
     def test_mistakes_are_explained(self):
         self.bad("nothing saved other_name", READ, 2, path="/x/${other_name}")
         self.bad("unknown field body", READ, 2, body="x")
-        self.bad("NAME in capitals", READ, 0, save={"small": "json:id"})
+        self.bad("NAME of at least three capitals", READ, 0, save={"small": "json:id"})
         self.bad("seconds up to 5", READ, 2, wait=60)
         self.bad("steps must be a list", READ, steps="x")
 

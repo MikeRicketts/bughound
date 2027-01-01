@@ -704,6 +704,7 @@ The instructions show one whole example per kind (`FORMS` in `hunter/challenge.p
 rules. Slips that say nothing about the bug are repaired by plain code before the rules look: a login that was left out, a
 saved value with a name too short to say what it is, or a comparison that follows from the other requests. The rules
 themselves are the same for a repaired proof.
+From the second refused plan for a claim on, the answer shows the form of that kind again, and says so if the very same plan was sent before.
 
 It knows fourteen kinds: `read`, `ended` (old access still works), `write`, `removed` and `other_site` (see below), `markup` (a live tag on another
 user's page; no browser runs it), `redirect`, four about the server itself: `file_read` (a secret file outside

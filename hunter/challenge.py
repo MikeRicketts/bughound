@@ -94,6 +94,15 @@ PROOF = re.sub(r"\[\[(\w+)\]\]", lambda found: form(found[1]), """A claim that h
 
 Write `{mark}` where a random text belongs, or `{number}` for a random number of six digits. Both are new for each copy, and both count as the mark. For everything else, such as the address somebody signs up with, write a fixed text: each copy starts fresh. A name needs no mark to be new. `"expect": "shows"` means that this value is in the answer, `"hides"` that it is not, and `"refused"` that the app answers 401, 403, 404 or a redirect. Mark the one request that settles it with `"decides": true`, and the comparison with `"control": true`. The attacker sends the control themselves, also when the attacker is a visitor.
 
+Most refused plans break one of these, so look for them before you send one:
+
+- The whole plan has 2 to 25 requests.
+- `read`, `ended`, `removed`: somebody else saves the mark, in the private data only. The attacker sends neither `{mark}` nor `{number}`, not even in a name or an address. In `write` and `markup` only the attacker sends it.
+- `read`: after the mark is saved, the attacker and somebody who may see it ask for the very same page. One has `"expect": "hides"` and `"control": true`, the other `"expect": "shows"`.
+- `write`: somebody who is not the attacker opens the deciding page twice: before the attack with `"hides"`, after it with `"shows"`.
+- `other_site`: the harmful request has `"other_site": true`, and `as` is the person who is harmed, never the attacker.
+- `needs` never names a login.
+
 Every kind has a form below: a whole proof of an imaginary app, one request per line. `login` goes into `headers` the way the app wants it, and the words at the end are the fields `expect`, `control`, `decides`, `ends`, `other_site` and `times`. Start from it, put in the requests that worked in your tests, and add what they need, such as a form token. Kinds:
 
 - `read`: somebody else saves the mark in private data, in one request only. Control: the attacker asks for it where the app protects it, and does not get it. Somebody who may see it sends that very same request and gets it, so that the comparison is about the same data. Deciding: the attacker gets it elsewhere.
@@ -188,10 +197,17 @@ Every reply sends this whole conversation again, and that is most of what a chec
 READING = "You cannot run the app here. Judge from the code, and answer `unsure` when only a running copy can decide."
 
 
+def form(kind):
+    """What the instructions say about one kind of proof, with its example."""
+    found = re.search(rf"^- `{re.escape(str(kind))}`:.*?(?=\n- `|\n\n|\Z)", PROOF, re.S | re.M)
+    return found[0] if found else ""
+
+
 class Review:
     def __init__(self, files, findings, live=None):
         self.files, self.findings, self.live = files, findings, live
         self.verdicts, self.tests, self.proofs, self.tried, self.worked = {}, {}, {}, {}, []
+        self.refused = {}  # The plans that were refused, for each claim.
         self.asked = {}  # How often the report of a proven claim was missing or refused.
 
     def _number(self, claim):
@@ -234,7 +250,14 @@ class Review:
         answer = self.live({"prove": proof})
         changed = f"Changed before the run: {'; '.join(answer['changed'])}.\n" if answer.get("changed") else ""
         if answer.get("refused"):  # Nothing was started, so it does not count as a try.
-            raise ToolError(answer["refused"] + (f"\n{changed}" if changed else ""))
+            before = self.refused.setdefault(claim, [])
+            plan = json.dumps(proof, sort_keys=True)
+            again = before.count(plan)
+            before.append(plan)
+            words = answer["refused"] + (f"\n{changed}" if changed else "")
+            if again:
+                words += "\nThis is the very plan that was refused before, so it gets the same answer. Change what is named here" + (", or judge the claim without a proof and say why." if again > 1 else ".")
+            raise ToolError(words + (f"\n\nThe form of this kind again:\n{form(kind)}" if len(before) > 1 else ""))
         self.tried[claim] = self.tried.get(claim, 0) + 1
         if answer["proven"]:
             self.proofs[claim] = answer["number"]
