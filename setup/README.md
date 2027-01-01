@@ -626,7 +626,7 @@ are none, the replay says so and the scan goes on without it.
 
 **Memory.** A build keeps the packages of the app in memory. It may use 60% of what Docker has, at least 4 GB and at most 10 GB.
 Of that, 60% is for the packages and 40% for the compiler of a Node app. An app with 3 GB of packages needs a computer on which
-Docker has about 10 GB.
+Docker has about 10 GB. The running copy of an app may use up to 1.5 GB.
 
 **Disk space.** Docker keeps the steps of every build, up to 7 GB each time a big app is built, and never clears them by itself. So
 after each app build `setup/build_app.py` clears the oldest steps of app builds, until about 20 GB of them are left. Those that an
@@ -895,7 +895,7 @@ You write `app.json`. It stays in the uncommitted `runs/` folder:
 
 **Proof cases.** A case such as `real-a-proof` in `docker/manager/cases.json` has a bug
 type, a harmless `control_payload`, and `control_status` if the app answers that request
-with another status. `"heavy": true` gives a large app 2 processor cores, 512 MB, 128 processes instead of 64, and 35
+with another status. `"heavy": true` gives a large app 2 processor cores, up to 1.5 GB, 128 processes instead of 64, and 35
 seconds to start, instead of half a core, 256 MB and 10 seconds. Set `"case"` in the config file to build for it. `proof_files` must
 contain `seed.py`; it may also hold the app's practice settings. The builder also puts the
 source in the `bughunter_case_sources` volume, which the verifier reads to check citations,

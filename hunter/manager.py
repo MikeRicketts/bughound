@@ -208,7 +208,7 @@ class Docker:
             "RestartPolicy": {"Name": "no"},
             "Init": True,
             "NanoCPUs": 2000000000 if heavy else 500000000,
-            "Memory": 536870912 if heavy else 268435456,
+            "Memory": 1610612736 if heavy else 268435456,
             "PidsLimit": 128 if heavy else 64,
             "Tmpfs": {"/tmp": "rw,noexec,nosuid,size=67108864"},
             "Dns": ["127.0.0.1"],

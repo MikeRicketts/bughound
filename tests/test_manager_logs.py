@@ -154,7 +154,7 @@ class HeavyCaseTests(unittest.TestCase):
     def test_only_the_app_of_a_marked_case_gets_more(self):
         with tempfile.TemporaryDirectory() as folder:
             manager = load_manager(Path(folder))
-            for case, app in ((CASE, (500000000, 268435456, 64)), ("real-b-proof", (2000000000, 536870912, 128))):
+            for case, app in ((CASE, (500000000, 268435456, 64)), ("real-b-proof", (2000000000, 1610612736, 128))):
                 manager.CASE_ID, manager.CASE = case, manager.CASES[case]
                 manager.select_images_and_names()
                 for role in ("app", "probe", "witness", "canary"):

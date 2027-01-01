@@ -153,6 +153,8 @@ class AutoSetupTests(unittest.TestCase):
             command = " ".join(auto_setup.check_command("image"))
         for part in ("--network none", "--runtime runsc", "--read-only", "--cap-drop ALL", "no-new-privileges:true", "--user 10001:10001"):
             self.assertIn(part, command)
+        for name, flag in (("Memory", "memory"), ("PidsLimit", "pids-limit")):  # The same as in a hunt, or a setup could pass here and fail there.
+            self.assertIn(f"--{flag} {__import__('re').search(rf'"{name}": ([0-9]+) if heavy', (ROOT / 'hunter/manager.py').read_text())[1]} ", command)
         self.assertNotRegex(command, r"--volume|--mount|-v |--privileged|--env [A-Z_]*KEY")
         self.assertIn("--hostname app --add-host app:127.0.0.1", command)  # Some apps look up their own name when they start.
 

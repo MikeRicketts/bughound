@@ -93,7 +93,7 @@ def check_command(image, asking=False):
             f'os.execvp("python3", ["python3", "/opt/bughunter/start.py", "{"--ask" if asking else "--check"}"])')
     return ["docker", "run", "--rm", "-i", "--pull=never", "--name", CHECK, *containers.sandbox(), "--network", "none", *build_app.OWN_NAME, "--log-driver", "none",
             "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true", "--user", f"{build_app.UID}:{build_app.UID}",
-            "--tmpfs", "/tmp:rw,noexec,nosuid,size=67108864", "--init", "--memory", "536870912", "--cpus", "2", "--pids-limit", "128",
+            "--tmpfs", "/tmp:rw,noexec,nosuid,size=67108864", "--init", "--memory", "1610612736", "--cpus", "2", "--pids-limit", "128",
             "--env", "BUGHUNTER_ACCOUNTS=/tmp/accounts.json", "--env", "BUGHUNTER_REQUESTS=/tmp/requests.json", image, "python3", "-c", copy]
 
 
