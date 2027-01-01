@@ -61,6 +61,7 @@ HEALTH = {
     "python": ["python3", "-I", "-c", "import socket; socket.create_connection(('127.0.0.1', 8080), 2)"],
 }
 TRY_IMAGE = "bughunter/setup-try:latest"
+OWN_NAME = ["--hostname", "app", "--add-host", "app:127.0.0.1"]  # Without a network, Docker gives a container no address for its own name, and some apps look that up when they start.
 SOURCES = "bughunter_case_sources"
 KEPT_STEPS = "20GB"  # Of earlier builds, so that the same app is quick to build again.
 APP_STEPS = "COPY root/ /|3/3. WORKDIR |copy /context /|buildkit-session"  # What dockerfile() copies, the step after it, and the archive it comes from. A step stays as long as a later one needs it, so none may be missing here. The tool's own images have other steps.
@@ -351,6 +352,8 @@ def container_command(image, network, hosts=()):
                "--env", "HOME=/tmp", "--env", "CI=1"]
     for host, address in hosts:
         command += ["--add-host", f"{host}:{address}"]
+    if network == "none":
+        command += OWN_NAME
     return command + [image, "sleep", "2400"]
 
 

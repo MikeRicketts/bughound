@@ -153,6 +153,7 @@ class AutoSetupTests(unittest.TestCase):
         for part in ("--network none", "--runtime runsc", "--read-only", "--cap-drop ALL", "no-new-privileges:true", "--user 10001:10001"):
             self.assertIn(part, command)
         self.assertNotRegex(command, r"--volume|--mount|-v |--privileged|--env [A-Z_]*KEY")
+        self.assertIn("--hostname app --add-host app:127.0.0.1", command)  # Some apps look up their own name when they start.
 
     def test_long_output_and_slow_programs_are_cut_off(self):
         code, text = auto_setup.tail([sys.executable, "-c", "print('x' * 10**6 + 'end')"], 20)

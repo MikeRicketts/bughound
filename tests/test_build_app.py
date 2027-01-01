@@ -337,6 +337,8 @@ class BuildAppTest(unittest.TestCase):
         self.assertTrue(all("noexec" in v for v in download if v.startswith(("/work:", "/tmp:"))))
         self.assertTrue(all(v.endswith(",exec") for v in offline if v.startswith(("/work:", "/tmp:"))))
         self.assertEqual(offline[offline.index("--network") + 1], "none")
+        self.assertIn("app:127.0.0.1", offline)
+        self.assertNotIn("--hostname", download)
         for command in (download, offline):
             for flag in ("--read-only", "runsc", "ALL", "no-new-privileges:true", "10001:10001", "--pull=never"):
                 self.assertIn(flag, command)
