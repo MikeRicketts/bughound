@@ -408,6 +408,18 @@ class BuildAppTest(unittest.TestCase):
         self.assertEqual(out["app/m/hard.js"].size, 2)
         self.assertEqual({item.uid for item in out.values()}, {b.UID})
 
+    def test_a_link_gets_the_file_that_was_packed_before_it(self):
+        out = self.copy(("m/a.js", tarfile.REGTYPE, b"old"), ("m/b.js", tarfile.LNKTYPE, "m/a.js"), ("m/c.js", tarfile.LNKTYPE, "./m/b.js"),
+                        ("n/a.js", tarfile.REGTYPE, b"other"), ("n/b.js", tarfile.LNKTYPE, "n/a.js"))
+        self.assertEqual({name: item.size for name, item in out.items() if name.endswith(".js")}, {"app/m/a.js": 3, "app/m/b.js": 3, "app/m/c.js": 3, "app/n/a.js": 5, "app/n/b.js": 5})
+        for entries in ((("b", tarfile.LNKTYPE, "a"), ("a", tarfile.REGTYPE, b"later")), (("d", tarfile.DIRTYPE, ""), ("b", tarfile.LNKTYPE, "d")), (("b", tarfile.LNKTYPE, "b"),)):
+            with self.assertRaisesRegex(b.BuildError, "broken link"):
+                self.copy(*entries)
+
+    def test_no_link_makes_python_search_the_whole_archive(self):
+        with mock.patch.object(tarfile.TarFile, "_getmember", side_effect=AssertionError("searched")):
+            self.assertEqual(self.copy(("m/a.js", tarfile.REGTYPE, b"old"), ("m/b.js", tarfile.LNKTYPE, "m/a.js"))["app/m/b.js"].size, 3)
+
     def test_archive_refuses_escapes_and_special_files(self):
         for entry in (("../x", tarfile.REGTYPE, b""), ("/etc/x", tarfile.REGTYPE, b""),
                       ("a", tarfile.SYMTYPE, "/etc/passwd"), ("a/b", tarfile.SYMTYPE, "../../x"),

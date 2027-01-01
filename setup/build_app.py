@@ -343,6 +343,7 @@ class Archive:
     def archive(self, path, prefix=""):
         """Copy a container's tar. It is untrusted, so every entry is checked."""
         with tarfile.open(path, "r:") as source:
+            files = {}  # Python looks for the file behind a hard link by going through the whole archive, for every link.
             for item in source:
                 inner = posixpath.normpath(item.name)
                 if inner == ".":
@@ -358,12 +359,11 @@ class Archive:
                         raise BuildError(f"link leaves the archive: {item.name[:80]}")
                     self._add(name, tarfile.SYMTYPE, 0o777, link=item.linkname)
                 elif item.isreg() or item.islnk():
-                    try:
-                        data = source.extractfile(item)
-                    except KeyError:
-                        data = None
-                    if data is None:
+                    behind = files.get(posixpath.normpath(item.linkname)) if item.islnk() else item
+                    if behind is None:
                         raise BuildError(f"broken link in archive: {item.name[:80]}")
+                    files[inner] = behind
+                    data = source.extractfile(behind)
                     size = data.seek(0, 2)
                     data.seek(0)
                     self._add(name, tarfile.REGTYPE, 0o755 if item.mode & 0o100 else 0o644, data, size)
