@@ -400,6 +400,16 @@ class BuildAppTest(unittest.TestCase):
                 self.assertIn(flag, command)
             self.assertFalse({"-v", "--volume", "--mount", "--privileged", "--gpus"} & set(command))
 
+    def test_a_big_app_gets_more_room_but_never_most_of_the_computer(self):
+        for gigabytes, wanted, compiler in ((0, 4096, 2048), (4, 4096, 2048), (8, 4915, 2048), (12, 7372, 2948), (16, 9830, 3932), (64, 10240, 4096)):
+            with mock.patch.object(b.containers, "docker", lambda: {"MemTotal": gigabytes * 1024**3, "Runtimes": {"runsc": {}}} if gigabytes else {}):
+                command = b.container_command("image", "none")
+                self.assertEqual(b.heap(), f"--max-old-space-size={compiler}")
+            self.assertEqual(command[command.index("--memory") + 1], f"{wanted}m")
+            rooms = [int(re.search(r"size=(\d+)m,", part)[1]) for part in command if part.startswith(("/work:", "/tmp:"))]
+            self.assertEqual(rooms, [wanted * 6 // 10] * 2)
+            self.assertGreaterEqual(min(rooms), 2048)  # What every app had before.
+
     def test_archive_keeps_files_and_safe_links(self):
         out = self.copy(("m/bin/x", tarfile.SYMTYPE, "../x/cli.js"), ("m/x/cli.js", tarfile.REGTYPE, b"hi"),
                         ("m/hard.js", tarfile.LNKTYPE, "m/x/cli.js"))

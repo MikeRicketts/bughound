@@ -624,6 +624,10 @@ the addresses and what those import. A part that the app puts together while it 
 a way of their own, such as ThinkJS controllers, tRPC or GraphQL, give no addresses, or not all of them. If there
 are none, the replay says so and the scan goes on without it.
 
+**Memory.** A build keeps the packages of the app in memory. It may use 60% of what Docker has, at least 4 GB and at most 10 GB.
+Of that, 60% is for the packages and 40% for the compiler of a Node app. An app with 3 GB of packages needs a computer on which
+Docker has about 10 GB.
+
 **Disk space.** Docker keeps the steps of every build, up to 7 GB each time a big app is built, and never clears them by itself. So
 after each app build `setup/build_app.py` clears the oldest steps of app builds, until about 20 GB of them are left. Those that an
 image still uses do not count. Images, copies, results and the steps of the tool's own images stay. An app whose steps are gone takes about a minute longer to build again. The disk file

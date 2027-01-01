@@ -31,8 +31,8 @@ import node_app
 
 ROOT = Path(__file__).resolve().parent.parent
 UID = 10001
-MAX_FILES = 200_000
-MAX_BYTES = 2 * 1024**3
+MAX_FILES = 600_000
+MAX_BYTES = 5 * 1024**3
 DOWNLOAD_SECONDS = 900
 BUILD_SECONDS = 1200
 CONTAINER = "bughunter-app-builder"
@@ -371,16 +371,27 @@ class Archive:
                     raise BuildError(f"special file in archive: {item.name[:80]}")
 
 
+def memory():
+    """How much a build may use, in MB. The packages of a big app take over 3 GB and are kept in memory, but a small computer must not run out of it."""
+    return max(4096, min(10240, containers.docker().get("MemTotal", 0) * 6 // 10 >> 20))
+
+
+def heap():
+    """Node stops at about 2 GB by itself, however much the container has, and the compiler of a big app needs more."""
+    return f"--max-old-space-size={max(2048, memory() * 4 // 10)}"
+
+
 def container_command(image, network, hosts=()):
     """Same limits for both steps. Only the download step gets a network."""
-    writable = "nosuid,nodev,size=2g,uid=10001,gid=10001"
+    most = memory()
+    writable = f"nosuid,nodev,size={most * 6 // 10}m,uid=10001,gid=10001"
     # Docker's own default is noexec, so the build step has to ask for exec.
     writable += ",exec" if network == "none" else ",noexec"
     command = ["docker", "run", "-d", "--pull=never", "--name", CONTAINER, *containers.sandbox(),
                "--network", network, "--restart", "no", "--read-only", "--cap-drop", "ALL",
                "--security-opt", "no-new-privileges:true", "--user", f"{UID}:{UID}",
                "--workdir", "/work", "--tmpfs", f"/work:rw,{writable}", "--tmpfs", f"/tmp:rw,{writable}",
-               "--memory", "4g", "--cpus", "2", "--pids-limit", "512",
+               "--memory", f"{most}m", "--cpus", "2", "--pids-limit", "512",
                "--log-opt", "max-size=4m", "--log-opt", "max-file=2",
                "--env", "HOME=/tmp", "--env", "CI=1"]
     for host, address in hosts:
@@ -623,7 +634,7 @@ def build(path, trying=False):
             env = {"npm_config_nodedir": "/usr/local", "PYTHONPATH": "/work/deps",
                    "PATH": "/work/deps/bin:/usr/local/bin:/usr/bin:/bin"}
             if "node" in config:
-                env = {**node_app.settings(tool), "npm_config_nodedir": "/usr/local", "JOBS": "2", "NEXT_FONT_GOOGLE_MOCKED_RESPONSES": "/work/fonts.js", "PATH": posixpath.normpath(posixpath.join("/work/app", config["directory"], "node_modules/.bin"))
+                env = {**node_app.settings(tool), "NODE_OPTIONS": heap(), "npm_config_nodedir": "/usr/local", "JOBS": "2", "NEXT_FONT_GOOGLE_MOCKED_RESPONSES": "/work/fonts.js", "PATH": posixpath.normpath(posixpath.join("/work/app", config["directory"], "node_modules/.bin"))
                        + ":/work/tool/node_modules/.bin:/usr/local/bin:/usr/bin:/bin"}
             env.update({**prisma_places(out, "/work"), **config["env"]})
             if compiled:
