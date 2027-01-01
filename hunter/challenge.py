@@ -203,6 +203,21 @@ def form(kind):
     return found[0] if found else ""
 
 
+def only_prepared(steps, reason):
+    """What to do about a plan that failed before it tested anything: it says nothing about the bug, and the next plan must not guess again."""
+    found = re.match(r"Copy \d+, (?:with the requests one after the other, )?request (\d+) as (\w+): (?:\w+ was not in the answer \(status (\d+)\)|the app answered (\d+))", reason)
+    tests = [number for number, step in enumerate(steps, 1) if isinstance(step, dict) and (step.get("control") or step.get("decides"))]
+    if not found or not tests or int(found[1]) >= min(tests):
+        return ""
+    number, who, status = found[1], found[2], int(found[3] or found[4])
+    path = str(steps[int(number) - 1].get("path"))[:200]
+    why = (f"{path} does not exist, or {who} may not see it. Look up the address in the code" if status == 404
+           else f"{who} has to sign in for {path} or may not open it" if status in (301, 302, 303, 307, 308, 401, 403)
+           else f"the app crashed on {path}, so send something else" if status >= 500
+           else f"{path} opened, but what you wanted to save is not on it. Look at the page and correct the place")
+    return f"This failed while preparing, so the bug was not tested yet: {why}. Send request {number} once with `try_requests` and see it work before your next plan.\n"
+
+
 class Review:
     def __init__(self, files, findings, live=None):
         self.files, self.findings, self.live = files, findings, live
@@ -265,7 +280,7 @@ class Review:
             return (f"PROVEN on two fresh copies. {changed}This shows what the app does, not whether it may. Before you judge, search the project's guides for this feature, "
                     "in the words that a user would use. If they describe this behaviour, answer `unsure` and give the file and line.")
         left = PROOFS_PER_FINDING - self.tried[claim]
-        return f"NOT PROVEN. {answer['reason']}\n{changed}{left} tries left for this claim.\n\nThe answers:\n{answer['answers'][-12_000:]}"
+        return f"NOT PROVEN. {answer['reason']}\n{only_prepared(steps, answer['reason'])}{changed}{left} tries left for this claim.\n\nThe answers:\n{answer['answers'][-12_000:]}"
 
     def written(self, report):
         """The report as it goes into the draft. The model wrote it for people, so only what a program can see is checked."""

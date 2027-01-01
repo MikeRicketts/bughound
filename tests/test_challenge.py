@@ -149,6 +149,19 @@ class ChallengeTests(unittest.TestCase):
         self.refused("judge it now", review.try_requests, 1, [{"path": "/"}])
         self.refused("no claim", review.judge, 5, "holds", "r", "low")
 
+    def test_a_plan_that_failed_while_preparing_says_so(self):
+        steps = [{"as": "b", "path": "/guessed/1"}, {"as": "b", "method": "POST", "path": "/notes"}, {"as": "a", "path": "/notes/1", "control": True}, {"as": "a", "path": "/export", "decides": True}]
+        for reason, words in (("Copy 1, request 1 as b: B_CSRF was not in the answer (status 404)", "/guessed/1 does not exist, or b may not see it"), ("Copy 1, request 2 as b: NOTE was not in the answer (status 302)", "b has to sign in for /notes"),
+                              ("Copy 1, request 1 as b: B_CSRF was not in the answer (status 200)", "/guessed/1 opened, but"), ("Copy 2, request 2 as b: the app answered 500, and a crash proves nothing here", "the app crashed on /notes"),
+                              ("Copy 1, request 3 as a: NOTE was not in the answer (status 404)", ""), ("Copy 1, request 4 as a: the mark is not in the answer (status 200)", ""), ("Copy 1, request 1 as b: the mark is not in the answer (status 200)", "")):
+            with self.subTest(reason):
+                review = self.review(1)
+                self.answer = {"proven": False, "reason": reason, "answers": "{}"}
+                told = review.prove(1, "read", "a", steps)
+                self.assertIn("3 tries left", told)  # It still counts as a try.
+                self.assertEqual("the bug was not tested yet" in told, bool(words))
+                self.assertIn(words, told)
+
     def test_a_plan_that_is_refused_again_gets_more_help(self):
         review = self.review(1)
         self.answer = {"refused": "exactly one request needs decides"}
