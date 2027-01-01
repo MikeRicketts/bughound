@@ -16,7 +16,8 @@ sys.path[:0] = [str(ROOT / "hunter"), str(ROOT / "setup")]
 import scan
 
 URL = "https://github.com/Some-Owner/My.App"
-FINDING = {"title": "A leak", "state": "LEAD", "severity": "high", "challenge": {"verdict": "holds", "severity": "medium"}}
+FINDINGS = [{"id": "small", "title": "A small thing", "state": "LEAD", "severity": "low"}, {"id": "leak", "title": "A leak", "state": "LEAD", "severity": "high"},
+            {"id": "shown", "title": "Shown", "state": "LEAD", "severity": "medium"}]
 
 
 class ScanTests(unittest.TestCase):
@@ -24,7 +25,7 @@ class ScanTests(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.root, self.calls, self.fail, self.areas, self.cost, self.slow, self.busy = Path(folder.name), [], {}, 3, 0.25, 0, [0, 0]
-        self.check, self.after = 0, {}  # What checking one area costs, and what fails after the first check.
+        self.answers = []  # What a person types. Without it, nobody is there.
         for change in (mock.patch.object(scan, "ROOT", self.root), mock.patch.object(scan, "run", self.fake), mock.patch.object(scan.combine, "save", lambda data, folder: (folder / "all.json").write_text(json.dumps(data))), mock.patch.object(scan.signal, "signal")):
             change.start()
             self.addCleanup(change.stop)
@@ -69,25 +70,33 @@ class ScanTests(unittest.TestCase):
             out.mkdir(parents=True, exist_ok=True)
             for file in ("run.json", "findings.json", "list.json"):
                 (out / file).write_text(json.dumps({"finished": True, "error": None}))
+        elif "--group" in words:
+            path = Path(words[3]) / "all.json"
+            path.write_text(json.dumps({**json.loads(path.read_text()), "grouped": True}))
         elif "second_opinion.py" in text:
-            opinions = self.root / "runs/hunts/my-app-abcdef1-all/opinions"
-            opinions = opinions / str(len(list(opinions.glob("*"))))
-            opinions.mkdir(parents=True)
-            new = len([call for call in self.asked("hunt.sh") if "compare" not in call]) - sum(1 for _ in opinions.parent.glob("*/area-*"))
-            for number in range(new):
-                (opinions / f"area-{number}").touch()
-            (opinions / "cost.jsonl").write_text(json.dumps({"event": "settle", "usd": self.check * new}) + "\n")
-            self.fail.update(self.after)
+            path, chosen = Path(words[3]) / "all.json", words[words.index("--only") + 1].split(",")
+            data = json.loads(path.read_text())
+            for finding in data["findings"]:
+                if finding["id"] in chosen:
+                    finding.update({"challenge": {"verdict": "holds", "severity": finding["severity"]}, **({"proof": {"proven": True}} if finding["id"] == "shown" else {})})
+            path.write_text(json.dumps(data))
         elif "combine" in words:
             Path(words[3]).mkdir(parents=True, exist_ok=True)
-            (Path(words[3]) / "all.json").write_text(json.dumps({"findings": [FINDING, {**FINDING, "title": "Shown", "proof": {"proven": True}}]}))
+            (Path(words[3]) / "all.json").write_text(json.dumps({"findings": FINDINGS}))
         return 0, "fine\n"
 
-    def go(self, *more):
+    def go(self, *more, check="all"):
         out, err = io.StringIO(), io.StringIO()
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            code = scan.main([URL, *more])
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), mock.patch.object(scan, "somebody", lambda: bool(self.answers)), mock.patch("builtins.input", self.type):
+            code = scan.main([URL, *more, *(["--check", check] if check else [])])
         return code, out.getvalue(), err.getvalue()
+
+    def type(self, question):
+        print(question)
+        answer = self.answers.pop(0)
+        if isinstance(answer, EOFError):
+            raise answer
+        return answer
 
     def asked(self, part):
         return [call for call in self.calls if part in call]
@@ -99,11 +108,11 @@ class ScanTests(unittest.TestCase):
         self.assertEqual(json.loads((self.root / "runs/scans/my-app/compare.json").read_text())["compare"], [f"- GET /my-app-abcdef1-read-0{n}: a.py:1 `check()`" for n in (1, 2, 3)])
         self.assertIn("my-app-abcdef1-read-compare", self.asked(" combine ")[0])
         self.assertIn("my-app-abcdef1-read-replay", self.asked(" combine ")[0])
-        self.assertIn("--app my-app-abcdef1", self.asked("second_opinion.py")[0])
-        self.assertIn("--limit 13.70 ", self.asked("second_opinion.py")[0])  # $15, less $1.00 for reading and $0.30 for folding repeats.
-        self.assertIn("2 findings: 1 proven, 1 more", out)
+        self.assertIn("--app my-app-abcdef1", self.asked("--only")[0])
+        self.assertIn("--limit 14.00 --only leak,shown,small ", self.asked("--only")[0])  # $15, less $1.00 for reading. The worst come first.
+        self.assertIn("3 findings: 1 proven, 2 more", out)
         self.assertIn("The fake keys are back.", out)
-        order = [next(n for n, call in enumerate(self.calls) if part in call) for part in ("clone", " known ", "use-real-keys.sh", "hunt.sh", " combine ", "second_opinion.py", "use-real-keys.sh off", "overview.py")]
+        order = [next(n for n, call in enumerate(self.calls) if part in call) for part in ("clone", " known ", "use-real-keys.sh", "hunt.sh", " combine ", "--group", "use-real-keys.sh off", "--only", "overview.py")]  # The fake keys are back before anybody chooses.
         self.assertEqual(order, sorted(order))
 
     def test_the_second_look_is_only_taken_on_request_and_also_later(self):
@@ -154,7 +163,7 @@ class ScanTests(unittest.TestCase):
         self.assertEqual(self.go()[0], 0)
         for part in ("clone", " snapshot ", "hunt.sh", "auto_setup.py", "replay.py", " combine "):
             self.assertEqual(self.asked(part), [], part)
-        self.assertEqual(len(self.asked("second_opinion.py")), 1)
+        self.assertEqual(self.asked("second_opinion.py"), [])  # All of it was checked.
 
     def test_a_lookup_that_fails_uses_the_reports_of_an_earlier_run(self):
         self.fail[" known "] = (1, "Error: GitHub could not be read: HTTP Error 403: rate limit exceeded\n")
@@ -176,8 +185,8 @@ class ScanTests(unittest.TestCase):
 
     def test_reading_stops_before_the_limit_and_goes_on_with_a_higher_one(self):
         self.areas = 30
-        self.fail["second_opinion.py"] = (3, "Not everything was checked")  # Then it does not go back to reading either.
-        code, out, _ = self.go("--limit", "5.2")  # $1.40 is left for reading, and each area costs $0.25.
+        self.fail["--only"] = (3, "Not everything was checked")
+        code, out, _ = self.go("--limit", "3.7")  # $1.40 is left for reading, and each area costs $0.25.
         first = len(self.asked("hunt.sh"))
         self.assertEqual(code, 0)
         self.assertLessEqual(first * 0.25, 1.4)
@@ -188,7 +197,7 @@ class ScanTests(unittest.TestCase):
         self.assertIn(f"cost ${first * 0.25:.2f} so far", out)
         path = self.root / "runs/hunts/my-app-abcdef1-all/all.json"
         data = json.loads(path.read_text())
-        data["findings"][0]["challenge"]["reason"] = "Asked before"
+        data["findings"][0]["challenge"] = {"verdict": "holds", "reason": "Asked before"}
         path.write_text(json.dumps(data))
         self.fail.clear()
         self.assertIn("is spent on this project already", self.go("--limit", "20")[1])
@@ -197,86 +206,85 @@ class ScanTests(unittest.TestCase):
 
     def test_areas_wait_for_the_real_cost_of_the_ones_before(self):
         self.areas, self.cost, self.slow = 9, 0.05, 0.1
-        out = self.go("--limit", "5.4", "--second-look")[1]  # At their most expensive, only three fit at once.
+        out = self.go("--limit", "3.9", "--second-look")[1]  # At their most expensive, only three fit at once.
         self.assertIn("Read 9 of 9 areas", out)
         self.assertEqual(self.busy, [0, 3])
 
-    def test_checks_that_are_paid_for_leave_room_for_reading(self):
-        self.areas, self.cost = 9, 0.25
-        self.fail["second_opinion.py"] = (3, "Not everything was checked")
-        self.assertIn("were not read", self.go("--limit", "5.2")[1])
-        paid = self.root / "runs/hunts/my-app-abcdef1-all/opinions/1/cost.jsonl"
-        paid.parent.mkdir(parents=True)
-        paid.write_text('{"event": "settle", "usd": 1.5}\n')
-        before = len(self.asked("hunt.sh"))
-        self.go("--limit", "5.4")
-        self.assertGreater(len(self.asked("hunt.sh")), before)
-        self.assertLessEqual(sum(0.25 for _ in self.asked("hunt.sh")) + 1.5, 5.4)
-
-    def spent(self):
-        return sum(json.loads(path.read_text())["usd"] for path in self.root.glob("runs/hunts/**/cost.jsonl"))
-
-    def test_money_that_checking_did_not_need_goes_back_to_reading(self):
-        self.areas, self.check = 30, 0.25
-        code, out, _ = self.go("--limit", "5.2")
-        self.assertEqual((code, len(self.asked("hunt.sh")), len(self.asked("second_opinion.py"))), (0, 7, 2))  # Five areas at first. Then two, at $0.50 for reading and checking one.
-        self.assertIn("$2.70 is left, so it reads up to 2 more areas", out)
-        self.assertIn("Not read: 23 of 30 areas", out)
-        self.assertEqual(len(self.asked(" combine ")), 2)
-        self.assertIn("my-app-abcdef1-read-replay", self.asked(" combine ")[1])
-        self.assertLessEqual(self.spent(), 5.2)
-
-    def test_a_small_rest_is_read_to_the_end_and_compared(self):
-        self.areas, self.check = 7, 0.1
-        out = self.go("--limit", "5.2")[1]
-        self.assertEqual([len([call for call in self.asked("hunt.sh") if ("compare" in call) == what]) for what in (False, True)], [7, 1])
-        self.assertIn("my-app-abcdef1-read-compare", self.asked(" combine ")[-1])
-        self.assertNotIn("Not read:", out)
-        self.assertLessEqual(self.spent(), 5.2)
-
-    def test_going_on_reading_ends_when_it_does_not_work(self):
-        for answer, words in (((1, "Traceback"), "No result: "), ((3, "HTTP 402 no credit"), "refused the requests (HTTP 402")):
-            with self.subTest(words):
-                self.setUp()
-                self.areas, self.after = 30, {"hunt.sh": answer}
-                code, out, _ = self.go("--limit", "5.2")
-                self.assertEqual(code, 0)
-                self.assertIn(words, out)
-                self.assertIn("2 findings: 1 proven", out)  # What is there is still shown.
-                self.assertIn("The fake keys are back.", out)
-                self.assertLessEqual(len(self.asked("second_opinion.py")), 2)
-
-    def agree(self, limit, before, unread, *answers):
+    def agree(self, limit, before, unread, *answers, second=False):
         """Returns the limit that comes out, what was printed and how many questions were asked. No answers means that nobody is there."""
         out, asked = io.StringIO(), mock.Mock(side_effect=answers)
         with contextlib.redirect_stdout(out), mock.patch("builtins.input", asked):
-            return scan.agree(limit, before, unread, 1.5, bool(answers)), out.getvalue(), asked.call_count
+            return scan.agree(limit, before, unread, 1.5, bool(answers), second), out.getvalue(), asked.call_count
 
     def test_a_limit_that_looks_too_low_can_be_changed_before_the_start(self):
-        limit, text, asked = self.agree(5, 0, 25, "9")
+        limit, text, asked = self.agree(5, 0, 48, "9")
         self.assertEqual((limit, asked), (9, 1))
-        self.assertIn("all of them usually costs $3 to $8.", text)
-        self.assertIn("Your limit of $5.00 may not cover everything. $9 should be enough.", text)
-        self.assertIn("$3.00 will probably not cover everything", self.agree(3, 0, 25, "")[1])
+        self.assertIn("Reading all of them usually costs $1 to $4. Then you choose what gets checked, at about $0.09 a finding.", text)
+        self.assertIn("Your limit of $5.00 may not cover that. $6 should be enough", text)
+        self.assertIn("$2.50 will probably not cover that", self.agree(2.5, 0, 48, "")[1])
         for answers, wanted in ((["", "x"], 5), (["lots", "-3", "nan", "inf", "0", " $7,50 "], 7.5), (["4"], 4)):
             with self.subTest(answers=answers):
-                self.assertEqual(self.agree(5, 0, 25, *answers)[0], wanted)
+                self.assertEqual(self.agree(5, 0, 48, *answers)[0], wanted)
         for answer in ("q", "Stop", EOFError()):
             with self.subTest(answer=answer), self.assertRaisesRegex(scan.ScanError, "Nothing was spent"):
-                self.agree(5, 0, 25, answer)
+                self.agree(5, 0, 48, answer)
 
     def test_nobody_is_asked_when_the_limit_is_fine_or_nobody_is_there(self):
-        self.assertEqual(self.agree(5, 0, 10, "q")[::2], (5, 0))  # A small project starts at once.
+        self.assertEqual(self.agree(5, 0, 25, "q")[::2], (5, 0))  # A project that fits starts at once.
         self.assertEqual(self.agree(5, 4.9, 0, "q"), (5, "", 0))  # All of it was read already.
-        limit, text, asked = self.agree(5, 0, 25)
+        limit, text, asked = self.agree(5, 0, 25, second=True)  # The second look costs as much again.
         self.assertEqual((limit, asked), (5, 0))
-        self.assertIn("may not cover everything", text)
+        self.assertIn("$2 to $4.", text)
+        self.assertIn("may not cover that", text)
 
     def test_what_is_spent_counts_in_the_guess(self):
         limit, text, _ = self.agree(5, 3, 15, "2", "9")
         self.assertEqual(limit, 9)
-        self.assertIn("the 15 that are left usually costs $2 to $4. ".strip(), text)
+        self.assertIn("the 15 that are left usually costs $0.45 to $1.", text)
         self.assertIn("not an amount above the $3.00 that is spent already", text)
+
+    def test_without_a_choice_it_only_reads_and_shows_the_list(self):
+        code, out, err = self.go(check=None)
+        self.assertEqual((code, err, self.asked("--only")), (0, "", []))
+        self.assertRegex(out, r"Nobody has checked these 3 findings yet.*bughound show my-app-abcdef1\n\n    1  high       A leak\n    2  medium     Shown\n    3  low        A small thing\n")
+        self.assertIn("about $0.09, or $0.01 if it is rated low. $14.00 is left under your limit.", out)
+        self.assertIn("--check best takes the 2 that are not rated low, for about $0.18.", out)
+        self.assertIn("Not checked: 3 findings.", out)
+        self.assertIn("The fake keys are back.", out)
+        self.assertEqual(self.go(check="2")[0], 0)  # The same command goes on from there.
+        self.assertIn("--only shown ", self.asked("--only")[0])
+        self.assertEqual((len(self.asked("hunt.sh")), len(self.asked(" combine ")), len(self.asked("--group"))), (4, 1, 1))
+        out = self.go(check=None)[1]
+        self.assertIn("    1  high       A leak\n    3  low        A small thing\n", out)  # A finding keeps its number.
+
+    def test_a_person_chooses_from_the_list(self):
+        for answers, wanted in (([""], "leak,shown"), (["best"], "leak,shown"), (["all"], "leak,shown,small"), (["3, 1"], "leak,small"), (["2 - 3"], "shown,small"), (["4", "x", "3-1", "0", "1-99", "1,,2"], "leak,shown"), (["none"], None), ([EOFError()], None)):
+            with self.subTest(answers=answers):
+                self.setUp()
+                self.answers = list(answers)
+                code, out, err = self.go(check=None)
+                self.assertEqual((code, err, self.answers), (0, "", []))
+                self.assertEqual([call.split("--only ")[1].split()[0] for call in self.asked("--only")], [wanted] if wanted else [])
+                self.assertIn("Press Enter for the 2 that are not rated low (about $0.18)", out)
+
+    def test_a_wrong_choice_is_refused_before_anything_is_spent(self):
+        for wrong in ("most", "1;2", "-1", "leak"):
+            with self.subTest(wrong):
+                code, _, err = self.go("--check=" + wrong, check=None)
+                self.assertEqual((code, self.asked("clone"), self.asked("use-real-keys.sh")), (1, [], []))
+                self.assertIn("--check takes best, all, none, or numbers", err)
+        code, out, _ = self.go(check="1,9")  # Only the list can say that there is no number 9.
+        self.assertEqual((code, self.asked("--only")), (0, []))
+        self.assertIn("'9' is not a number in the list.", out)
+
+    def test_a_list_that_could_not_be_folded_waits(self):
+        self.fail["--group"] = (1, "The list was not grouped: HTTP 500")
+        code, out, _ = self.go()
+        self.assertEqual((code, self.asked("--only")), (0, []))
+        self.assertIn("Run the same command again to go on.", out)
+        self.fail.clear()
+        self.go()
+        self.assertEqual(len(self.asked("--only")), 1)
 
     def test_the_new_limit_is_the_one_that_counts(self):
         self.areas = 30
@@ -301,7 +309,7 @@ class ScanTests(unittest.TestCase):
             self.go()
             self.go()
         self.assertEqual(len(saved), 2)  # Once for the list with the replay in it, and once to forget the opinions.
-        self.assertEqual(["challenge" in f for f in saved[1]["findings"]], [False, True])  # What was proven stays.
+        self.assertEqual(["challenge" in f for f in saved[1]["findings"]], [False, False, True])  # What was proven stays.
 
     def test_a_refused_account_stops_everything_and_can_go_on(self):
         self.areas = 30
@@ -328,7 +336,7 @@ class ScanTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("replay: The replay did not work", out)
         self.assertNotIn("replay", self.asked(" combine ")[0])
-        self.assertIn("--app", self.asked("second_opinion.py")[0])
+        self.assertIn("--app", self.asked("--only")[0])
         place = self.root / "runs/hunts/my-app-abcdef1-read-replay"
         place.mkdir()
         (place / "run.json").write_text('{"finished": false, "error": "The model wrote no usable request."}')

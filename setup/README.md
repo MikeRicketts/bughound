@@ -463,24 +463,28 @@ full setup it starts all of them with `setup/start.sh`, and nothing starts if th
 three of `docker/simple.yaml`. Containers that were running already stay up. `PROJECT` is the name
 in the list of `bughound show`, or the start of it.
 
-A scan copies the newest code, looks up public reports, sets the app up, reads all of it with DeepSeek, lets Kimi check
-and prove what it can, and updates the spreadsheet. The app only runs in containers, and nothing is sent to the project.
-It loads the real keys itself and puts the fake ones back at the end, also after a failure or Ctrl+C.
+A scan copies the newest code, looks up public reports, sets the app up, reads all of it with DeepSeek, shows you the list, lets Kimi check
+and prove the findings you pick, and updates the spreadsheet. The app only runs in containers, and nothing is sent to the project.
+It loads the real keys itself and puts the fake ones back at the end, also after a failure or Ctrl+C, and while you look at the list.
 
 Some projects keep their documentation in another repo. If the same owner has one that is named after the project, or one called
 `docs` whose description or website names the project, its texts are copied to `separate-docs/` in the copy of the code. The models
 read there what is meant to be that way. A finding cannot cite them as code. `--version` and `--blind` leave them out.
 
-Before it spends anything, it says what the project will probably cost, from the prices of earlier scans. If your limit looks too low
+Before it spends anything, it says what reading the project will probably cost, from the prices of earlier scans. If your limit looks too low
 for that, you can type another one, keep it, or stop. It is a rough guess, and with nobody at the keyboard the scan just keeps the limit. It also
 warns you when your OpenRouter credit is lower than what it may still spend.
 
-It stops before one project has cost more than $15, counted over all runs; `--limit` changes that. At first it keeps $3 of that
-for the second opinion. What the second opinion did not need goes back to reading more areas, as long as their findings can be
-checked too. Areas that no longer fit are counted at the end. Run the same command again, also with a higher limit, and it goes on
+It stops before one project has cost more than $15, counted over all runs; `--limit` changes that. While reading it keeps $1.50 of that,
+so that something can be checked. Areas that no longer fit are counted at the end. Run the same command again, also with a higher limit, and it goes on
 where it was. Files whose code could not be read are named too, on screen and on the project's page, because pages in them
 are missing from the areas. If the app cannot be set up, the findings are only checked by reading. Once it can, those are checked again
 on the running copy.
+
+Checking is the expensive part: about $0.09 a finding, or $0.01 if it is rated low. So the scan shows a numbered list first and asks which ones
+to check. Enter takes everything that is not rated low. You can also type numbers such as `1,4,7-9`, `all` or `none`. A finding keeps its
+number, so you can look at the list, and run the same command later with `--check 1,4,7-9`, `--check best` (what Enter takes) or `--check all`.
+With nobody at the keyboard and no `--check`, the scan stops after the list. What nobody checked stays on the list as unchecked.
 
 For every bug that was proven, and that nothing in the project's own guides explains, it writes a draft report and a script
 that shows the bug on a local copy: `runs/hunts/NAME-all/reports/ID.md` and `ID.py`. The report is for the app's developers and
@@ -680,7 +684,7 @@ requests to a throwaway copy made from an automatic setup, in a container withou
 may only call a finding wrong with such a test, or with the exact line of code that stops it.
 Those go to the end of the list with the reason. Nothing is deleted, and a proven bug stays
 proven. Every group of four findings has its own cap of $1.20, and usually costs $0.30 to $0.70. `--limit` caps the
-whole run ($10 if you do not say): findings that no longer fit stay unchecked, and a second run goes on with them. Findings rated low come last and go to DeepSeek, for about 1 cent each. The reviewer
+whole run ($10 if you do not say): findings that no longer fit stay unchecked, and a second run goes on with them. `--only` takes the ids of the findings to check; without it, all of them are checked. Findings rated low come last and go to DeepSeek, for about 1 cent each. The reviewer
 also sees up to two sets of requests that already worked on this copy. Before the first check, a
 cheap model folds findings that one fix would solve into one; the others are kept inside it. On its first real list, 11 findings
 from one app, it agreed with all three answers already known from testing by hand, in 4 minutes for

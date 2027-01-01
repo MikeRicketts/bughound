@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Find security bugs in an open-source web app, prove them on local copies, and look at the results.
 
-    bughound scan https://github.com/OWNER/REPO    read a project, prove what it can and write draft reports
+    bughound scan https://github.com/OWNER/REPO    read a project, let you pick what gets checked and proven, and write draft reports
     bughound show                                  every project, in the browser
     bughound show PROJECT                          the bugs of one project next to its code. PROJECT/BUG opens one bug
     bughound try                                   the projects with bugs that can be shown

@@ -3,6 +3,7 @@
 
     python3 setup/scan.py https://github.com/OWNER/REPO [--limit DOLLARS] [--notes FILE] [--no-setup]
 
+It reads everything first, shows the list, and asks which findings a second model should check and prove.
 It loads the real keys itself and always puts the fake ones back. It never spends more than the limit
 on one project ($15 if you do not say). Run the same command again to go on after a stop or with a
 higher limit: finished steps are kept. Nothing is sent to the project. The app only runs in containers.
@@ -25,6 +26,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "hunter"), str(ROOT / "setup")]
+import challenge
 import combine
 import compare
 import drafts
@@ -32,11 +34,14 @@ import llm
 import overview
 import report
 import snapshot
+import viewer
 
 CLI, AGENT = str(ROOT / "hunter/cli.py"), "bughunter-agent"
 AT_ONCE = 6
-CHECKING = 3.00  # Kept free for the second opinion while reading. What it does not need goes back to reading.
-USUAL = (0.12, 0.30)  # Dollars for one area, with setting up, reading and checking, in the six full scans up to 2026-12-31 whose findings were all checked.
+READING, SECOND = (0.03, 0.09), (0.03, 0.06)  # Dollars for one area with everything that comes before the checks, and what the second look adds. From ten full scans up to 2026-12-31.
+CHECK, CHECK_LOW = 0.09, 0.01  # Dollars for checking one finding, and one that is rated low. From the six newest of them.
+PICKS = re.compile(r"best|all|none|[0-9][0-9, -]*")
+LEVELS = ("critical", "high", "medium", None, "low")
 REFUSED = re.compile(r"HTTP 40[123]")  # An empty or refused account fails every request.
 NOTES = """There is no running copy of this app yet. Read its README first, to learn what it is for and what it shares on purpose. The people who matter are two ordinary users who do not trust each other, and a visitor without an account. If the app has roles, somebody whose role should not allow a task matters too. What a user did not share is private to that user. What the documentation describes as shared or public is not a bug, and neither is what the owner of the server can do to their own server."""
 DOCS_NOTE = f" The app's documentation has a repo of its own. A copy of it is in {snapshot.DOCS}/, which is not part of the app."
@@ -119,11 +124,6 @@ def unread(folder):
     return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else []
 
 
-def checked(name):
-    """What the second opinion has cost so far."""
-    return sum(map(overview.spent, (ROOT / "runs/hunts" / f"{name}-all").glob("opinions/*/cost.jsonl")))
-
-
 def spent(name):
     """What this project has cost so far, over all runs."""
     places = [*(ROOT / "runs/hunts").glob(f"{name}-read-*/cost.jsonl"), *(ROOT / "runs/hunts" / f"{name}-all").glob("opinions/*/cost.jsonl"), ROOT / "runs/apps" / name / "tries/cost.jsonl"]
@@ -168,18 +168,9 @@ def left_over(name, configs, second=False):
     return [config for config in configs if not read_done(place(name, config), second)]
 
 
-def room(name, configs, left, cap):
-    """How many more areas the money that is left can pay for, at what reading and checking one has cost in this project so far."""
-    done = [place(name, config) for config in configs if read_done(place(name, config))]
-    if not done or left < cap:
-        return 0
-    each = (sum(overview.spent(out / "cost.jsonl") for out in done) + checked(name)) / len(done)
-    return min(len(configs) - len(done), int(left / each) if each else len(configs))
-
-
-def read(copy, name, configs, folder, budget, cap, most=None, second=False):
-    """Read every area with the cheap model, several at a time, while the budget lasts, and no more than most new ones. Returns the result folders."""
-    refused, skipped, started, running, change = [], [], [], [], threading.Condition()
+def read(copy, name, configs, folder, budget, cap, second=False):
+    """Read every area with the cheap model, several at a time, while the budget lasts. Returns the result folders."""
+    refused, skipped, running, change = [], [], [], threading.Condition()
 
     def one(config):
         out = place(name, config)
@@ -190,10 +181,9 @@ def read(copy, name, configs, folder, budget, cap, most=None, second=False):
                 change.wait()
             if refused:
                 return out
-            if spent(name) + cap > budget or len(started) == most:
+            if spent(name) + cap > budget:
                 skipped.append(out)
                 return out
-            started.append(out)
             running.append(out)
         try:
             _, text = run(ROOT / "setup/hunt.sh", copy, out.name, config, log=folder / f"{config.stem}.log")
@@ -280,13 +270,84 @@ def merge(combined, good, known):
         combine.save(data, combined)
 
 
-def second_look(copy, name, folder, combined, ready, limit):
-    """Let the second model check what is new in the list. Returns its exit code: 0 if nothing is left to check."""
-    code, text = run(sys.executable, ROOT / "setup/second_opinion.py", copy, combined, "--limit", f"{limit:.2f}", *(["--app", name] if ready else []), log=folder / "opinion.log")
+def folded(copy, folder, combined):
+    """Fold repeats into one finding each, so that nobody has to choose between two names of one bug. Returns whether that worked."""
+    data = json.loads((combined / "all.json").read_text(encoding="utf-8"))
+    if data.get("grouped") or len(data["findings"]) < 2:
+        return True
+    code, text = run(sys.executable, ROOT / "setup/second_opinion.py", copy, combined, "--group", log=folder / "opinion.log")
+    print("  " + (text.strip().splitlines() or ["no output"])[-1][:300], flush=True)
+    return not code
+
+
+def check(copy, name, folder, combined, ready, limit, findings):
+    """Let the second model check these findings. Returns its exit code: 0 if it got to all of them."""
+    code, text = run(sys.executable, ROOT / "setup/second_opinion.py", copy, combined, "--limit", f"{limit:.2f}", "--only", ",".join(f["id"] for f in findings), *(["--app", name] if ready else []), log=folder / "opinion.log")
     print("  " + (text.strip().splitlines() or ["no output"])[-1][:300], flush=True)
     if code:
         print(f"  The check did not finish. The list is still there; run the same command to go on. See {(folder / 'opinion.log').relative_to(ROOT)}", flush=True)
     return code
+
+
+def unchecked(combined):
+    """The findings that nobody checked, the worst first, as (number, finding), and how many numbers there are. A finding keeps its number."""
+    path, findings = combined / "numbers.json", json.loads((combined / "all.json").read_text(encoding="utf-8"))["findings"]
+    numbers = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    for finding in sorted(findings, key=level):
+        numbers.setdefault(finding["id"], len(numbers) + 1)
+    path.write_text(json.dumps(numbers) + "\n", encoding="utf-8")
+    return sorted(((numbers[f["id"]], f) for f in findings if not f.get("challenge")), key=lambda row: (level(row[1]), row[0])), len(numbers)
+
+
+def level(finding):
+    """Where a finding goes in the list. One without a rating comes from plain code."""
+    return LEVELS.index(finding.get("severity") if finding.get("severity") in LEVELS else None)
+
+
+def price(findings):
+    return sum(CHECK_LOW if challenge.minor(f) else CHECK for f in findings)
+
+
+def picked(text, rows, last):
+    """The findings that somebody means: best (all that are not rated low), all, none, or numbers such as 1,4,7-9."""
+    text = text.strip().lower()
+    if text in ("best", "all", "none"):
+        return [f for _, f in rows if text == "all" or text == "best" and not challenge.minor(f)]
+    wanted = set()
+    for part in re.split(r"[,\s]+", re.sub(r"\s*-\s*", "-", text.strip(", "))):
+        found = re.fullmatch(r"([0-9]{1,4})(?:-([0-9]{1,4}))?", part)
+        if not found or not 1 <= int(found[1]) <= int(found[2] or found[1]) <= last:
+            raise ValueError(f"{part!r} is not a number in the list")
+        wanted |= set(range(int(found[1]), int(found[2] or found[1]) + 1))
+    return [f for number, f in rows if number in wanted]  # What is checked already stays as it is.
+
+
+def choose(name, combined, wanted, left, ask):
+    """Show what nobody has checked yet, and let a person say what is worth the money. Returns those findings."""
+    rows, last = unchecked(combined)
+    if not rows:
+        print("  Nothing is left to check.", flush=True)
+        return []
+    best = picked("best", rows, last)
+    print(f"  Nobody has checked these {len(rows)} findings yet, and some will be wrong. To see them next to their code: bughound show {name}\n", flush=True)
+    for number, finding in rows:
+        print(f"  {number:>3}  {finding.get('severity') or 'not rated':9}  {viewer.clean(' '.join(finding['title'].split()))[:170]}")
+    print(f"\n  Checking one costs about ${CHECK:.2f}, or ${CHECK_LOW:.2f} if it is rated low. ${left:.2f} is left under your limit.", flush=True)
+    if wanted:
+        try:
+            return picked(wanted, rows, last)
+        except ValueError as error:
+            print(f"  {error}.", flush=True)
+    while ask:
+        try:
+            answer = input("  Which ones should be checked? " + (f"Press Enter for the {len(best)} that are not rated low (about ${price(best):.2f}), or type" if best else "Press Enter for none, or type") + " numbers such as 1,4,7-9, all or none: ")
+            return picked(answer if answer.strip() else "best", rows, last)
+        except EOFError:
+            break
+        except ValueError as error:
+            print(f"  {error}.", flush=True)
+    print("  Nothing was checked. To go on, run the same command with --check and the numbers, such as --check 1,4,7-9." + (f" --check best takes the {len(best)} that are not rated low, for about ${price(best):.2f}." if best else ""), flush=True)
+    return []
 
 
 def ask_again(path):
@@ -323,17 +384,22 @@ def dollars(amount):
     return f"${amount:.0f}" if amount >= 1 else f"${amount:.2f}"
 
 
-def agree(limit, before, unread, least, ask):
-    """Say what the areas that nobody read will probably cost. If the limit looks too low for that, let a person change it.
+def somebody():
+    """Whether a person can answer a question."""
+    return sys.stdin.isatty() and sys.stdout.isatty()
+
+
+def agree(limit, before, unread, least, ask, second=False):
+    """Say what reading the rest will probably cost. If the limit looks too low for that and a few checks, let a person change it.
     Returns the limit. It is only a guess from other projects, so it never stops a scan by itself."""
     if not unread:
         return limit
-    low, high = (unread * price for price in USUAL)
+    low, high = (unread * (one + (more if second else 0)) for one, more in zip(READING, SECOND))
     enough = math.ceil(before + high + least)  # A check does not start with less than least.
-    print(f"  Reading and checking {'all of them' if not before else f'the {unread} that are left'} usually costs {dollars(low)} to {dollars(high)}.", flush=True)
+    print(f"  Reading {'all of them' if not before else f'the {unread} that are left'} usually costs {dollars(low)} to {dollars(high)}. Then you choose what gets checked, at about ${CHECK:.2f} a finding.", flush=True)
     if limit >= enough:
         return limit
-    print(f"  Your limit of ${limit:.2f} {'may not' if limit >= before + low + least else 'will probably not'} cover everything. ${enough} should be enough. With less, it does what fits, and you can go on later with a higher limit.", flush=True)
+    print(f"  Your limit of ${limit:.2f} {'may not' if limit >= before + low + least else 'will probably not'} cover that. ${enough} should be enough to read everything and check some of it. With less, it does what fits, and you can go on later with a higher limit.", flush=True)
     while ask:
         try:
             answer = input(f"  Type a new limit in dollars, press Enter to keep ${limit:.2f}, or type q to stop: ").strip().lower()
@@ -360,6 +426,8 @@ def scan(options):
         raise ScanError("The test suite is running. Wait until it is done.")
     if options.version and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,60}", options.version):
         raise ScanError("A version is the name of a tag, such as v1.2.0.")
+    if options.check and not PICKS.fullmatch(options.check.strip().lower()):
+        raise ScanError("--check takes best, all, none, or numbers from the list, such as 1,4,7-9.")
     folder = ROOT / "runs/scans" / "-".join([name, *([re.sub(r"[^a-z0-9]+", "-", options.version.lower())] if options.version else []), *(["blind"] if options.blind else [])])
     folder.mkdir(parents=True, exist_ok=True)
     print(f"1. Copy {url}" + (f" at {options.version}" if options.version else ""), flush=True)
@@ -386,12 +454,11 @@ def scan(options):
         caps["read_cheap"] += roles["recheck"]["cap_usd"]  # The same hunt runs both.
     before = spent(name)
     least = roles["challenge"]["cap_usd"] + caps["group"]  # Without this much, nothing can be checked.
-    checking = max(CHECKING - checked(name), least)  # Checks of an earlier run are paid for.
     done = options.no_setup or (ROOT / "runs/apps" / name / "hunt.json").is_file()
     listed = options.no_setup or (ROOT / "runs/hunts" / f"{name}-read-replay/run.json").is_file()
     print(f"  {len(configs)} areas." + (f" ${before:.2f} is spent on this project already." if before else ""), flush=True)
-    options.limit = agree(options.limit, before, len(left_over(name, configs, options.second_look)), least, sys.stdin.isatty() and sys.stdout.isatty())
-    budget = options.limit - checking - (0 if done else caps["setup"]) - (0 if listed else caps["requests"])  # What is left for reading.
+    options.limit = agree(options.limit, before, len(left_over(name, configs, options.second_look)), least, somebody(), options.second_look)
+    budget = options.limit - least - (0 if done else caps["setup"]) - (0 if listed else caps["requests"])  # What is left for reading.
     print(f"  It stops before this project has cost more than ${options.limit:.2f}.", flush=True)
     if missed := unread(folder):
         print(f"  {len(missed)} files could not be read, so pages in them may be missing from the areas:", flush=True)
@@ -425,30 +492,27 @@ def scan(options):
         elif only_read.exists():
             ask_again(combined / "all.json")
             only_read.unlink()
-        print("3. A second model checks the findings" + (" and proves what it can" if ready else ". It can only read, because the app was not set up"), flush=True)
-        code = second_look(copy, name, folder, combined, ready, options.limit - spent(name) - caps["group"])
-        while not code and (more := room(name, configs, options.limit - least - spent(name), caps["read_cheap"])):  # Checking often costs less than was kept for it.
-            print(f"  ${options.limit - spent(name):.2f} is left, so it reads up to {more} more areas and checks those too", flush=True)
-            before = len(left_over(name, configs))
-            try:
-                good = read(copy, name, configs, folder, options.limit - least, caps["read_cheap"], more, options.second_look)
-            except ScanError as error:  # The list so far is worth showing.
-                print(f"  {error}", flush=True)
-                break
-            good += [out for out in (compared(copy, name, folder, configs, options.limit - least, caps["compare"]), tried) if out]
-            merge(combined, good, known)
-            code = second_look(copy, name, folder, combined, ready, options.limit - spent(name) - caps["group"])
-            if len(left_over(name, configs)) == before:  # Every try failed, and the next one would too.
-                break
+        whole = folded(copy, folder, combined)
     finally:
-        keys(False)
+        keys(False)  # Also while somebody thinks about the list.
+    print("3. Choose what gets checked", flush=True)
+    chosen = choose(name, combined, options.check, options.limit - spent(name), somebody()) if whole else print("  The list could not be sorted out yet. Run the same command again to go on.", flush=True)
+    if chosen:
+        print(f"4. A second model checks {len(chosen)} finding{'' if len(chosen) == 1 else 's'}" + (" and proves what it can" if ready else ". It can only read, because the app was not set up"), flush=True)
+        try:
+            keys(True)
+            check(copy, name, folder, combined, ready, options.limit - spent(name), chosen)
+        finally:
+            keys(False)
     if options.blind:
         (combined / "blind").touch()  # A test of the tool. It does not belong in the list of projects.
     (combined / "unread.json").write_text(json.dumps(missed) + "\n", encoding="utf-8")  # For the page of this project.
-    print("4. Results", flush=True)
+    print("5. Results", flush=True)
     print("\n".join(results(combined / "all.json")), flush=True)
     if missed:
         print(f"Not covered: {len(missed)} files that could not be read. They are listed above and on the project's page.", flush=True)
+    if rest := unchecked(combined)[0]:
+        print(f"Not checked: {len(rest)} finding{'' if len(rest) == 1 else 's'}. To check more, run the same command with --check and their numbers.", flush=True)
     if rest := left_over(name, configs):
         print(f"Not read: {len(rest)} of {len(configs)} areas. Run the same command with a higher --limit to read them too.", flush=True)
     print(f"This project has cost ${spent(name):.2f} so far.", flush=True)
@@ -472,6 +536,7 @@ def main(arguments=None):
     parser.add_argument("--notes", type=Path, help="text file that tells the hunters what the app is and who matters")
     parser.add_argument("--version", help="a tag of the project instead of its newest code")
     parser.add_argument("--blind", action="store_true", help="to test the tool on an old version: do not look up public reports, and stay out of the spreadsheet")
+    parser.add_argument("--check", metavar="WHICH", help="what the second model checks, without a question: best (all that are not rated low), all, none, or numbers from the list, such as 1,4,7-9")
     parser.add_argument("--second-look", action="store_true", help="also let the reader look again at everything it dismissed. About twice the price of reading, and it also works after a scan")
     parser.add_argument("--no-setup", action="store_true", help="only read, without a running copy")
     for sign in (signal.SIGTERM, signal.SIGHUP):  # So that the fake keys come back, also when somebody closes the window.

@@ -322,6 +322,7 @@ class ChallengeTests(unittest.TestCase):
 
     def test_low_findings_come_last_and_go_to_the_cheap_model(self):
         self.assertEqual(second_opinion.waiting([finding(1, challenge={"verdict": "holds"}), finding(2, severity="low"), finding(3)]), [1, 2])
+        self.assertEqual(second_opinion.waiting([{"id": "a"}, {"id": "b"}, {"id": "c", "challenge": {"verdict": "holds"}}], ["b", "c", "d"]), [1])  # Only what somebody chose.
         findings = [finding(1, severity="low"), finding(2), finding(3, severity="low", type="idor"), finding(4, severity="low")]
         self.assertEqual(self.groups(findings), [("kimi", [1]), ("deepseek", [0, 2, 3])])  # Also if it is about other people's data.
         self.assertEqual(self.groups(findings, limit=0.5), [("deepseek", [0, 2, 3])])  # Too little is left for the others.

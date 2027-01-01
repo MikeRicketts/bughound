@@ -21,8 +21,9 @@ flowchart LR
   A[GitHub address] --> B[Cheap model reads every part of the code]
   A --> C[Private copies with test accounts]
   C --> D[Plain code repeats normal requests as other users]
-  B --> E[Second model argues against each finding and writes a test]
-  D --> E
+  B --> P[You pick the findings worth checking]
+  D --> P
+  P --> E[Second model argues against each one and writes a test]
   E --> F{Plain code runs the test on two fresh copies}
   F -- shown --> G[Report and script for a person]
   F -- not shown --> H[Listed as unproven, with the reason]
@@ -35,8 +36,9 @@ flowchart LR
    If the project keeps its documentation in a repo of its own, the models can look things up there too.
 3. **Repeat.** Plain code sends every ordinary request again as another user and as a visitor, to
    catch missing access checks.
-4. **Check.** Kimi, a model from another company, argues against every finding rated medium or higher
-   and writes a test for those that hold up. DeepSeek checks the low ones.
+4. **Check.** Reading is cheap and checking is not, so you see the list first and pick what gets
+   checked. Enter takes everything that isn't rated low. Kimi, a model from another company, argues
+   against each of those and writes a test for the ones that hold up. DeepSeek checks the low ones.
 5. **Prove.** Plain code runs that test on two fresh copies.
 6. **Report.** Each proven bug gets a draft report and a short script that shows it. A person decides
    what to send.
@@ -148,7 +150,8 @@ more to look at the results:
 ```
 
 A scan stops before a project costs more than $15, and `--limit` changes that. Before it spends
-anything, it says what the project will probably cost, and lets you change a limit that looks too low.
+anything, it says what reading the project will probably cost, and lets you change a limit that looks
+too low. Then it shows what it found, and only the findings you pick are checked, for about $0.09 each.
 
 ## What building it taught me
 

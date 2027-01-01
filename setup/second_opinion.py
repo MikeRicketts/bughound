@@ -125,9 +125,9 @@ def about(app):
     return accounts, {"notes": f"{passed[-1]['notes'].strip()}\n\n{jobs} {MAIL if sends_mail(accounts) else NO_MAIL}" + (f"\n\n{SIGN_IN}" if sends_mail(accounts, ":1026") else ""), "names": names}
 
 
-def waiting(findings):
-    """Positions of the findings that still need an opinion."""
-    return [n for n, finding in enumerate(findings) if not finding.get("challenge")]
+def waiting(findings, only=None):
+    """Positions of the findings that still need an opinion, or of those among them that somebody chose."""
+    return [n for n, finding in enumerate(findings) if not finding.get("challenge") and (only is None or finding.get("id") in only)]
 
 
 def fold(data, folder):
@@ -135,6 +135,9 @@ def fold(data, folder):
     place, before = f"/work/group-{secrets.token_hex(4)}", len(data["findings"])
     auto_setup.agent("sh", "-c", 'mkdir "$1" && cat > "$1/claims.json"', "_", place, input=json.dumps({"findings": data["findings"]}).encode(), check=True)
     done = auto_setup.agent("python3", auto_setup.CLI, "group", f"{place}/run", f"{place}/claims.json", capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    paid = folder / "opinions" / place.rsplit("/", 1)[1]
+    paid.mkdir(parents=True)
+    (paid / "cost.jsonl").write_bytes(auto_setup.agent("cat", f"{place}/run/cost.jsonl", capture_output=True).stdout)  # It counts for the limit too.
     answer = json.loads(done.stdout.splitlines()[-1]) if done.returncode == 0 and done.stdout.strip() else {"summary": {"finished": False, "error": done.stderr[-300:], "usd": 0}}
     if not answer["summary"]["finished"]:
         print(f"The list was not grouped: {answer['summary'].get('error') or answer['summary'].get('stopped')}", file=sys.stderr)
@@ -153,6 +156,7 @@ def main():
     parser.add_argument("--app", help="name in runs/apps of a copy made by auto_setup.py")
     parser.add_argument("--role", choices=("challenge", "challenge_other"), help="choose the model instead of using another one than the finder")
     parser.add_argument("--limit", type=float, default=10, help="never spend more than this many dollars; what no longer fits stays unchecked (default: 10)")
+    parser.add_argument("--only", metavar="IDS", help="check only the findings with these ids, with a comma between them")
     parser.add_argument("--group", action="store_true", help="only fold repeats, without checking anything")
     parser.add_argument("--rerun", action="store_true", help="repeat the saved proofs on --app, without a model")
     options = parser.parse_args()
@@ -176,7 +180,7 @@ def main():
         return 1
     if options.group:
         return 0
-    chosen = waiting(data["findings"])
+    chosen = waiting(data["findings"], options.only and options.only.split(","))
     if not chosen:
         print("Nothing is left to check.")
         return 0

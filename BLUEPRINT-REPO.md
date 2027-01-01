@@ -49,14 +49,17 @@ repo @ pinned commit
       |     REPLAY   every ordinary request again, as another      DeepSeek writes the list,
       |        |     user and as a visitor                         code does the rest
       v        |
-  READ       one area at a time, all bug types, then a second      DeepSeek
-      |      look at what was dismissed
+  READ       one area at a time, all bug types, and a second       DeepSeek
+      |      look at what was dismissed, if asked for
       v        |
   COMPARE    places that do the same job                           DeepSeek
       |        |
       v        v
   COMBINE    one ranked list, public reports marked,               code, DeepSeek for repeats
       |      repeats folded
+      v
+  CHOOSE     which findings are worth the price of a check         a person
+      |
       v
   CHECK      argue against each finding and write a test for it    Kimi (DeepSeek for the low ones)
       |
@@ -363,7 +366,7 @@ Measured, not estimated. Twelve scans, ten of Python apps and two of Node apps, 
 - The size of the app decides the reading cost. The number of findings decides the checking cost.
 - The $0.49 scan was of an app that the tool had been improved on. The $9.87 one had 77 findings to check, and parts of it ran more than once.
 
-**Limits.** Before it spends anything, `setup/scan.py` says what the project will probably cost, at $0.12 to $0.30 an area, and a person can change a limit that looks too low. What checking did not need goes back to reading. It stops before a project has cost more than $15 over all runs; `--limit` changes that. Each step also has its own cap in `hunter/config.json`: $0.30 per area for reading, $0.20 for the second look, $1.20 for every four findings checked. A hunt with proofs stops at $3, and one run folder at $5. Code estimates each call before sending it and refuses any that would pass a cap. The caps are there to stop a run that is stuck, not to end a normal one.
+**Limits.** Before it spends anything, `setup/scan.py` says what reading the project will probably cost, at $0.03 to $0.09 an area, and a person can change a limit that looks too low. Then it shows the list, and a person picks what gets checked, at about $0.09 a finding, or $0.01 if it is rated low. With nobody at the keyboard it stops after the list, unless `--check` says what to check. It stops before a project has cost more than $15 over all runs; `--limit` changes that. Each step also has its own cap in `hunter/config.json`: $0.30 per area for reading, $0.20 for the second look, $1.20 for every four findings checked. A hunt with proofs stops at $3, and one run folder at $5. Code estimates each call before sending it and refuses any that would pass a cap. The caps are there to stop a run that is stuck, not to end a normal one.
 
 Prices per 1M tokens (input / cached / output):
 
