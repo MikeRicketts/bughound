@@ -182,6 +182,20 @@ class AutoSetupTests(unittest.TestCase):
         self.assertEqual([sorted(line) for line in sent], [["accounts", "app", "notes"]] * 2 + [["summary"]])
         self.assertIn("login failed", (self.root / "run/transcript.jsonl").read_text())
 
+    def test_a_model_that_only_reads_is_told_to_try_and_keeps_turns_for_it(self):
+        one, words = call("try_setup", app={}, accounts=ACCOUNTS, notes="n"), "You have not called try_setup yet"
+        reads = [reply(calls=[call("search", pattern=f"word{i}")]) for i in range(140)]
+
+        def told():
+            lines = [json.loads(line) for line in (self.root / "run/transcript.jsonl").read_text().splitlines()]
+            return [m["content"].split(".")[0] for line in lines if (m := line.get("message") or {}).get("role") == "user" and words in m["content"]]
+        passed, _ = self.talk([*reads[:40], reply(calls=[one]), *reads[40:80], reply(calls=[one]), reply("Done.")], [{"ok": False, "text": "no", "left": 2}, {"ok": True, "text": "It passed.", "left": 1}])
+        self.assertEqual((passed, told()), (True, ["You have used 37 of 130 turns"]))
+        __import__("shutil").rmtree(self.root / "run")
+        (self.root / "cost.jsonl").unlink()
+        passed, sent = self.talk(reads, [])
+        self.assertEqual((passed, told(), sent[-1]["summary"]["stopped"]), (False, [f"You have used {turn} of 130 turns" for turn in (37, 52, 72)], "turn limit"))
+
     def test_what_already_passed_counts_whatever_comes_after(self):
         one, kept = call("try_setup", app={}, accounts=ACCOUNTS, notes="n"), {"ok": False, "kept": True, "text": "It passed. One thing is missing.", "left": 1}
         for replies, answers, reason in (([call("give_up", reason="It needs HTTPS.")], [], "It needs HTTPS."), ([one], [{"ok": False, "text": "no", "left": 0}], None), ([one], [{"ok": True, "text": "It passed.", "left": 0}], None)):

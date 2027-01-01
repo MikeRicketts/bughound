@@ -111,12 +111,12 @@ def old_results(messages):
     return removable if saved * 4 >= len(json.dumps(messages, ensure_ascii=False)) else []
 
 
-def run(client, role, start, tools, folder, max_turns=80, max_seconds=3600, clock=time.monotonic, missing=None, behind=None, done=None, final=None):
+def run(client, role, start, tools, folder, max_turns=80, max_seconds=3600, clock=time.monotonic, missing=None, behind=None, done=None, final=None, nudge_at=NUDGE_AT):
     """Run until the model finishes or a limit stops it. Call again to resume.
 
     start is the opening messages. missing() returns what is left to do, or None. While it
     returns something the model is told to carry on, and the run does not count as finished.
-    behind() returns what should have been started by now, or None. It is asked early in the run.
+    behind() returns what should have been started by now, or None. It is asked at the parts of the turns in nudge_at.
     final holds the names of the tools that still work when a limit ends the run while missing() returns something, and what to do with them.
     Without it, a run that reads or tests until its limit leaves nothing for what was paid.
     done() says that nothing is left, so that no reply is paid for that only says so. Returns the summary saved in folder/run.json.
@@ -201,7 +201,7 @@ def run(client, role, start, tools, folder, max_turns=80, max_seconds=3600, cloc
             if (ended or log.closing is not None) and not closing():
                 stopped, error = ended or "cost limit", why
                 break
-            if behind and log.closing is None and not log.warned and log.nudged < len(NUDGE_AT) and log.turns >= max_turns * NUDGE_AT[log.nudged] and (text := behind()):
+            if behind and log.closing is None and not log.warned and log.nudged < len(nudge_at) and log.turns >= max_turns * nudge_at[log.nudged] and (text := behind()):
                 log.message({"role": "user", "content": f"You have used {log.turns} of {max_turns} turns. {text}"}, elapsed(), nudge=True)
             spent, limit = client.ledger.spent(group), settings.get("cap_usd")
             # Requests have their own cap, and a retry uses one too, so they can run out before the turns do.

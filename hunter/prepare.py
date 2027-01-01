@@ -15,11 +15,13 @@ from tools import FileTools, Tool, ToolError
 
 PROMPTS = Path(__file__).resolve().parents[1] / "prompts"
 MAX_TRY_BYTES = 60_000
+# Most setups that work try something by turn 40. Left alone, some models read until the limit and then have no turns left to fix errors.
+LIMITS = {"max_turns": 130, "nudge_at": (0.28, 0.4, 0.55)}
 
 
 class Attempts:
     def __init__(self, send=sys.stdout, answers=sys.stdin):
-        self.send, self.answers, self.done, self.kept, self.reason = send, answers, None, False, None
+        self.send, self.answers, self.done, self.kept, self.reason, self.tried = send, answers, None, False, None, False
 
     def _ask(self, message):
         line = json.dumps(message)
@@ -34,6 +36,7 @@ class Attempts:
     def try_setup(self, app, accounts, notes):
         if self.done:
             raise ToolError("the setup has already ended")
+        self.tried = True
         answer = self._ask({"app": app, "accounts": accounts, "notes": notes})
         self.kept = self.kept or answer.get("kept", False)  # It works, but something can still be added.
         if answer["ok"] or answer["left"] <= 0:
@@ -53,6 +56,10 @@ class Attempts:
         if self.kept and not self.done:
             return "Connect the sign-in service and call try_setup, or call give_up with the reason why it cannot be connected."
         return None if self.done else "The app is not set up yet. Call try_setup, or give_up if it cannot work."
+
+    def behind(self):
+        return None if self.tried or self.done else ("You have not called try_setup yet. Stop reading and call it now with what you know. The error shows what is really missing, "
+                                                     "a mistake that is found before anything runs costs no try, and fixing errors needs the turns that are left.")
 
     def tools(self):
         return [Tool("try_setup", "Install the app, start it and send the requests. Returns what went wrong, or that it passed.", self.try_setup,
@@ -80,7 +87,7 @@ def run(client, snapshot, folder, send=sys.stdout, answers=sys.stdin):
     attempts = Attempts(send, answers)
     start = [{"role": "system", "content": prompt(language(snapshot))},
              {"role": "user", "content": "Set up this project. Start with its README, then how it starts, signs people up and signs them in."}]
-    summary = loop.run(client, "setup", start, [*FileTools(snapshot).tools(), *attempts.tools()], folder, max_turns=90, missing=attempts.missing)
+    summary = loop.run(client, "setup", start, [*FileTools(snapshot).tools(), *attempts.tools()], folder, missing=attempts.missing, behind=attempts.behind, **LIMITS)
     summary["result"] = attempts.done or ("passed" if attempts.kept else summary["stopped"])
     if attempts.reason:
         summary["left_out"] = attempts.reason
