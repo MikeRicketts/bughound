@@ -11,7 +11,7 @@ import map as mapper
 from prove import BUG_TYPES, MAX_DRAFTS, ProofTools
 from tools import FileTools
 
-PROMPT = Path(__file__).resolve().parents[1] / "prompts/hunt.md"
+PROMPTS = Path(__file__).resolve().parents[1] / "prompts"
 MAX_ENTRIES, MAX_README, MAX_TREE = 300, 8000, 200
 AREA_LIMITS = {"max_turns": 120, "max_seconds": 5400}  # Room to test everything; the cost cap still applies.
 FRESH_LIMITS = {"max_turns": 80, "max_seconds": 2700}
@@ -26,7 +26,6 @@ Do not repeat its tests. Read the code yourself, look where it did not look, and
 First write down at least {suspicions} suspicions of your own with `note_suspicion`. Then send at least {tests} new tests with `run_proof`, and settle each suspicion with `settle_suspicion`. You have {tries} tries.
 
 {notes}"""
-READING = """This is a review by reading only. There is no running copy of the app, so `run_proof` does not exist here and nothing can be proved. Ignore what your instructions say about sending tests. Follow the code as far as it goes instead, and save every bug you can explain with `record_finding`. Say in `missing` what a test would have to show."""
 RECHECK = """
 
 ## You are the second reader
@@ -51,6 +50,11 @@ RECHECK_LIMITS = {"max_turns": 80, "max_seconds": 2400}
 READ_LIMITS = {"max_turns": 160, "max_seconds": 3600}  # A cheap model takes many small turns; the cost cap still applies.
 ROLES = ("hunt", "read", "read_cheap", "compare")
 RANKS = {"high": 0, "medium": 1, "low": 2, "unranked": 3}
+
+
+def instructions(reading=False):
+    """The same bugs for everybody, and then how to test, or how to work without a running copy. A reader never hears about tests it cannot run."""
+    return "\n".join((PROMPTS / name).read_text(encoding="utf-8") for name in ("bugs.md", "read.md" if reading else "hunt.md"))
 
 
 def load_config(path):
@@ -97,7 +101,8 @@ def area_lines(found, area, reading=False, code=None):
         lines += [f"First read the code and write down at least {noted} suspicions with `note_suspicion`: places where the code takes something for granted that an attacker might control. "
                   + ("" if reading else "You cannot test before that. ") + "Settle each one with `settle_suspicion`. If you cannot settle a suspicion, save it as a lead instead of dropping it.", ""]
     if reading:
-        lines += ["Close every entry point below with `close_entry`. You cannot finish before that.", ""]
+        lines += ["Close every entry point below with `close_entry`, as you go and not at the end. Quote the line that protects it, or name the finding you saved for it. "
+                  "A login check does not protect against another logged-in user. You cannot finish before all are closed.", ""]
     else:
         lines += [f"Send at least {area.get('min_tests', coverage.DEFAULT_TESTS)} different tests with `run_proof`, and close every entry point below with `close_entry`. "
               f"You cannot finish before that. In this area you have {tries} tries in total."
@@ -125,11 +130,11 @@ def opening(snapshot, notes="", area=None, extra="", reading=False):
     readme = next((p for p in sorted(root.iterdir()) if p.is_file() and p.name.lower().startswith("readme")), None)
     about = readme.read_text(encoding="utf-8", errors="replace")[:MAX_README] if readme else "There is no README."
     task = "\n".join([
-        "Review this app.", "", "## Notes for testing this app", "", *([READING, ""] if reading else []), notes or "None. Proofs are not set up, so record leads only.",
+        "Review this app.", "", "## Notes about this app" if reading else "## Notes for testing this app", "", notes or "None. Proofs are not set up, so record leads only.",
         "", loop.UNTRUSTED.strip(), "", *(area_lines(found, area, reading, FileTools(snapshot).code()) if area else
                                           ["## Entry points", "", *(lines or ["None were found by the script. Look for them yourself."])]),
         "", "## Top folder", "", *tree, "", "## README", "", about]) + extra
-    return [{"role": "system", "content": PROMPT.read_text(encoding="utf-8")}, {"role": "user", "content": task}]
+    return [{"role": "system", "content": instructions(reading)}, {"role": "user", "content": task}]
 
 
 def run(client, snapshot, folder, cases=None, notes="", role="hunt", area=None, **options):
@@ -170,10 +175,10 @@ def recheck(client, snapshot, folder, notes, area, tools, covered, first, option
     folder = Path(folder) / "recheck"
     saved = folder / "opening.json"
     if not saved.exists():
-        task = "\n".join(["## Notes about this app", "", READING, "", notes, "", f"The area is {', '.join(area['files'])}."]) + RECHECK.format(listed=loop.UNTRUSTED + covered.dismissed())
+        task = "\n".join(["## Notes about this app", "", notes, "", f"The area is {', '.join(area['files'])}."]) + RECHECK.format(listed=loop.UNTRUSTED + covered.dismissed())
         folder.mkdir(parents=True, exist_ok=True)
         temporary = saved.with_suffix(".tmp")
-        temporary.write_text(json.dumps([{"role": "system", "content": PROMPT.read_text(encoding="utf-8")}, {"role": "user", "content": task}]), encoding="utf-8")
+        temporary.write_text(json.dumps([{"role": "system", "content": instructions(reading=True)}, {"role": "user", "content": task}]), encoding="utf-8")
         temporary.replace(saved)
     second = loop.run(client, "recheck", json.loads(saved.read_text(encoding="utf-8")), tools, folder, missing=covered.missing_recheck, behind=covered.behind_recheck, **{**RECHECK_LIMITS, **options})
     # A second look that stops at a limit is worth less, but the first reading still counts. A refusal by the account must be seen.

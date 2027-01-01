@@ -106,7 +106,7 @@ def run(client, snapshot, folder, notes, lines, role="compare", **options):
     pairs, shown = Compare(files, proofs, folder, len(lines)), "\n".join(lines)
     if len(shown) > MAX_LIST:
         shown = shown[:MAX_LIST].rsplit("\n", 1)[0] + "\n- The list goes on. Look for the rest with search."
-    task = "\n".join(["## Notes about this app", "", hunt.READING, "", notes]) + TASK + loop.UNTRUSTED + shown
-    start = [{"role": "system", "content": hunt.PROMPT.read_text(encoding="utf-8")}, {"role": "user", "content": task}]
+    task = "\n".join(["## Notes about this app", "", notes]) + TASK + loop.UNTRUSTED + shown
+    start = [{"role": "system", "content": hunt.instructions(reading=True)}, {"role": "user", "content": task}]
     summary = loop.run(client, role, start, files.tools() + proofs.tools() + pairs.tools(), folder, missing=pairs.missing, behind=pairs.behind, **{**LIMITS, **options})
     return {**summary, "coverage": f"Compared {len(pairs.pairs)} pairs of places that do the same job. {sum(pair['result'] == 'lead' for pair in pairs.pairs)} of them became leads."}

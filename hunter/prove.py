@@ -4,6 +4,7 @@ The verifier alone decides whether a finding is reproduced. Nothing here can set
 """
 from __future__ import annotations
 
+from dataclasses import replace
 import http.client
 import json
 import os
@@ -298,7 +299,7 @@ class ProofTools:
                                 "description": "What a developer must set up on a new install before your requests: which accounts and records, owned by whom, shared how"}},
                  ("idea", "bug_type", "title", "entry_point", "attacker_needs", "impact", "trace", "confidence")),
         ]
-        return listed if self.cases else listed[-1:]  # Without cases nothing can run, so only findings can be saved.
+        return listed if self.cases else [replace(listed[-1], description="Save a finding as soon as you can explain it. Use the same idea again to correct it.")]  # Without cases nothing can run, so only findings can be saved.
 
     @staticmethod
     def _idea(idea):

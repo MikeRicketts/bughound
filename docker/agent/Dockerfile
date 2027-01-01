@@ -7,6 +7,6 @@ COPY --chmod=0555 docker/agent/placeholder.py /opt/bughunter/placeholder.py
 # Only what a hunt needs. The verifier's and manager's code is left out.
 COPY --chmod=0444 hunter/cli.py hunter/hunt.py hunter/prove.py hunter/tools.py hunter/calls.py hunter/loop.py hunter/llm.py hunter/map.py hunter/slow.py hunter/coverage.py hunter/compare.py hunter/combine.py hunter/prepare.py hunter/challenge.py hunter/confirm.py hunter/group.py hunter/listing.py hunter/routes.py \
   hunter/snapshot.py hunter/report.py hunter/config.json /opt/bughunter/hunter/
-COPY --chmod=0444 prompts/hunt.md prompts/setup.md prompts/setup-python.md prompts/setup-node.md prompts/challenge.md prompts/group.md prompts/replay.md /opt/bughunter/prompts/
+COPY --chmod=0444 prompts/bugs.md prompts/hunt.md prompts/read.md prompts/setup.md prompts/setup-python.md prompts/setup-node.md prompts/challenge.md prompts/group.md prompts/replay.md /opt/bughunter/prompts/
 USER 10001:10001
 CMD ["python3", "/opt/bughunter/placeholder.py"]

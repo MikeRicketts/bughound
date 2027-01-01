@@ -179,7 +179,10 @@ class HuntTests(unittest.TestCase):
         names = {tool["function"]["name"] for tool in sent[0]["tools"]}
         self.assertTrue({"record_finding", "close_entry", "note_suspicion"} <= names)
         self.assertFalse({"run_proof", "read_logs", "close_rule"} & names)
-        self.assertIn("reading only", sent[0]["messages"][1]["content"])
+        told = json.dumps([sent[0]["messages"][:2], sent[0]["tools"]])
+        self.assertIn("There is no running copy of the app here", told)
+        self.assertNotRegex(told, "run_proof|planted secret|\\{payload\\}|working draft")  # A reader hears nothing about tests it cannot run.
+        self.assertIn("run_proof", hunt.instructions())
         refused = [m["content"] for m in sent[-1]["messages"] if m.get("role") == "tool" and m["content"].startswith("[Refused")]
         self.assertEqual(len(refused), 2, refused)  # The test, and the claim that something was tested.
         self.assertEqual({item["result"] for item in covered["closed"].values()}, {"lead"} if count else set())

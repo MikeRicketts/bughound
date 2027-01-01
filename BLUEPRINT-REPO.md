@@ -515,7 +515,7 @@ Five cases is a weak filter: even a tool with only a 20% chance of finding each 
 ```text
 hunter/                  the modules in Section 3
 hunter/config.json       model roles, prices, limits
-prompts/                 hunt.md, challenge.md, group.md, replay.md, setup.md, and a part for Python and for Node
+prompts/                 bugs.md, hunt.md, read.md, challenge.md, group.md, replay.md, setup.md, and a part for Python and for Node
 docker/                  one Dockerfile per container we write, compose.yaml, the practice apps (cases/)
 docker/kit/              starts any Python or Node app with practice accounts, for set-up, replay and proofs
 setup/                   the scan and its stages, distro setup scripts, firewall rules

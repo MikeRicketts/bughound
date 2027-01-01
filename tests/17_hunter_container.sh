@@ -3,7 +3,7 @@
 TEST_NAME="Hunter in its container, with a scripted model and the real verifier"
 source "$(dirname "$0")/lib.sh"
 
-require_files hunter/hunt.py hunter/prove.py prompts/hunt.md setup/hunt.sh tests/hunter_container.py || finish
+require_files hunter/hunt.py hunter/prove.py prompts/bugs.md prompts/hunt.md prompts/read.md setup/hunt.sh tests/hunter_container.py || finish
 require_running bughunter-agent bughunter-verifier bughunter-manager || finish
 
 LOCAL="$(mktemp -d)"
