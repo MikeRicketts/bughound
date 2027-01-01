@@ -24,6 +24,7 @@ class ScanTests(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.root, self.calls, self.fail, self.areas, self.cost, self.slow, self.busy = Path(folder.name), [], {}, 3, 0.25, 0, [0, 0]
+        self.check, self.after = 0, {}  # What checking one area costs, and what fails after the first check.
         for change in (mock.patch.object(scan, "ROOT", self.root), mock.patch.object(scan, "run", self.fake), mock.patch.object(scan.combine, "save", lambda data, folder: (folder / "all.json").write_text(json.dumps(data))), mock.patch.object(scan.signal, "signal")):
             change.start()
             self.addCleanup(change.stop)
@@ -67,6 +68,15 @@ class ScanTests(unittest.TestCase):
             out.mkdir(parents=True, exist_ok=True)
             for file in ("run.json", "findings.json", "list.json"):
                 (out / file).write_text(json.dumps({"finished": True, "error": None}))
+        elif "second_opinion.py" in text:
+            opinions = self.root / "runs/hunts/my-app-abcdef1-all/opinions"
+            opinions = opinions / str(len(list(opinions.glob("*"))))
+            opinions.mkdir(parents=True)
+            new = len([call for call in self.asked("hunt.sh") if "compare" not in call]) - sum(1 for _ in opinions.parent.glob("*/area-*"))
+            for number in range(new):
+                (opinions / f"area-{number}").touch()
+            (opinions / "cost.jsonl").write_text(json.dumps({"event": "settle", "usd": self.check * new}) + "\n")
+            self.fail.update(self.after)
         elif "combine" in words:
             Path(words[3]).mkdir(parents=True, exist_ok=True)
             (Path(words[3]) / "all.json").write_text(json.dumps({"findings": [FINDING, {**FINDING, "title": "Shown", "proof": {"proven": True}}]}))
@@ -146,18 +156,21 @@ class ScanTests(unittest.TestCase):
 
     def test_reading_stops_before_the_limit_and_goes_on_with_a_higher_one(self):
         self.areas = 30
+        self.fail["second_opinion.py"] = (3, "Not everything was checked")  # Then it does not go back to reading either.
         code, out, _ = self.go("--limit", "5.2")  # $1.40 is left for reading, and each area costs $0.25.
         first = len(self.asked("hunt.sh"))
         self.assertEqual(code, 0)
         self.assertLessEqual(first * 0.25, 1.4)
         self.assertGreater(first, 3)
         self.assertIn(f"{30 - first} of 30 areas were not read", out)
+        self.assertIn(f"Not read: {30 - first} of 30 areas. Run the same command with a higher --limit", out)
         self.assertEqual([call for call in self.asked("hunt.sh") if "compare" in call], [])
         self.assertIn(f"cost ${first * 0.25:.2f} so far", out)
         path = self.root / "runs/hunts/my-app-abcdef1-all/all.json"
         data = json.loads(path.read_text())
         data["findings"][0]["challenge"]["reason"] = "Asked before"
         path.write_text(json.dumps(data))
+        self.fail.clear()
         self.assertIn("is spent already", self.go("--limit", "20")[1])
         self.assertEqual((len(self.asked("hunt.sh")), len(self.asked(" combine "))), (31, 2))
         self.assertEqual(json.loads(path.read_text())["findings"][0]["challenge"]["reason"], "Asked before")
@@ -170,6 +183,7 @@ class ScanTests(unittest.TestCase):
 
     def test_checks_that_are_paid_for_leave_room_for_reading(self):
         self.areas, self.cost = 9, 0.25
+        self.fail["second_opinion.py"] = (3, "Not everything was checked")
         self.assertIn("were not read", self.go("--limit", "5.2")[1])
         paid = self.root / "runs/hunts/my-app-abcdef1-all/opinions/1/cost.jsonl"
         paid.parent.mkdir(parents=True)
@@ -178,6 +192,39 @@ class ScanTests(unittest.TestCase):
         self.go("--limit", "5.4")
         self.assertGreater(len(self.asked("hunt.sh")), before)
         self.assertLessEqual(sum(0.25 for _ in self.asked("hunt.sh")) + 1.5, 5.4)
+
+    def spent(self):
+        return sum(json.loads(path.read_text())["usd"] for path in self.root.glob("runs/hunts/**/cost.jsonl"))
+
+    def test_money_that_checking_did_not_need_goes_back_to_reading(self):
+        self.areas, self.check = 30, 0.25
+        code, out, _ = self.go("--limit", "5.2")
+        self.assertEqual((code, len(self.asked("hunt.sh")), len(self.asked("second_opinion.py"))), (0, 7, 2))  # Four areas at first. Then three, at $0.50 for reading and checking one.
+        self.assertIn("$3.20 is left, so it reads up to 3 more areas", out)
+        self.assertIn("Not read: 23 of 30 areas", out)
+        self.assertEqual(len(self.asked(" combine ")), 2)
+        self.assertIn("my-app-abcdef1-read-replay", self.asked(" combine ")[1])
+        self.assertLessEqual(self.spent(), 5.2)
+
+    def test_a_small_rest_is_read_to_the_end_and_compared(self):
+        self.areas, self.check = 7, 0.1
+        out = self.go("--limit", "5.2")[1]
+        self.assertEqual([len([call for call in self.asked("hunt.sh") if ("compare" in call) == what]) for what in (False, True)], [7, 1])
+        self.assertIn("my-app-abcdef1-read-compare", self.asked(" combine ")[-1])
+        self.assertNotIn("Not read:", out)
+        self.assertLessEqual(self.spent(), 5.2)
+
+    def test_going_on_reading_ends_when_it_does_not_work(self):
+        for answer, words in (((1, "Traceback"), "No result: "), ((3, "HTTP 402 no credit"), "refused the requests (HTTP 402")):
+            with self.subTest(words):
+                self.setUp()
+                self.areas, self.after = 30, {"hunt.sh": answer}
+                code, out, _ = self.go("--limit", "5.2")
+                self.assertEqual(code, 0)
+                self.assertIn(words, out)
+                self.assertIn("2 findings: 1 proven", out)  # What is there is still shown.
+                self.assertIn("The fake keys are back.", out)
+                self.assertLessEqual(len(self.asked("second_opinion.py")), 2)
 
     def test_opinions_from_reading_are_asked_again_once_the_app_runs(self):
         self.fail["auto_setup.py"] = (3, "gave up")

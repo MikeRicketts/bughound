@@ -467,8 +467,9 @@ A scan copies the newest code, looks up public reports, sets the app up, reads a
 and prove what it can, and updates the spreadsheet. The app only runs in containers, and nothing is sent to the project.
 It loads the real keys itself and puts the fake ones back at the end, also after a failure or Ctrl+C.
 
-It stops before one project has cost more than $15, counted over all runs; `--limit` changes that. Areas that no longer fit
-are named, and the rest still gets its second opinion. Run the same command again, also with a higher limit, and it goes on
+It stops before one project has cost more than $15, counted over all runs; `--limit` changes that. At first it keeps $3 of that
+for the second opinion. What the second opinion did not need goes back to reading more areas, as long as their findings can be
+checked too. Areas that no longer fit are counted at the end. Run the same command again, also with a higher limit, and it goes on
 where it was. Files whose code could not be read are named too, on screen and on the project's page, because pages in them
 are missing from the areas. If the app cannot be set up, the findings are only checked by reading. Once it can, those are checked again
 on the running copy.
