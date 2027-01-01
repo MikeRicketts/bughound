@@ -128,6 +128,15 @@ class ScanTests(unittest.TestCase):
             self.assertEqual(self.go(*more)[0], 0)
         self.assertEqual((len(self.asked("hunt.sh")) - before, len(self.asked(" combine "))), (3, 2))
 
+    def test_it_says_what_a_second_look_could_bring(self):
+        self.assertNotIn("second look at those", self.go()[1])  # Nothing was flagged.
+        paths = sorted(self.root.glob("runs/hunts/*-read-0*/coverage.json"))
+        for path, results in zip(paths, (("blocked", None, "lead"), ("blocked",), ("tested",))):
+            path.write_text(json.dumps({**json.loads(path.read_text()), "suspicions": [{"settled": result and {"result": result}} for result in results]}))
+        out = self.go()[1]
+        self.assertIn("The reader flagged 3 more places and then decided that they were safe.", out)
+        self.assertIn("It would cost up to about $0.12. To add it, run the same command with --second-look.", out)
+
     def test_a_list_from_before_this_option_stays_as_it_is(self):
         self.go("--second-look")
         (self.root / "runs/hunts/my-app-abcdef1-all/read-twice.json").unlink()

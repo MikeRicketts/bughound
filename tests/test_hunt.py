@@ -200,11 +200,10 @@ class HuntTests(unittest.TestCase):
                 call("answer_dismissal", 30, number=1, result="wrong", reason="The name reaches the query unchanged.", idea="product-search"),
                 call("record_finding", 31, **finding, trace=[step]),
                 call("answer_dismissal", 32, number=1, result="wrong", reason="The name reaches the query unchanged.", idea="product-search"),
-                *[call("answer_dismissal", 40 + n, number=n, result="right", reason="Followed to the query, and nothing gets through.", **step) for n in range(2, count + 2)],
                 "Done."]
         summary, findings, sent, covered = self.read(replies, min_suspicions=1)
         self.assertEqual((summary["finished"], [f["id"] for f in findings]), (True, ["product-search"]), summary)
-        self.assertIn(f"Second look: {count + 1} of {count + 1} dismissals checked, 1 were wrong", summary["coverage"])
+        self.assertIn("Second look: 1 of 1 dismissals checked, 1 were wrong", summary["coverage"])  # Entry points that were only called safe are not on the list.
         self.assertAlmostEqual(summary["usd"], 0.01 * len(sent), places=5)
         opening = next(m["messages"][1]["content"] for m in sent if "second reader" in m["messages"][1]["content"])
         self.assertIn("FIRST REASON", opening)
@@ -223,12 +222,15 @@ class HuntTests(unittest.TestCase):
         self.addCleanup(again.stop)
         count = len(hunt.coverage.in_area(hunt.entry_points(snap)["entry_points"], {"files": ["server.py"]}))
         finding = dict(idea="product-search", bug_type="sql_injection", title="t", entry_point="GET /products", attacker_needs="nothing", impact="i", confidence="high")
-        first = lambda step: [call("record_finding", 3, **finding, trace=[step]), *[call("close_entry", 10 + n, number=n, result="protected", reason="The name is checked before it is used.", **step) for n in range(1, count + 1)], "Done."]
-        later = lambda step: [*[call("answer_dismissal", 40 + n, number=n, result="right", reason="Followed to the query, and nothing gets through.", **step) for n in range(1, count + 1)], "Done."]
+        other = {"file": "server.py", "line": 1, "code": (snap / "source/server.py").read_text().splitlines()[0]}
+        doubt = lambda step: [call("note_suspicion", 1, **step, doubt="The query text holds the name as it came in.", attack="Send SQL as the name to read any table."),
+                              call("settle_suspicion", 2, number=1, result="blocked", reason="The name is checked before it is used.", blocked_by=other)]
+        first = lambda step: [*doubt(step), call("record_finding", 3, **finding, trace=[step]), *[call("close_entry", 10 + n, number=n, result="protected", reason="The name is checked before it is used.", **step) for n in range(1, count + 1)], "Done."]
+        later = lambda step: [call("answer_dismissal", 40, number=1, result="right", reason="Followed to the query, and nothing gets through.", **step), "Done."]
         summary, _, sent, covered = self.read(first, min_suspicions=0, recheck=False)
         self.assertEqual((summary["finished"], covered["recheck"]), (True, None))
         again, _, more, covered = self.read(later, min_suspicions=0, recheck=True)
-        self.assertEqual((again["finished"], len(covered["recheck"]["answers"])), (True, count))
+        self.assertEqual((again["finished"], len(covered["recheck"]["answers"])), (True, 1))
         self.assertTrue(all("second reader" in m["messages"][1]["content"] for m in more))  # The first conversation is not paid for again.
         self.assertGreater(len(more), 0)
 

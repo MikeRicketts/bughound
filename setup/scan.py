@@ -147,6 +147,19 @@ def looked(folder):
         return False
 
 
+def flagged(name, configs):
+    """How many places the readers found suspicious and then called safe, in how many areas. Areas with a second look do not count."""
+    counts = []
+    for config in configs:
+        try:
+            data = json.loads((place(name, config) / "coverage.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if data.get("recheck") is None:
+            counts.append(sum((item.get("settled") or {"result": "blocked"})["result"] == "blocked" for item in data.get("suspicions") or []))
+    return sum(counts), sum(map(bool, counts))
+
+
 def read_done(folder, second=False):
     """A hunt that stopped at a limit is done. One that the account refused is not, nor one that still needs its second look."""
     try:
@@ -495,6 +508,9 @@ def scan(options):
         whole = folded(copy, folder, combined)
     finally:
         keys(False)  # Also while somebody thinks about the list.
+    count, where = flagged(name, configs)
+    if count:
+        print(f"  The reader flagged {count} more place{'' if count == 1 else 's'} and then decided that {'it was' if count == 1 else 'they were'} safe. In earlier scans, a second look at those found 0 to 3 more bugs in a project, rated medium or low. It would cost up to about {dollars(where * SECOND[1])}. To add it, run the same command with --second-look.", flush=True)
     print("3. Choose what gets checked", flush=True)
     chosen = choose(name, combined, options.check, options.limit - spent(name), somebody()) if whole else print("  The list could not be sorted out yet. Run the same command again to go on.", flush=True)
     if chosen:
@@ -537,7 +553,7 @@ def main(arguments=None):
     parser.add_argument("--version", help="a tag of the project instead of its newest code")
     parser.add_argument("--blind", action="store_true", help="to test the tool on an old version: do not look up public reports, and stay out of the spreadsheet")
     parser.add_argument("--check", metavar="WHICH", help="what the second model checks, without a question: best (all that are not rated low), all, none, or numbers from the list, such as 1,4,7-9")
-    parser.add_argument("--second-look", action="store_true", help="also let the reader look again at everything it dismissed. About twice the price of reading, and it also works after a scan")
+    parser.add_argument("--second-look", action="store_true", help="also let the reader look again at every place that it flagged and then called safe. It costs up to as much as reading, and it also works after a scan")
     parser.add_argument("--no-setup", action="store_true", help="only read, without a running copy")
     for sign in (signal.SIGTERM, signal.SIGHUP):  # So that the fake keys come back, also when somebody closes the window.
         signal.signal(sign, lambda *_: sys.exit(143))

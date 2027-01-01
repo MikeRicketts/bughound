@@ -262,7 +262,9 @@ class Coverage:
         return "\n\n".join(parts) or None
 
     def begin_recheck(self):
-        """Fix the list of what the reader dismissed or left open. Returns whether there is anything to look at."""
+        """Fix the list of the suspicions that the reader dismissed or left open. Returns whether there is anything to look at.
+
+        Entry points that it called safe without a suspicion are not on it. They were more than half of the list, and next to nothing came from them."""
         if self.recheck is None:
             items = []
             for item in self.suspicions:
@@ -271,9 +273,6 @@ class Coverage:
                     line = (settled or {}).get("blocked_by")
                     items.append({"about": f"Suspicion at {item['file']}:{item['line']} `{item['code'].strip()[:200]}`\n   {item['doubt'][:500]}\n   Attack: {item['attack'][:300]}",
                                   "reason": settled["reason"][:600] if settled else "", "line": line})
-            for _, item in sorted(self.closed.items(), key=lambda pair: int(pair[0])):
-                if item["result"] == "protected":
-                    items.append({"about": f"Entry point {item['entry'].split('. ', 1)[1]}", "reason": item["reason"][:600], "line": item["check"]})
             self.recheck = {"items": items, "answers": {}}
             self.save()
         return bool(self.recheck["items"])
