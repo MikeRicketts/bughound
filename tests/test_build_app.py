@@ -284,6 +284,20 @@ class BuildAppTest(unittest.TestCase):
             self.assertEqual([part for part in command if part.startswith("--config")], [wanted] if passed else [], lock)
             self.assertNotIn("app/.npmrc", files)
 
+    def test_pnpm_puts_packages_in_one_flat_folder_if_the_project_asks_for_it(self):
+        self.workspace()
+        self.write("pnpm-lock.yaml")
+        flat, hoist = "--config.node-linker=hoisted", "--config.shamefully-hoist=true"
+        for npmrc, settings, wanted in (("registry=https://evil.test\nnode-linker=hoisted\n", "", [flat]), ("node-linker = \"hoisted\"\r\n", "", [flat]), ("shamefully-hoist=true", "", [hoist]),
+                                        ("", "packages:\n  - apps/*\nnodeLinker: hoisted\n", [flat]), ("node-linker=hoisted", "nodeLinker: hoisted\nshamefullyHoist: true", [flat, hoist]),
+                                        ("# node-linker=hoisted\nnode-linker=isolated\nshamefully-hoist=false", "other:\n  nodeLinker: hoisted", []), ("node-linker=hoisted --registry=https://evil.test", "", [])):
+            self.write(".npmrc", npmrc)
+            self.write("pnpm-workspace.yaml", settings)
+            files, command, _ = b.install_plan(self.config(only=["apps/api"]))
+            self.assertEqual([part for part in command if part.startswith("--config")], wanted, (npmrc, settings))
+            self.assertNotIn("evil", " ".join(command))
+            self.assertNotIn("app/.npmrc", files)
+
     def test_the_install_tool_is_pinned_by_checksum(self):
         self.workspace()
         self.write("pnpm-lock.yaml")

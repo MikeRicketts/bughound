@@ -168,6 +168,20 @@ def injects(folder):
     return bool(block and re.search(r"^[ \t]+injectWorkspacePackages:[ \t]*true[ \t]*\r?$", block[1], re.M))
 
 
+def layout(folder):
+    """The options for a project that wants its packages in one flat folder. Its code can then use packages that it does not list itself."""
+    found = []
+    for name, sign, flat, hoist in ((".npmrc", "=", "node-linker", "shamefully-hoist"), ("pnpm-workspace.yaml", ":", "nodeLinker", "shamefullyHoist")):
+        try:
+            text = (folder / name).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        for key, value, option in ((flat, "hoisted", "--config.node-linker=hoisted"), (hoist, "true", "--config.shamefully-hoist=true")):
+            if re.search(rf"^{key}[ \t]*{sign}[ \t]*[\"']?{value}[\"']?[ \t]*\r?$", text, re.M) and option not in found:
+                found.append(option)
+    return found
+
+
 def has_workspaces(folder):
     return bool(_details(folder / "package.json").get("workspaces"))
 
@@ -189,7 +203,7 @@ def command(config, folder):
         return [*program, "install", "--immutable", "--mode=skip-build"]
     # Some projects name their own packages only in the top package.json, although the parts use them.
     return [*program, *(part for name in only for part in ("--filter", f"./{name}...")), *(["--filter", "{.}..."] if only else []), "install", "--frozen-lockfile",
-            "--ignore-scripts", "--ignore-pnpmfile", "--store-dir=/work/.store", *(["--config.inject-workspace-packages=true"] if injects(folder) else []), *([] if dev else ["--prod"])]
+            "--ignore-scripts", "--ignore-pnpmfile", "--store-dir=/work/.store", *(["--config.inject-workspace-packages=true"] if injects(folder) else []), *layout(folder), *([] if dev else ["--prod"])]
 
 
 def to_compile(names):
